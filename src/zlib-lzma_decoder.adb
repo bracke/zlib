@@ -1,11 +1,13 @@
 with Ada.Finalization;
 with Ada.Unchecked_Deallocation;
+with Interfaces;
 
 with Zlib.Heap_Bytes;
 with Zlib.LZMA_Core;
 with Zlib.LZMA_Range_Decoders;
 
 package body Zlib.LZMA_Decoder is
+   use type Interfaces.Unsigned_64;
 
    --  The decoded output and the literal probabilities live on the heap. The
    --  output is as long as the header says, and the literal table grows with
@@ -32,7 +34,8 @@ package body Zlib.LZMA_Decoder is
       Require_Full_Stream  : Boolean;
       Initial_Rep_Distance : Natural;
       Use_Matched_Literals : Boolean;
-      Status               : out Status_Code) return Byte_Array
+      Status               : out Status_Code;
+      Allow_End_Marker     : Boolean := False) return Byte_Array
    is
       Empty : constant Byte_Array (1 .. 0) := [others => 0];
    begin
@@ -108,6 +111,7 @@ package body Zlib.LZMA_Decoder is
                Plain_Store  : Zlib.Heap_Bytes.Holder;
                Out_Pos      : Natural := 0;
                Local_Status : Status_Code := Ok;
+               End_Reached  : Boolean := False;
             begin
                if Stream'Length < 5 then
                   Status := Unexpected_End_Of_Input;
@@ -142,7 +146,7 @@ package body Zlib.LZMA_Decoder is
                   Zlib.LZMA_Core.Init_Probs (Literals);
                   Zlib.LZMA_Range_Decoders.Init (D, Stream, Local_Status);
 
-                  while Local_Status = Ok and then Out_Pos < Plain_Len loop
+                  Decode_Loop : while Local_Status = Ok and then Out_Pos < Plain_Len loop
                      declare
                         Pos_State : constant Natural := Out_Pos mod Pos_States;
                         Match_Bit : constant Natural :=
@@ -154,7 +158,7 @@ package body Zlib.LZMA_Decoder is
                              Local_Status);
                      begin
                         if Local_Status /= Ok then
-                           exit;
+                           exit Decode_Loop;
                         end if;
 
                         if Match_Bit = 0 then
@@ -212,7 +216,7 @@ package body Zlib.LZMA_Decoder is
                               end loop;
 
                               if Local_Status /= Ok then
-                                 exit;
+                                 exit Decode_Loop;
                               end if;
 
                               Out_Pos := Out_Pos + 1;
@@ -284,7 +288,7 @@ package body Zlib.LZMA_Decoder is
                                  end if;
 
                                  if Local_Status /= Ok then
-                                    exit;
+                                    exit Decode_Loop;
                                  end if;
 
                                  if Distance = 0
@@ -311,46 +315,63 @@ package body Zlib.LZMA_Decoder is
                                  Len        : constant Natural :=
                                    Len_Symbol
                                    + Zlib.LZMA_Core.Min_Match_Length;
-                                 Distance   : constant Natural :=
-                                   Zlib.LZMA_Range_Decoders.Decode_Distance
+                                 Distance_Wide : constant Interfaces.Unsigned_64 :=
+                                   Zlib.LZMA_Range_Decoders.Decode_Distance_Wide
                                      (D, Stream, Pos_Slot, Pos_Special, Pos_Align,
                                       Len, Local_Status);
                               begin
                                  if Local_Status /= Ok then
-                                    exit;
+                                    exit Decode_Loop;
                                  end if;
 
-                                 if Distance > Out_Pos
-                                   or else Len > Plain_Len - Out_Pos
+                                 if Allow_End_Marker
+                                   and then Distance_Wide = 16#1_0000_0000#
                                  then
+                                    End_Reached := True;
+                                    exit Decode_Loop;
+                                 elsif Distance_Wide > Interfaces.Unsigned_64 (Natural'Last) then
                                     Status := Unsupported_Method;
                                     return Empty;
                                  end if;
 
-                                 for I in 1 .. Len loop
-                                    Out_Pos := Out_Pos + 1;
-                                    Plain (Out_Pos) := Plain (Out_Pos - Distance);
-                                 end loop;
+                                 declare
+                                    Distance : constant Natural := Natural (Distance_Wide);
+                                 begin
+                                    if Distance > Out_Pos
+                                      or else Len > Plain_Len - Out_Pos
+                                    then
+                                       Status := Unsupported_Method;
+                                       return Empty;
+                                    end if;
 
-                                 Rep3 := Rep2;
-                                 Rep2 := Rep1;
-                                 Rep1 := Rep0;
-                                 Rep0 := Distance;
-                                 Prev := Plain (Out_Pos);
-                                 State :=
-                                   Zlib.LZMA_Core.Match_State_After (State);
+                                    for I in 1 .. Len loop
+                                       Out_Pos := Out_Pos + 1;
+                                       Plain (Out_Pos) := Plain (Out_Pos - Distance);
+                                    end loop;
+
+                                    Rep3 := Rep2;
+                                    Rep2 := Rep1;
+                                    Rep1 := Rep0;
+                                    Rep0 := Distance;
+                                    Prev := Plain (Out_Pos);
+                                    State :=
+                                      Zlib.LZMA_Core.Match_State_After (State);
+                                 end;
                               end;
                            end if;
                         end if;
                      end;
-                  end loop;
+                  end loop Decode_Loop;
 
                   if Local_Status /= Ok then
                      Status := Local_Status;
                      return Empty;
                   end if;
 
-                  if Require_Full_Stream and then D.Pos /= Stream'Length then
+                  if Allow_End_Marker and then not End_Reached then
+                     Status := Insufficient_Memory;
+                     return Empty;
+                  elsif Require_Full_Stream and then D.Pos /= Stream'Length then
                      Status := Unsupported_Method;
                      return Empty;
                   end if;
@@ -361,7 +382,7 @@ package body Zlib.LZMA_Decoder is
                   end if;
 
                   Status := Ok;
-                  return Plain (1 .. Plain_Len);
+                  return Plain (1 .. Out_Pos);
                end;
             end;
          end;

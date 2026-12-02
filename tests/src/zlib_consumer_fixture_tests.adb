@@ -96,6 +96,63 @@ package body Zlib_Consumer_Fixture_Tests is
          "HttpClient bad Adler checksum maps to Zlib_Error");
    end Test_Httpclient_Body_Fixtures;
 
+   procedure Test_LZ4_Public_Decoder
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Frame : constant Zlib.Byte_Array :=
+        [16#04#, 16#22#, 16#4D#, 16#18#, 16#60#, 16#40#, 16#82#,
+         16#05#, 16#00#, 16#00#, 16#80#,
+         Character'Pos ('h'), Character'Pos ('e'), Character'Pos ('l'),
+         Character'Pos ('l'), Character'Pos ('o'),
+         16#00#, 16#00#, 16#00#, 16#00#];
+      Plain : constant Zlib.Byte_Array :=
+        [Character'Pos ('h'), Character'Pos ('e'), Character'Pos ('l'),
+         Character'Pos ('l'), Character'Pos ('o')];
+      Status : Zlib.Status_Code;
+   begin
+      declare
+         Decoded : constant Zlib.Byte_Array := Zlib.LZ4 (Frame, Status, 64);
+      begin
+         Assert (Status = Zlib.Ok, "LZ4 uncompressed frame status");
+         S.Assert_Bytes_Equal (Decoded, Plain, "LZ4 uncompressed frame payload");
+      end;
+      declare
+         Decoded : constant Zlib.Byte_Array := Zlib.LZ4 (Frame, Status, 4);
+      begin
+         Assert (Status = Zlib.Insufficient_Memory, "LZ4 decoded-size limit status");
+         Assert (Decoded'Length = 0, "LZ4 decoded-size limit returns no partial output");
+      end;
+   end Test_LZ4_Public_Decoder;
+
+   procedure Test_LZMA_Alone_Public_Decoder
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Frame : constant Zlib.Byte_Array :=
+        [16#5D#, 16#00#, 16#00#, 16#80#, 16#00#,
+         16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#,
+         16#00#, 16#34#, 16#19#, 16#49#, 16#EE#, 16#8E#, 16#68#, 16#21#,
+         16#FF#, 16#FF#, 16#FF#, 16#B9#, 16#E0#, 16#00#, 16#00#];
+      Plain : constant Zlib.Byte_Array :=
+        [Character'Pos ('h'), Character'Pos ('e'), Character'Pos ('l'),
+         Character'Pos ('l'), Character'Pos ('o')];
+      Status : Zlib.Status_Code;
+   begin
+      declare
+         Decoded : constant Zlib.Byte_Array := Zlib.LZMA_Alone (Frame, Status, 64);
+      begin
+         Assert (Status = Zlib.Ok, "LZMA-alone end-marker stream status");
+         S.Assert_Bytes_Equal (Decoded, Plain, "LZMA-alone end-marker stream payload");
+      end;
+      declare
+         Decoded : constant Zlib.Byte_Array := Zlib.LZMA_Alone (Frame, Status, 4);
+      begin
+         Assert (Status = Zlib.Insufficient_Memory, "LZMA-alone decoded-size limit status");
+         Assert (Decoded'Length = 0, "LZMA-alone limit returns no partial output");
+      end;
+   end Test_LZMA_Alone_Public_Decoder;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
@@ -107,5 +164,11 @@ package body Zlib_Consumer_Fixture_Tests is
       Registration.Register_Routine
         (T, Test_Httpclient_Body_Fixtures'Access,
          "HttpClient compressed body fixtures stream exactly");
+      Registration.Register_Routine
+        (T, Test_LZ4_Public_Decoder'Access,
+         "public LZ4 decoder validates frames and output limits");
+      Registration.Register_Routine
+        (T, Test_LZMA_Alone_Public_Decoder'Access,
+         "public LZMA-alone decoder handles end markers and limits");
    end Register_Tests;
 end Zlib_Consumer_Fixture_Tests;

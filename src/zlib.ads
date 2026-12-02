@@ -316,6 +316,29 @@ package Zlib is
    --  @param Status set to Ok on success or a deterministic failure code
    --  @return decoded bytes when Status is Ok; otherwise empty array
 
+   function LZ4
+     (Input            : Byte_Array;
+      Status           : out Status_Code;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array;
+   --  Decode one complete LZ4 frame in process. Independent and dependent
+   --  blocks, optional content size, block checksums, and content checksums
+   --  are supported. Dictionary frames are rejected explicitly.
+   --  @param Input complete LZ4 frame
+   --  @param Status set to Ok on success or a deterministic failure code
+   --  @param Max_Output_Bytes maximum decoded bytes retained
+   --  @return decoded bytes when Status is Ok; otherwise empty array
+
+   function LZMA_Alone
+     (Input            : Byte_Array;
+      Status           : out Status_Code;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array;
+   --  Decode one complete legacy LZMA-alone stream. Known-size and end-marker
+   --  streams are accepted, and decoded growth is bounded by Max_Output_Bytes.
+   --  @param Input complete legacy LZMA-alone stream
+   --  @param Status set to Ok on success or a deterministic failure code
+   --  @param Max_Output_Bytes maximum decoded bytes retained
+   --  @return decoded bytes when Status is Ok; otherwise empty array
+
    procedure BZip2_File_To_Consumer
      (Input_Path      : String;
       Max_Input_Bytes : Natural;
@@ -368,6 +391,43 @@ package Zlib is
    --  this facade centralizes bounded file handling and callback delivery.
    --  @param Input_Path compressed XZ input path
    --  @param Max_Input_Bytes maximum compressed bytes to read
+   --  @param Consumer callback that receives decoded bytes
+   --  @param Continue callback flag; set False to stop delivery
+   --  @param Decoded_Size number of decoded bytes delivered
+   --  @param Status set to Ok on success or a deterministic failure code
+
+   procedure LZ4_File_To_Consumer
+     (Input_Path        : String;
+      Max_Input_Bytes   : Natural;
+      Max_Output_Bytes  : Natural;
+      Consumer          : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Decoded_Size      : out Interfaces.Unsigned_64;
+      Status            : out Status_Code);
+   --  Decode a complete LZ4 frame and deliver decoded bytes to Consumer.
+   --  Both compressed input and decoded output are bounded before delivery.
+   --  @param Input_Path compressed LZ4 input path
+   --  @param Max_Input_Bytes maximum compressed bytes to read
+   --  @param Max_Output_Bytes maximum decoded bytes to retain
+   --  @param Consumer callback that receives decoded bytes
+   --  @param Continue callback flag; set False to stop delivery
+   --  @param Decoded_Size number of decoded bytes delivered
+   --  @param Status set to Ok on success or a deterministic failure code
+
+   procedure LZMA_Alone_File_To_Consumer
+     (Input_Path        : String;
+      Max_Input_Bytes   : Natural;
+      Max_Output_Bytes  : Natural;
+      Consumer          : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Decoded_Size      : out Interfaces.Unsigned_64;
+      Status            : out Status_Code);
+   --  Decode a complete legacy LZMA-alone file and deliver bounded output.
+   --  @param Input_Path compressed LZMA-alone input path
+   --  @param Max_Input_Bytes maximum compressed bytes to read
+   --  @param Max_Output_Bytes maximum decoded bytes to retain
    --  @param Consumer callback that receives decoded bytes
    --  @param Continue callback flag; set False to stop delivery
    --  @param Decoded_Size number of decoded bytes delivered

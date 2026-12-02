@@ -39,6 +39,10 @@ synchronization.
 | default auto-detect or explicit zlib/gzip/raw wrapper | `Inflate_With_Header (Input, Header, Status)` |
 | explicit gzip single or multi-member | `Inflate_With_Header (Input, Header => GZip, GZip_Mode => ..., Status => Status)` |
 | raw Deflate payload | `Inflate_Raw (Input, Status)` |
+| bounded native LZ4 frame | `LZ4 (Input, Status, Max_Output_Bytes)` |
+| bounded LZ4 file callback | `LZ4_File_To_Consumer (...)` |
+| bounded legacy LZMA-alone stream | `LZMA_Alone (Input, Status, Max_Output_Bytes)` |
+| bounded LZMA-alone file callback | `LZMA_Alone_File_To_Consumer (...)` |
 | zlib stream requiring preset dictionary | `Inflate_With_Dictionary (Input, Dictionary, Status)` |
 
 `Inflate`, `Inflate_With_Header` with `Header => Default`, and streaming

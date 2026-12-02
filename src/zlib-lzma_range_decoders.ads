@@ -58,6 +58,16 @@ package Zlib.LZMA_Range_Decoders is
       Len         : Natural;
       Status      : in out Status_Code) return Natural;
 
+   function Decode_Distance_Wide
+     (D           : in out Decoder;
+      Stream      : Byte_Array;
+      Pos_Slot    : in out Zlib.LZMA_Core.Prob_Array;
+      Pos_Special : in out Zlib.LZMA_Core.Prob_Array;
+      Pos_Align   : in out Zlib.LZMA_Core.Prob_Array;
+      Len         : Natural;
+      Status      : in out Status_Code) return Interfaces.Unsigned_64;
+   --  Decode the full LZMA distance domain, including the 2**32 end marker.
+
    function Decode_Len
      (D         : in out Decoder;
       Stream    : Byte_Array;

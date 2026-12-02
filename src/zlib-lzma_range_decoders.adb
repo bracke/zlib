@@ -1,5 +1,6 @@
 package body Zlib.LZMA_Range_Decoders is
    use type Interfaces.Unsigned_32;
+   use type Interfaces.Unsigned_64;
 
    function Read_Stream_Byte
      (D      : in out Decoder;
@@ -173,6 +174,26 @@ package body Zlib.LZMA_Range_Decoders is
       Len         : Natural;
       Status      : in out Status_Code) return Natural
    is
+      Wide : constant Interfaces.Unsigned_64 :=
+        Decode_Distance_Wide
+          (D, Stream, Pos_Slot, Pos_Special, Pos_Align, Len, Status);
+   begin
+      if Wide > Interfaces.Unsigned_64 (Natural'Last) then
+         Status := Unsupported_Method;
+         return 0;
+      end if;
+      return Natural (Wide);
+   end Decode_Distance;
+
+   function Decode_Distance_Wide
+     (D           : in out Decoder;
+      Stream      : Byte_Array;
+      Pos_Slot    : in out Zlib.LZMA_Core.Prob_Array;
+      Pos_Special : in out Zlib.LZMA_Core.Prob_Array;
+      Pos_Align   : in out Zlib.LZMA_Core.Prob_Array;
+      Len         : Natural;
+      Status      : in out Status_Code) return Interfaces.Unsigned_64
+   is
       Pos_State_For_Len : constant Natural :=
         Natural'Min
           (Len - Zlib.LZMA_Core.Min_Match_Length,
@@ -185,7 +206,7 @@ package body Zlib.LZMA_Range_Decoders is
       end if;
 
       if Slot < Zlib.LZMA_Core.Start_Pos_Model_Index then
-         return Slot + 1;
+         return Interfaces.Unsigned_64 (Slot + 1);
       elsif Slot < Zlib.LZMA_Core.End_Pos_Model_Index then
          declare
             Footer_Bits : constant Natural := Slot / 2 - 1;
@@ -196,13 +217,14 @@ package body Zlib.LZMA_Range_Decoders is
               Decode_Reverse_Bit_Tree
                 (D, Stream, Pos_Special, Offset, Footer_Bits, Status);
          begin
-            return Base + Reduced + 1;
+            return Interfaces.Unsigned_64 (Base + Reduced + 1);
          end;
       else
          declare
             Footer_Bits : constant Natural := Slot / 2 - 1;
-            Base        : constant Natural :=
-              (2 + Slot mod 2) * (2 ** Footer_Bits);
+            Base        : constant Interfaces.Unsigned_64 :=
+              Interfaces.Unsigned_64 (2 + Slot mod 2)
+              * Interfaces.Unsigned_64 (2 ** Footer_Bits);
             Direct      : constant Natural :=
               Decode_Direct_Bits
                 (D, Stream, Footer_Bits - Zlib.LZMA_Core.Num_Align_Bits, Status);
@@ -210,10 +232,13 @@ package body Zlib.LZMA_Range_Decoders is
               Decode_Reverse_Bit_Tree
                 (D, Stream, Pos_Align, 0, Zlib.LZMA_Core.Num_Align_Bits, Status);
          begin
-            return Base + Direct * Zlib.LZMA_Core.Align_Table_Size + Align + 1;
+            return Base
+              + Interfaces.Unsigned_64 (Direct)
+                * Interfaces.Unsigned_64 (Zlib.LZMA_Core.Align_Table_Size)
+              + Interfaces.Unsigned_64 (Align) + 1;
          end;
       end if;
-   end Decode_Distance;
+   end Decode_Distance_Wide;
 
    function Decode_Len
      (D         : in out Decoder;

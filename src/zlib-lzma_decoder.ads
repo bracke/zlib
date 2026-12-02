@@ -8,6 +8,7 @@ package Zlib.LZMA_Decoder is
       Require_Full_Stream  : Boolean;
       Initial_Rep_Distance : Natural;
       Use_Matched_Literals : Boolean;
-      Status               : out Status_Code) return Byte_Array;
+      Status               : out Status_Code;
+      Allow_End_Marker     : Boolean := False) return Byte_Array;
 
 end Zlib.LZMA_Decoder;

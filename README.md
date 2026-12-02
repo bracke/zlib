@@ -4,7 +4,8 @@ Development version 0.1.0-dev.
 
 `Zlib` is a standalone Ada/Alire crate for zlib-wrapped Deflate,
 implicit multi-member gzip inflate, gzip output, explicit raw Deflate inflate/output,
-native stored-file 7z archive output/extraction, and wrapper-strict deterministic compression. It is not Git-specific, not
+native bounded LZ4 and legacy LZMA-alone decoding, native stored-file 7z archive output/extraction,
+and wrapper-strict deterministic compression. It is not Git-specific, not
 HttpClient-specific, and has no dependency on `version`, `HttpClient`, system
 `zlib`, generated Python fixtures, or C runtime compression libraries.
 
@@ -64,6 +65,12 @@ Gz_Back : constant Zlib.Byte_Array :=
 
 Raw : constant Zlib.Byte_Array := Zlib.Deflate_Raw (Plain, Status => Status);
 Raw_Back : constant Zlib.Byte_Array := Zlib.Inflate_Raw (Raw, Status);
+
+LZ4_Back : constant Zlib.Byte_Array :=
+  Zlib.LZ4 (LZ4_Frame, Status, Max_Output_Bytes => 64 * 1024 * 1024);
+
+LZMA_Back : constant Zlib.Byte_Array :=
+  Zlib.LZMA_Alone (LZMA_Stream, Status, Max_Output_Bytes => 64 * 1024 * 1024);
 ```
 
 Use file helpers for whole-file operations:

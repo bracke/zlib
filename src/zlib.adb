@@ -17,6 +17,7 @@ with Zlib.Huffman_Builder;
 with Zlib.LZ77_Matcher;
 with Zlib.LZMA_Core;
 with Zlib.LZMA2_Decoder;
+with Zlib.LZ4_Decoder;
 with Zlib.LZMA2_Encoder;
 with Zlib.LZMA2_Framing;
 with Zlib.BZip2_Decoder;
@@ -3687,6 +3688,11 @@ package body Zlib is
    type Standalone_Decoder is access function
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
 
+   type Bounded_Standalone_Decoder is access function
+     (Input            : Byte_Array;
+      Max_Output_Bytes : Natural;
+      Status           : out Status_Code) return Byte_Array;
+
    type Standalone_Encoder is access function
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
 
@@ -3765,11 +3771,180 @@ package body Zlib is
          Decoded_Size := 0;
    end Decode_File_To_Consumer;
 
+   procedure Decode_File_To_Consumer
+     (Input_Path        : String;
+      Max_Input_Bytes   : Natural;
+      Max_Output_Bytes  : Natural;
+      Decoder           : not null Bounded_Standalone_Decoder;
+      Consumer          : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Decoded_Size      : out Interfaces.Unsigned_64;
+      Status            : out Status_Code)
+   is
+      Read_Status : Status_Code := Ok;
+      Input       : constant Byte_Array :=
+        Read_File_Bounded (Input_Path, Max_Input_Bytes, Read_Status);
+      Continue    : Boolean := True;
+   begin
+      Decoded_Size := 0;
+      Status := Read_Status;
+      if Read_Status /= Ok then
+         return;
+      end if;
+      declare
+         Decoded : constant Byte_Array :=
+           Decoder.all (Input, Max_Output_Bytes, Status);
+      begin
+         if Status = Ok and then Decoded'Length > 0 then
+            Consumer.all (Decoded, Continue);
+            Decoded_Size := Interfaces.Unsigned_64 (Decoded'Length);
+         end if;
+      end;
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+         Decoded_Size := 0;
+      when others =>
+         Status := Input_File_Error;
+         Decoded_Size := 0;
+   end Decode_File_To_Consumer;
+
    function Decode_XZ
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array is
    begin
       return XZ (Input, Status);
    end Decode_XZ;
+
+   function Decode_LZ4
+     (Input            : Byte_Array;
+      Max_Output_Bytes : Natural;
+      Status           : out Status_Code) return Byte_Array is
+   begin
+      return Zlib.LZ4_Decoder.Decode (Input, Max_Output_Bytes, Status);
+   end Decode_LZ4;
+
+   function LZ4
+     (Input            : Byte_Array;
+      Status           : out Status_Code;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array is
+   begin
+      return Decode_LZ4 (Input, Max_Output_Bytes, Status);
+   end LZ4;
+
+   function Decode_LZMA_Alone
+     (Input            : Byte_Array;
+      Max_Output_Bytes : Natural;
+      Status           : out Status_Code) return Byte_Array
+   is
+      Empty : constant Byte_Array (1 .. 0) := [others => 0];
+      Unknown_Size : constant Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+   begin
+      if Input'Length < 13 then
+         Status := Unexpected_End_Of_Input;
+         return Empty;
+      end if;
+      declare
+         First : constant Natural := Input'First;
+         Props : Zlib.LZMA_Properties.LZMA_Properties;
+         Plain_Size : Interfaces.Unsigned_64 := 0;
+         Store : Zlib.Heap_Bytes.Holder;
+      begin
+         for I in 0 .. 4 loop
+            Props (I + 1) := Input (First + I);
+         end loop;
+         if not Zlib.LZMA_Properties.Valid_Props (Props (1)) then
+            Status := Unsupported_Method;
+            return Empty;
+         end if;
+         for I in reverse 0 .. 7 loop
+            Plain_Size := Interfaces.Shift_Left (Plain_Size, 8)
+              + Interfaces.Unsigned_64 (Input (First + 5 + I));
+         end loop;
+
+         declare
+            Prefix : constant Zlib.LZMA_Properties.LZMA_Raw_Header :=
+              Zlib.LZMA_Properties.Raw_Stream_Header (Props);
+            Stream_First : constant Natural := First + 13;
+            Stream_Length : constant Natural :=
+              (if Stream_First > Input'Last then 0 else Input'Last - Stream_First + 1);
+            Out_Pos : Natural := 1;
+         begin
+            Zlib.Heap_Bytes.Allocate (Store, Prefix'Length + Stream_Length);
+            for Item of Prefix loop
+               Store.Data (Out_Pos) := Item;
+               Out_Pos := Out_Pos + 1;
+            end loop;
+            if Stream_Length > 0 then
+               for I in Stream_First .. Input'Last loop
+                  Store.Data (Out_Pos) := Input (I);
+                  Out_Pos := Out_Pos + 1;
+               end loop;
+            end if;
+
+            if Plain_Size /= Unknown_Size then
+               if Plain_Size > Interfaces.Unsigned_64 (Max_Output_Bytes)
+                 or else Plain_Size > Interfaces.Unsigned_64 (Natural'Last)
+               then
+                  Status := Insufficient_Memory;
+                  return Empty;
+               end if;
+               return Zlib.LZMA_Decoder.Decode_Payload
+                 (Store.Data.all, Natural (Plain_Size),
+                  Require_Full_Stream  => False,
+                  Initial_Rep_Distance => 1,
+                  Use_Matched_Literals => True,
+                  Status               => Status);
+            end if;
+
+            declare
+               Capacity : Natural := Natural'Min (Max_Output_Bytes, 64 * 1024);
+            begin
+               if Capacity = 0 then
+                  Capacity := 1;
+               end if;
+               loop
+                  declare
+                     Result : constant Byte_Array :=
+                       Zlib.LZMA_Decoder.Decode_Payload
+                         (Store.Data.all, Capacity,
+                          Require_Full_Stream  => True,
+                          Initial_Rep_Distance => 1,
+                          Use_Matched_Literals => True,
+                          Status               => Status,
+                          Allow_End_Marker     => True);
+                  begin
+                     if Status = Ok then
+                        return Result;
+                     elsif Status /= Insufficient_Memory
+                       or else Capacity >= Max_Output_Bytes
+                     then
+                        return Empty;
+                     end if;
+                  end;
+                  Capacity := Natural'Min
+                    (Max_Output_Bytes,
+                     (if Capacity > Natural'Last / 2 then Natural'Last else Capacity * 2));
+               end loop;
+            end;
+         end;
+      end;
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+         return Empty;
+      when others =>
+         Status := Invalid_Block_Type;
+         return Empty;
+   end Decode_LZMA_Alone;
+
+   function LZMA_Alone
+     (Input            : Byte_Array;
+      Status           : out Status_Code;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array is
+   begin
+      return Decode_LZMA_Alone (Input, Max_Output_Bytes, Status);
+   end LZMA_Alone;
 
    procedure BZip2_File_To_Consumer
      (Input_Path      : String;
@@ -3824,6 +3999,46 @@ package body Zlib is
          Decoded_Size    => Decoded_Size,
          Status          => Status);
    end XZ_File_To_Consumer;
+
+   procedure LZ4_File_To_Consumer
+     (Input_Path        : String;
+      Max_Input_Bytes   : Natural;
+      Max_Output_Bytes  : Natural;
+      Consumer          : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Decoded_Size      : out Interfaces.Unsigned_64;
+      Status            : out Status_Code) is
+   begin
+      Decode_File_To_Consumer
+        (Input_Path       => Input_Path,
+         Max_Input_Bytes  => Max_Input_Bytes,
+         Max_Output_Bytes => Max_Output_Bytes,
+         Decoder          => Decode_LZ4'Access,
+         Consumer         => Consumer,
+         Decoded_Size     => Decoded_Size,
+         Status           => Status);
+   end LZ4_File_To_Consumer;
+
+   procedure LZMA_Alone_File_To_Consumer
+     (Input_Path        : String;
+      Max_Input_Bytes   : Natural;
+      Max_Output_Bytes  : Natural;
+      Consumer          : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Decoded_Size      : out Interfaces.Unsigned_64;
+      Status            : out Status_Code) is
+   begin
+      Decode_File_To_Consumer
+        (Input_Path       => Input_Path,
+         Max_Input_Bytes  => Max_Input_Bytes,
+         Max_Output_Bytes => Max_Output_Bytes,
+         Decoder          => Decode_LZMA_Alone'Access,
+         Consumer         => Consumer,
+         Decoded_Size     => Decoded_Size,
+         Status           => Status);
+   end LZMA_Alone_File_To_Consumer;
 
    function Encode_BZip2
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array is

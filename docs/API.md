@@ -59,6 +59,32 @@ function Inflate_Raw
   (Input  : Byte_Array;
    Status : out Status_Code)
    return Byte_Array;
+function LZ4
+  (Input            : Byte_Array;
+   Status           : out Status_Code;
+   Max_Output_Bytes : Natural := Natural'Last)
+   return Byte_Array;
+procedure LZ4_File_To_Consumer
+  (Input_Path       : String;
+   Max_Input_Bytes  : Natural;
+   Max_Output_Bytes : Natural;
+   Consumer         : not null access procedure
+     (Bytes : Byte_Array; Continue : in out Boolean);
+   Decoded_Size     : out Interfaces.Unsigned_64;
+   Status           : out Status_Code);
+function LZMA_Alone
+  (Input            : Byte_Array;
+   Status           : out Status_Code;
+   Max_Output_Bytes : Natural := Natural'Last)
+   return Byte_Array;
+procedure LZMA_Alone_File_To_Consumer
+  (Input_Path       : String;
+   Max_Input_Bytes  : Natural;
+   Max_Output_Bytes : Natural;
+   Consumer         : not null access procedure
+     (Bytes : Byte_Array; Continue : in out Boolean);
+   Decoded_Size     : out Interfaces.Unsigned_64;
+   Status           : out Status_Code);
 procedure Inflate_File (Input_Path, Output_Path : String; Status : out Status_Code);
 procedure Inflate_Raw_File (Input_Path, Output_Path : String; Status : out Status_Code);
 function Deflate_Stored (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
