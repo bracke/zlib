@@ -344,7 +344,7 @@ package body Zlib.Block_Chooser is
 
    function Choose
      (Input              : Byte_Array;
-      Level              : Compression_Level := Default_Level;
+      Dynamic_Tokens     : Zlib.LZ77_Matcher.Token_Array;
       Allow_Dynamic      : Boolean := True;
       Allow_Stored       : Boolean := True;
       Starting_Bit_Index : Natural := 0)
@@ -368,10 +368,8 @@ package body Zlib.Block_Chooser is
    begin
       if Allow_Dynamic then
          declare
-            Block_Tokens : constant Zlib.LZ77_Matcher.Token_Array :=
-              Dynamic_Tokens (Input, Level);
             Dynamic_Candidate : constant Candidate_Score :=
-              Dynamic_Bit_Size (Block_Tokens, Starting_Bit_Index);
+              Dynamic_Bit_Size (Dynamic_Tokens, Starting_Bit_Index);
          begin
             return Choose_From_Scores
               (Stored_Candidate, Fixed_Candidate, Dynamic_Candidate);
@@ -382,6 +380,24 @@ package body Zlib.Block_Chooser is
             Fixed_Candidate,
             (Kind => Dynamic_Block, Valid => False, Bits => 0));
       end if;
+   end Choose;
+
+   function Choose
+     (Input              : Byte_Array;
+      Level              : Compression_Level := Default_Level;
+      Allow_Dynamic      : Boolean := True;
+      Allow_Stored       : Boolean := True;
+      Starting_Bit_Index : Natural := 0)
+      return Candidate_Score
+   is
+   begin
+      return Choose
+        (Input              => Input,
+         Dynamic_Tokens     =>
+           (if Allow_Dynamic then Dynamic_Tokens (Input, Level) else Zlib.LZ77_Matcher.Token_Array'(1 .. 0 => <>)),
+         Allow_Dynamic      => Allow_Dynamic,
+         Allow_Stored       => Allow_Stored,
+         Starting_Bit_Index => Starting_Bit_Index);
    end Choose;
 
    function To_Mode (Kind : Block_Kind) return Compression_Mode

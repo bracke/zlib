@@ -37,6 +37,33 @@ choosing more focused single-case benchmark commands. Matrix rows include
 last-run ratio, aggregate ratio, minimum/maximum/average compressed bytes, and
 percentage saved relative to the input size.
 
+Levels 8 and 9 also build the lazy parse with the same probe limit for each
+dynamic block and keep whichever scores smaller, so they are never larger than
+that lazy parse. Each block is tokenized once: the scorer and the emitter share
+the tokens.
+
+### Reference run (2026-12-22)
+
+`tools/bin/zlib_bench_matrix`, zlib wrapper, 1 MiB per pattern, elapsed time
+for three repeats, Linux x86-64, `alr build` development profile. Other work
+was running on the machine, so treat the times as relative; the byte counts
+are deterministic. "Before" is the build that tokenized each block three times
+(once to score it, twice to emit it); output bytes are identical.
+
+| Pattern | Level | Bytes | Before | After |
+|---|---|---|---|---|
+| random-ish | 6 | 9,595 | 1.11 s | 0.64 s |
+| random-ish | 9 | 9,595 | 16.5 s | 5.4 s |
+| repeated | 6 | 1,831 | 0.78 s | 0.53 s |
+| repeated | 9 | 1,831 | 18.4 s | 5.2 s |
+| text-like | 6 | 5,287 | 0.99 s | 0.58 s |
+| text-like | 9 | 5,287 | 18.5 s | 6.9 s |
+
+On these synthetic payloads level 9 gives the same size as level 6. On real
+files it is smaller (500 KB of Ada source: 67,965 bytes against 69,752) and
+costs more time (about 1.0 s against 0.04 s), because levels 8 and 9 search
+the match chain at every position.
+
 ## Release benchmark smoke
 
 Before publishing benchmark numbers, run the normal release commands first:

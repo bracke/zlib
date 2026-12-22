@@ -1210,8 +1210,12 @@ package body Zlib is
       Append_Fixed_Code (Filter, 256);
    end Build_Fixed_Pending_Bits;
 
+   --  Tokens are the block's tokens, Block_Chooser.Dynamic_Tokens of its bytes at Filter.Level: computed once by
+   --  the caller and used for both the code construction and the emission.
    procedure Build_Dynamic_Pending_Bits
-     (Filter : in out Compression_Filter_Type; Final : Boolean)
+     (Filter : in out Compression_Filter_Type;
+      Final  : Boolean;
+      Tokens : Zlib.LZ77_Matcher.Token_Array)
    is
       Code_Length_Order : constant array (Natural range 0 .. 18) of Natural :=
         [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
@@ -1250,10 +1254,6 @@ package body Zlib is
       Filter.Dynamic_Bit_Index := 0;
 
       declare
-         Block_Data   : constant Byte_Array :=
-           Compression_Block_As_Bytes (Filter);
-         Tokens       : constant Zlib.LZ77_Matcher.Token_Array :=
-           Zlib.Block_Chooser.Dynamic_Tokens (Block_Data, Filter.Level);
          Has_Distance : Boolean := False;
       begin
          for T of Tokens loop
@@ -1332,11 +1332,6 @@ package body Zlib is
          Append_Dynamic_Code (Filter, CL_Code, CL_Len, Dist_Len (Symbol));
       end loop;
 
-      declare
-         Block_Data : constant Byte_Array :=
-           Compression_Block_As_Bytes (Filter);
-         Tokens     : constant Zlib.LZ77_Matcher.Token_Array :=
-           Zlib.Block_Chooser.Dynamic_Tokens (Block_Data, Filter.Level);
       begin
          for T of Tokens loop
             case T.Kind is
@@ -1374,7 +1369,9 @@ package body Zlib is
       Filter.Data_Index := 0;
       Filter.Symbol_Code := 0;
       Filter.Symbol_Bits_Left := 0;
-      Build_Dynamic_Pending_Bits (Filter, Final);
+      Build_Dynamic_Pending_Bits
+        (Filter, Final,
+         Zlib.Block_Chooser.Dynamic_Tokens (Compression_Block_As_Bytes (Filter), Filter.Level));
       Filter.Stored_Next := Dynamic_Emit_Pending_Bits;
    exception
       when Zlib_Error =>
@@ -1383,14 +1380,16 @@ package body Zlib is
    end Start_Dynamic_Block_Emission;
 
    function Try_Start_Dynamic_Block_Emission
-     (Filter : in out Compression_Filter_Type; Final : Boolean) return Boolean
+     (Filter : in out Compression_Filter_Type;
+      Final  : Boolean;
+      Tokens : Zlib.LZ77_Matcher.Token_Array) return Boolean
    is
    begin
       Filter.Current_Final := Final;
       Filter.Data_Index := 0;
       Filter.Symbol_Code := 0;
       Filter.Symbol_Bits_Left := 0;
-      Build_Dynamic_Pending_Bits (Filter, Final);
+      Build_Dynamic_Pending_Bits (Filter, Final, Tokens);
       Filter.Stored_Next := Dynamic_Emit_Pending_Bits;
       return True;
    exception
@@ -1440,10 +1439,16 @@ package body Zlib is
       Stored_Allowed : constant Boolean :=
         Filter.Bit_Index = 0 and then not Filter.Pending_Bit_Valid;
 
+      --  The block's dynamic tokens, built once: scored here and emitted by Try_Start_Dynamic_Block_Emission.
+      Tokens : constant Zlib.LZ77_Matcher.Token_Array :=
+        (if Filter.Level >= 2
+         then Zlib.Block_Chooser.Dynamic_Tokens (Block_Data, Filter.Level)
+         else Zlib.LZ77_Matcher.Token_Array'(1 .. 0 => <>));
+
       Choice : constant Zlib.Block_Chooser.Candidate_Score :=
         Zlib.Block_Chooser.Choose
           (Input              => Block_Data,
-           Level              => Filter.Level,
+           Dynamic_Tokens     => Tokens,
            Allow_Dynamic      => Filter.Level >= 2,
            Allow_Stored       => Stored_Allowed,
            Starting_Bit_Index => Filter.Bit_Index);
@@ -1464,7 +1469,7 @@ package body Zlib is
          end if;
 
          if Filter.Level >= 2
-           and then Try_Start_Dynamic_Block_Emission (Filter, Final)
+           and then Try_Start_Dynamic_Block_Emission (Filter, Final, Tokens)
          then
             return;
          end if;
@@ -1476,12 +1481,12 @@ package body Zlib is
          end if;
 
          if Filter.Level >= 2
-           and then Try_Start_Dynamic_Block_Emission (Filter, Final)
+           and then Try_Start_Dynamic_Block_Emission (Filter, Final, Tokens)
          then
             return;
          end if;
       elsif Choice.Kind = Zlib.Block_Chooser.Dynamic_Block then
-         if Try_Start_Dynamic_Block_Emission (Filter, Final) then
+         if Try_Start_Dynamic_Block_Emission (Filter, Final, Tokens) then
             return;
          end if;
 

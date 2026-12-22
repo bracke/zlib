@@ -87,6 +87,21 @@ package Zlib.Block_Chooser is
    --  @param Allow_Stored Allow_Stored argument supplied to Choose
    --  @param Starting_Bit_Index Starting_Bit_Index argument supplied to Choose
    --  @return result produced by Choose
+   function Choose
+     (Input              : Byte_Array;
+      Dynamic_Tokens     : Zlib.LZ77_Matcher.Token_Array;
+      Allow_Dynamic      : Boolean := True;
+      Allow_Stored       : Boolean := True;
+      Starting_Bit_Index : Natural := 0)
+      return Candidate_Score;
+   --  As Choose with Level, scoring the given dynamic tokens (Dynamic_Tokens of
+   --  Input at that level, computed once by the caller) instead of building them.
+   --  @param Input Input argument supplied to Choose
+   --  @param Dynamic_Tokens the block's dynamic tokens; ignored unless Allow_Dynamic
+   --  @param Allow_Dynamic Allow_Dynamic argument supplied to Choose
+   --  @param Allow_Stored Allow_Stored argument supplied to Choose
+   --  @param Starting_Bit_Index Starting_Bit_Index argument supplied to Choose
+   --  @return result produced by Choose
    function To_Mode (Kind : Block_Kind) return Compression_Mode
      with SPARK_Mode => On;
    --  Return the To Mode result.
