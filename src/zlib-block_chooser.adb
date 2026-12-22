@@ -230,7 +230,8 @@ package body Zlib.Block_Chooser is
          CL_Freq (Dist_Len (Symbol)) := CL_Freq (Dist_Len (Symbol)) + 1;
       end loop;
 
-      Zlib.Huffman_Builder.Build_Lengths (CL_Freq, CL_Len, 0);
+      Zlib.Huffman_Builder.Build_Lengths
+        (CL_Freq, CL_Len, 0, Zlib.Huffman_Builder.Max_Code_Length_Code_Length);
 
       for Order_Index in Zlib.Deflate_Tables.Code_Length_Order'Range loop
          if CL_Len (Zlib.Deflate_Tables.Code_Length_Order (Order_Index)) /= 0 then
@@ -317,6 +318,30 @@ package body Zlib.Block_Chooser is
       return Best;
    end Choose_From_Scores;
 
+   function Dynamic_Tokens
+     (Input : Byte_Array;
+      Level : Compression_Level)
+      return Zlib.LZ77_Matcher.Token_Array
+   is
+      use type Zlib.LZ77_Matcher.Match_Strategy;
+      Optimal : constant Zlib.LZ77_Matcher.Token_Array :=
+        Zlib.LZ77_Matcher.Tokenize_For_Level (Input, Level);
+   begin
+      if Zlib.LZ77_Matcher.Strategy_For_Level (Level) /= Zlib.LZ77_Matcher.Optimal then
+         return Optimal;
+      end if;
+      declare
+         Lazy : constant Zlib.LZ77_Matcher.Token_Array :=
+           Zlib.LZ77_Matcher.Tokenize
+             (Input, Zlib.LZ77_Matcher.Chain_Limit_For_Level (Level), Zlib.LZ77_Matcher.Lazy);
+      begin
+         if Dynamic_Bit_Size (Lazy).Bits < Dynamic_Bit_Size (Optimal).Bits then
+            return Lazy;
+         end if;
+         return Optimal;
+      end;
+   end Dynamic_Tokens;
+
    function Choose
      (Input              : Byte_Array;
       Level              : Compression_Level := Default_Level;
@@ -343,11 +368,10 @@ package body Zlib.Block_Chooser is
    begin
       if Allow_Dynamic then
          declare
-            Dynamic_Tokens : constant Zlib.LZ77_Matcher.Token_Array :=
-              Zlib.LZ77_Matcher.Tokenize_For_Level
-                (Input, Level);
+            Block_Tokens : constant Zlib.LZ77_Matcher.Token_Array :=
+              Dynamic_Tokens (Input, Level);
             Dynamic_Candidate : constant Candidate_Score :=
-              Dynamic_Bit_Size (Dynamic_Tokens, Starting_Bit_Index);
+              Dynamic_Bit_Size (Block_Tokens, Starting_Bit_Index);
          begin
             return Choose_From_Scores
               (Stored_Candidate, Fixed_Candidate, Dynamic_Candidate);

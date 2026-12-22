@@ -75,7 +75,6 @@ Additional internal packages in the proof boundary:
   native archive extraction, plus the leap-year helper used by FILETIME metadata conversion.
 - `Zlib.Seven_Zip_Volumes`, covering deterministic multi-volume suffix formatting.
 - `Zlib.Huffman`, covering decode-table reset, canonical-code bit reversal, and bounded decode-table insertion.
-- `Zlib.Huffman_Builder`, covering bounded code-length width calculation.
 - `Zlib.Raw_Inflate`, covering the dynamic-Huffman nonzero code-length predicate used by complete-buffer
   raw Deflate decoding.
 - `Zlib.Sliding_Window`, covering the stream-output boundary helper, bounded modular index arithmetic,

@@ -139,6 +139,20 @@ package body Zlib.LZ77_Matcher is
       return 13;
    end Distance_Extra_Bits;
 
+   --  Length_Extra_Bits for every match length, computed once.
+   type Length_Extra_Table is array (Min_Match_Length .. Max_Match_Length) of Natural;
+
+   function Make_Length_Extra return Length_Extra_Table is
+   begin
+      return Table : Length_Extra_Table do
+         for Len in Table'Range loop
+            Table (Len) := Length_Extra_Bits (Len);
+         end loop;
+      end return;
+   end Make_Length_Extra;
+
+   Length_Extra_Of : constant Length_Extra_Table := Make_Length_Extra;
+
    function Token_Cost
      (Len  : Natural;
       Dist : Natural)
@@ -241,10 +255,17 @@ package body Zlib.LZ77_Matcher is
          begin
             exit when C >= Pos;
 
+            --  Older candidates are farther still: none is inside the window.
+            exit when Pos - C > Max_Distance;
+
             declare
                Distance : constant Natural := Pos - C;
             begin
-               if Distance <= Max_Distance then
+               --  Only a strictly longer match can win (see the exit below), and a longer one must
+               --  agree at index Best_Length: test that byte before comparing from the start.
+               if Distance <= Max_Distance
+                 and then Input (Input'First + C + Best_Length) = Input (Input'First + Pos + Best_Length)
+               then
                   while Length < Max_Length
                     and then Input (Input'First + C + Length) = Input (Input'First + Pos + Length)
                   loop
@@ -254,8 +275,10 @@ package body Zlib.LZ77_Matcher is
                   if Better_Match (Length, Distance, Best_Length, Best_Dist) then
                      Best_Length := Length;
                      Best_Dist := Distance;
-                     exit when Best_Length = Max_Match_Length
-                       and then Distance_Extra_Bits (Best_Dist) = 0;
+                     --  The chain visits ever older positions, so every later candidate is
+                     --  farther away: none can beat a match of the longest possible length
+                     --  (Better_Match prefers, at equal length, the nearer distance).
+                     exit when Best_Length = Max_Length;
                   end if;
                end if;
             end;
@@ -426,21 +449,27 @@ package body Zlib.LZ77_Matcher is
                         Best_Dist : Natural := 0;
                      begin
                         if Best_Lengths (Reverse_Pos) >= Min_Match_Length then
-                           for Len in
-                             Min_Match_Length .. Best_Lengths (Reverse_Pos)
-                           loop
-                              declare
-                                 Candidate_Cost : constant Natural :=
-                                   Token_Cost (Len, Best_Dists (Reverse_Pos))
-                                   + Costs (Reverse_Pos + Len);
-                              begin
-                                 if Candidate_Cost < Best_Cost then
-                                    Best_Cost := Candidate_Cost;
-                                    Best_Len := Len;
-                                    Best_Dist := Best_Dists (Reverse_Pos);
-                                 end if;
-                              end;
-                           end loop;
+                           declare
+                              --  Token_Cost (Len, Dist) without rescanning the tables per length.
+                              Match_Base : constant Natural :=
+                                12 + Distance_Extra_Bits (Best_Dists (Reverse_Pos));
+                           begin
+                              for Len in
+                                Min_Match_Length .. Best_Lengths (Reverse_Pos)
+                              loop
+                                 declare
+                                    Candidate_Cost : constant Natural :=
+                                      Match_Base + Length_Extra_Of (Len)
+                                      + Costs (Reverse_Pos + Len);
+                                 begin
+                                    if Candidate_Cost < Best_Cost then
+                                       Best_Cost := Candidate_Cost;
+                                       Best_Len := Len;
+                                       Best_Dist := Best_Dists (Reverse_Pos);
+                                    end if;
+                                 end;
+                              end loop;
+                           end;
                         end if;
 
                         Costs (Reverse_Pos) := Best_Cost;

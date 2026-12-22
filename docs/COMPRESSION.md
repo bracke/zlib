@@ -362,10 +362,21 @@ The matcher is deterministic. Levels 2 and 3 use greedy matching; levels 4
 through 7 use conservative lazy matching that accepts the next-position match
 when it is strictly longer or when an equal-length next match is cheaper after
 paying for the literal. Levels 8 and 9 use bounded optimal parsing over the
-block-local match candidates found by the configured hash-chain search.
+block-local match candidates found by the configured hash-chain search. That
+parse prices tokens with fixed costs, not with the block's own codes, so for
+each dynamic block the lazy parse with the same probe limit is built too and
+kept when its scored size is smaller (equal sizes keep the optimal parse).
 Equal-length match candidates prefer the one with cheaper Deflate distance
 coding, then the shorter absolute distance, so high-effort searches can improve
-ratio without changing the bounded parser model. The matcher does not perform
+ratio without changing the bounded parser model. A chain walk stops early
+without changing the result: at a match of the longest possible length, and
+at the first candidate outside the 32 KiB window, because the chain only
+visits ever older positions; a candidate that cannot be longer than the best
+match so far is skipped after one byte comparison.
+
+Dynamic blocks use length-limited Huffman codes built from the block's symbol
+frequencies (15 bits for literal/length and distance codes, 7 for the
+code-length code), with the construction `Zlib.BZip2_Lengths` uses. The matcher does not perform
 whole-stream buffering beyond the existing block buffer or wrapper policy
 changes. Stored mode and level 0 never use it.
 

@@ -1253,7 +1253,7 @@ package body Zlib is
          Block_Data   : constant Byte_Array :=
            Compression_Block_As_Bytes (Filter);
          Tokens       : constant Zlib.LZ77_Matcher.Token_Array :=
-           Zlib.LZ77_Matcher.Tokenize_For_Level (Block_Data, Filter.Level);
+           Zlib.Block_Chooser.Dynamic_Tokens (Block_Data, Filter.Level);
          Has_Distance : Boolean := False;
       begin
          for T of Tokens loop
@@ -1300,7 +1300,8 @@ package body Zlib is
          CL_Freq (Dist_Len (Symbol)) := CL_Freq (Dist_Len (Symbol)) + 1;
       end loop;
 
-      Zlib.Huffman_Builder.Build_Lengths (CL_Freq, CL_Len, 0);
+      Zlib.Huffman_Builder.Build_Lengths
+        (CL_Freq, CL_Len, 0, Zlib.Huffman_Builder.Max_Code_Length_Code_Length);
 
       for Order_Index in Code_Length_Order'Range loop
          if CL_Len (Code_Length_Order (Order_Index)) /= 0 then
@@ -1335,7 +1336,7 @@ package body Zlib is
          Block_Data : constant Byte_Array :=
            Compression_Block_As_Bytes (Filter);
          Tokens     : constant Zlib.LZ77_Matcher.Token_Array :=
-           Zlib.LZ77_Matcher.Tokenize_For_Level (Block_Data, Filter.Level);
+           Zlib.Block_Chooser.Dynamic_Tokens (Block_Data, Filter.Level);
       begin
          for T of Tokens loop
             case T.Kind is

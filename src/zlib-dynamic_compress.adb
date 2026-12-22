@@ -265,7 +265,8 @@ package body Zlib.Dynamic_Compress is
          CL_Freq (Dist_Len (Symbol)) := CL_Freq (Dist_Len (Symbol)) + 1;
       end loop;
 
-      Zlib.Huffman_Builder.Build_Lengths (CL_Freq, CL_Len, 0);
+      Zlib.Huffman_Builder.Build_Lengths
+        (CL_Freq, CL_Len, 0, Zlib.Huffman_Builder.Max_Code_Length_Code_Length);
       CL_Last := Last_Nonzero_Code_Length_Order (CL_Len);
 
       Build_Canonical (Lit_Len, Lit_Code);

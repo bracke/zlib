@@ -24,6 +24,69 @@ package body Zlib_Huffman_Builder_Tests is
       end loop;
    end Assert_Max_15;
 
+   --  The Kraft sum of the present lengths, scaled by 2 ** 15: exactly 2 ** 15 for a complete code.
+   function Kraft_Sum (Lengths : Zlib.Huffman_Builder.Length_Array) return Natural is
+      Sum : Natural := 0;
+   begin
+      for L of Lengths loop
+         if L /= 0 then
+            Sum := Sum + 2 ** (15 - L);
+         end if;
+      end loop;
+      return Sum;
+   end Kraft_Sum;
+
+   procedure Test_Frequent_Symbols_Get_Short_Codes
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Frequencies : Zlib.Huffman_Builder.Frequency_Array (0 .. 285) := [others => 0];
+      Lengths     : Zlib.Huffman_Builder.Length_Array (0 .. 285);
+   begin
+      --  A run of zeros at level 9: one literal, three match lengths, one of them 253 times.
+      Frequencies (0) := 1;
+      Frequencies (257) := 1;
+      Frequencies (284) := 1;
+      Frequencies (285) := 253;
+      Zlib.Huffman_Builder.Build_Lengths (Frequencies, Lengths, 256);
+      Assert (Lengths (285) = 1, "the dominant symbol gets a one-bit code");
+      for Symbol in Lengths'Range loop
+         if Frequencies (Symbol) > 0 or else Symbol = 256 then
+            Assert (Lengths (Symbol) >= Lengths (285), "no symbol is shorter than the most frequent one");
+         else
+            Assert (Lengths (Symbol) = 0, "absent symbols stay absent");
+         end if;
+      end loop;
+      Assert (Kraft_Sum (Lengths) = 2 ** 15, "the code is complete");
+   end Test_Frequent_Symbols_Get_Short_Codes;
+
+   procedure Test_Code_Length_Limit_Is_Kept
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Frequencies : Zlib.Huffman_Builder.Frequency_Array (0 .. 18);
+      Lengths     : Zlib.Huffman_Builder.Length_Array (0 .. 18);
+      A, B        : Natural := 1;
+   begin
+      --  Fibonacci weights force a Huffman tree 18 deep; the code-length alphabet allows 7 bits.
+      for Symbol in Frequencies'Range loop
+         Frequencies (Symbol) := A;
+         declare
+            C : constant Natural := A + B;
+         begin
+            A := B;
+            B := C;
+         end;
+      end loop;
+      Zlib.Huffman_Builder.Build_Lengths
+        (Frequencies, Lengths, 0, Zlib.Huffman_Builder.Max_Code_Length_Code_Length);
+      for L of Lengths loop
+         Assert (L in 1 .. 7, "every code-length code is 1 .. 7 bits");
+      end loop;
+      Assert (Kraft_Sum (Lengths) = 2 ** 15, "the limited code is complete");
+      Assert (Lengths (18) <= Lengths (0), "the heaviest symbol is not longer than the lightest");
+   end Test_Code_Length_Limit_Is_Kept;
+
    procedure Test_Single_Symbol_Plus_EOB
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
@@ -137,6 +200,12 @@ package body Zlib_Huffman_Builder_Tests is
       Registration.Register_Routine
         (T, Test_Lengths_Never_Exceed_15'Access,
          "lengths never exceed 15");
+      Registration.Register_Routine
+        (T, Test_Frequent_Symbols_Get_Short_Codes'Access,
+         "frequent symbols get the shortest codes; the code is complete");
+      Registration.Register_Routine
+        (T, Test_Code_Length_Limit_Is_Kept'Access,
+         "a length limit of 7 is kept on skewed frequencies");
       Registration.Register_Routine
         (T, Test_Required_Symbol_Is_Inserted'Access,
          "missing required symbol is inserted deterministically");

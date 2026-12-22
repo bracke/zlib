@@ -44,6 +44,19 @@ package Zlib.Block_Chooser is
    --  @param Tokens Tokens argument supplied to Dynamic_Bit_Size
    --  @param Starting_Bit_Index Starting_Bit_Index argument supplied to Dynamic_Bit_Size
    --  @return result produced by Dynamic_Bit_Size
+   function Dynamic_Tokens
+     (Input : Byte_Array;
+      Level : Compression_Level)
+      return Zlib.LZ77_Matcher.Token_Array;
+   --  The tokens a dynamic block at Level encodes: Tokenize_For_Level, except
+   --  that for the optimal-parse levels the lazy parse with the same chain
+   --  limit is also built and kept when its dynamic size is smaller (the
+   --  optimal parse prices tokens with fixed costs, not the block's codes).
+   --  Equal sizes keep the optimal parse. The block scorer and the emitters
+   --  all call this, so the scored and the emitted tokens are the same.
+   --  @param Input the block's bytes
+   --  @param Level the compression level
+   --  @return the tokens to encode
    function Choose_From_Scores
      (Stored_Candidate  : Candidate_Score;
       Fixed_Candidate   : Candidate_Score;

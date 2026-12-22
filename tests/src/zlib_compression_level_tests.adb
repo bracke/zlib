@@ -286,6 +286,42 @@ package body Zlib_Compression_Level_Tests is
          "level 9 distance tuning must not produce larger raw output than default level");
    end Test_High_Level_Distance_Tuning_Does_Not_Regress;
 
+   --  Long repetitive inputs: zeros across a block boundary and a 37-byte period. The optimal-parse levels
+   --  once took seconds per 10 KB here and produced larger output than the default level.
+   procedure Test_High_Levels_Not_Larger_On_Repetitive_Input
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Zeros  : constant Zlib.Byte_Array (1 .. 100_000) := [others => 0];
+      Period : Zlib.Byte_Array (1 .. 100_000);
+
+      procedure Check (Input : Zlib.Byte_Array) is
+         Default_Status : Zlib.Status_Code;
+         Default_Output : constant Zlib.Byte_Array := Zlib.Deflate (Input, Zlib.Default_Level, Default_Status);
+      begin
+         Assert (Default_Status = Zlib.Ok, "default level status");
+         for Level in Zlib.Compression_Level range 7 .. 9 loop
+            declare
+               Status : Zlib.Status_Code;
+               Output : constant Zlib.Byte_Array := Zlib.Deflate (Input, Level, Status);
+            begin
+               Assert (Status = Zlib.Ok, "level" & Level'Image & " status");
+               Assert (Output'Length <= Default_Output'Length,
+                       "level" & Level'Image & " output" & Output'Length'Image & " larger than default"
+                       & Default_Output'Length'Image & " for" & Input'Length'Image & " bytes");
+            end;
+            Assert_Level_Roundtrip (Input, Zlib.Zlib_Header, Level, "repetitive level" & Level'Image);
+         end loop;
+      end Check;
+   begin
+      for I in Period'Range loop
+         Period (I) := Zlib.Byte (I mod 37 + 65);
+      end loop;
+      Check (Zeros (1 .. 65_535));
+      Check (Zeros);
+      Check (Period);
+   end Test_High_Levels_Not_Larger_On_Repetitive_Input;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
@@ -305,6 +341,9 @@ package body Zlib_Compression_Level_Tests is
                                      "gzip metadata level overload roundtrips");
       Registration.Register_Routine (T, Test_Level_Output_Deterministic'Access,
                                      "level outputs are deterministic");
+      Registration.Register_Routine
+        (T, Test_High_Levels_Not_Larger_On_Repetitive_Input'Access,
+         "levels 7 .. 9 are never larger than the default on long repetitive input");
       Registration.Register_Routine
         (T, Test_High_Level_Distance_Tuning_Does_Not_Regress'Access,
          "high levels keep distance-tuned output bounded");
