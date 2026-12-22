@@ -642,7 +642,8 @@ begin
       Alr,
       [new String'("exec"), new String'("--"), new String'("gprbuild"),
        new String'("-P"), new String'("zlib.gpr")]);
-   --  GNATprove speed. -j0 uses every core (gnatprove defaults to one).
+   --  GNATprove speed. -j4 runs four provers at once (gnatprove defaults to one);
+   --  not -j0: every core at once exhausted memory on a development machine.
    --  Z3 goes first: it settles the nonlinear-arithmetic checks CVC5 can
    --  spend thousands of steps on, and CVC5 still follows for the rest;
    --  Alt-Ergo stays last, where its fast failures cost nothing.
@@ -657,7 +658,7 @@ begin
       Alr,
       [new String'("exec"), new String'("--"), new String'("gnatprove"),
        new String'("-P"), new String'("zlib.gpr"), new String'("--level=4"),
-       new String'("-j0"), new String'("--prover=z3,cvc5,altergo"),
+       new String'("-j4"), new String'("--prover=z3,cvc5,altergo"),
        new String'("--memcached-server=file:" & Root & "/obj/gnatprove-cache")]);
    Run
      ("tests.gpr",
