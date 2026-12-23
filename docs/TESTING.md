@@ -289,6 +289,7 @@ Raw compression and wrapper separation are covered by these suites:
 - `zlib_deflate_raw_bridge_tests`
 - `zlib_zstd_tests`
 - `zlib_bzip2_tests`
+- `zlib_brotli_tests`
 
 Standard test command:
 
@@ -321,6 +322,16 @@ Gzip *header* parsing (the read side: `Read_GZip_Header` plus the `Is_Valid` /
 `Name` / `Comment` / `MTime` / `OS` / `XFL` / `Extra` accessors) is covered by
 `zlib_gzip_broader_compat_tests`, which feeds headers carrying every optional
 field combination and rejects malformed ones.
+
+## Brotli
+
+`zlib_brotli_tests` covers the `Brotli` decoder with streams written bit by
+bit in the test: an empty stream, skipped metadata, uncompressed
+meta-blocks, a complex prefix code built from chained zero runs and repeated
+lengths, a copy that overlaps its own output, static dictionary words under
+identity, uppercase, omit-first, omit-last and affix transforms, the
+dictionary's length and CRC-32, and the truncation, large-window,
+out-of-range transform and output-limit failures.
 
 ## Container format readers
 

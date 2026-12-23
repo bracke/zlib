@@ -82,6 +82,7 @@ with Zlib_Streaming_Dictionary_Tests;
 with Zlib_Fuzz_Smoke_Tests;
 with Zlib_Seven_Zip_Tests;
 with Zlib_Ar_Tests;
+with Zlib_Brotli_Tests;
 with Zlib_Cab_Tests;
 with Zlib_Cpio_Tests;
 with Zlib_Iso_Tests;
@@ -106,6 +107,7 @@ package body Zlib_Suite is
       Result.Add_Test (AUnit.Test_Cases.Test_Case_Access'(new Zlib_CRC32_Tests.Test_Case));
       Result.Add_Test (AUnit.Test_Cases.Test_Case_Access'(new Zlib_BZip2_Tests.Test_Case));
       Result.Add_Test (AUnit.Test_Cases.Test_Case_Access'(new Zlib_Zstd_Tests.Test_Case));
+      Result.Add_Test (AUnit.Test_Cases.Test_Case_Access'(new Zlib_Brotli_Tests.Test_Case));
 
       --  Bit readers/writers, wrapper parsing, Huffman, and sliding window.
       Result.Add_Test (AUnit.Test_Cases.Test_Case_Access'(new Zlib_Bits_Tests.Test_Case));

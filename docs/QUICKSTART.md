@@ -77,7 +77,8 @@ Decoded : constant Zlib.Byte_Array :=
   Zlib.LZ4 (Frame, Status, Max_Output_Bytes => 64 * 1024 * 1024);
 ```
 
-Legacy LZMA-alone files use the equivalent bounded `LZMA_Alone` and
+Brotli streams, such as the table data of a WOFF2 font, use the equivalent
+bounded `Brotli` function. Legacy LZMA-alone files use the equivalent bounded `LZMA_Alone` and
 `LZMA_Alone_File_To_Consumer` entry points.
 
 Use `Compression_Level` when you want broad effort policy instead of exact block

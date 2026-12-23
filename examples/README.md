@@ -29,9 +29,10 @@ for the raw and streaming examples and are intentionally not standalone mains.
 - `inflate_raw.adb` — `Inflate_Raw` convenience wrapper for complete raw Deflate payloads.
 - `gzip_multimember_inflate.adb` — explicit multi-member gzip input decoding.
 
-The same root package also exposes bounded native LZ4 and legacy LZMA-alone
-decoding through `LZ4`, `LZMA_Alone`, and their file-to-consumer facades; the
-public fixture suite covers these paths.
+The same root package also exposes bounded native LZ4, Brotli and legacy
+LZMA-alone decoding through `LZ4`, `Brotli`, `LZMA_Alone`, and the
+file-to-consumer facades of LZ4 and LZMA-alone; the public fixture and Brotli
+suites cover these paths.
 
 ## One-shot compression examples
 

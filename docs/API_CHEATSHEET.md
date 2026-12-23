@@ -41,6 +41,7 @@ synchronization.
 | raw Deflate payload | `Inflate_Raw (Input, Status)` |
 | bounded native LZ4 frame | `LZ4 (Input, Status, Max_Output_Bytes)` |
 | bounded LZ4 file callback | `LZ4_File_To_Consumer (...)` |
+| bounded Brotli stream (RFC 7932) | `Brotli (Input, Status, Max_Output_Bytes)` |
 | bounded legacy LZMA-alone stream | `LZMA_Alone (Input, Status, Max_Output_Bytes)` |
 | bounded LZMA-alone file callback | `LZMA_Alone_File_To_Consumer (...)` |
 | zlib stream requiring preset dictionary | `Inflate_With_Dictionary (Input, Dictionary, Status)` |

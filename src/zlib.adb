@@ -17,6 +17,7 @@ with Zlib.Huffman_Builder;
 with Zlib.LZ77_Matcher;
 with Zlib.LZMA_Core;
 with Zlib.LZMA2_Decoder;
+with Zlib.Brotli_Decoder;
 with Zlib.LZ4_Decoder;
 with Zlib.LZMA2_Encoder;
 with Zlib.LZMA2_Framing;
@@ -3837,6 +3838,14 @@ package body Zlib is
    begin
       return Decode_LZ4 (Input, Max_Output_Bytes, Status);
    end LZ4;
+
+   function Brotli
+     (Input            : Byte_Array;
+      Status           : out Status_Code;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array is
+   begin
+      return Zlib.Brotli_Decoder.Decode (Input, Max_Output_Bytes, Status);
+   end Brotli;
 
    function Decode_LZMA_Alone
      (Input            : Byte_Array;

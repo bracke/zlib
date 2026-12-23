@@ -328,6 +328,20 @@ package Zlib is
    --  @param Max_Output_Bytes maximum decoded bytes retained
    --  @return decoded bytes when Status is Ok; otherwise empty array
 
+   function Brotli
+     (Input            : Byte_Array;
+      Status           : out Status_Code;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array;
+   --  Decode one complete Brotli stream (RFC 7932) in process: compressed,
+   --  uncompressed and metadata meta-blocks, block switching, context
+   --  modelling and the static dictionary with its transforms. Large-window
+   --  streams are rejected with Invalid_Block_Type.
+   --  @param Input complete Brotli stream
+   --  @param Status set to Ok on success or a deterministic failure code
+   --  @param Max_Output_Bytes maximum decoded bytes retained; a longer stream
+   --  fails with Insufficient_Memory
+   --  @return decoded bytes when Status is Ok; otherwise empty array
+
    function LZMA_Alone
      (Input            : Byte_Array;
       Status           : out Status_Code;

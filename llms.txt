@@ -56,6 +56,8 @@ available, and encrypted wrong-password checks.
 - `Inflate_Raw`: one-shot raw Deflate input
 - `LZ4`: bounded one-shot native LZ4 frame decode;
   `LZ4_File_To_Consumer`: bounded file-to-callback facade
+- `Brotli`: bounded one-shot Brotli stream decode (RFC 7932, static
+  dictionary included; large-window streams rejected)
 - `LZMA_Alone`: bounded one-shot legacy LZMA-alone decode;
   `LZMA_Alone_File_To_Consumer`: bounded file-to-callback facade
 - `Deflate`, `Deflate_Stored`, `Deflate_Fixed`, `Deflate_Dynamic`: zlib output

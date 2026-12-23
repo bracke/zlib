@@ -64,6 +64,11 @@ function LZ4
    Status           : out Status_Code;
    Max_Output_Bytes : Natural := Natural'Last)
    return Byte_Array;
+function Brotli
+  (Input            : Byte_Array;
+   Status           : out Status_Code;
+   Max_Output_Bytes : Natural := Natural'Last)
+   return Byte_Array;
 procedure LZ4_File_To_Consumer
   (Input_Path       : String;
    Max_Input_Bytes  : Natural;
