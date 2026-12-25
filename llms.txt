@@ -53,6 +53,7 @@ available, and encrypted wrong-password checks.
 - `Inflate_With_Header`: one-shot input; `Default` auto-detects, concrete
   `Zlib_Header`/`GZip`/`Raw_Deflate` modes are wrapper-strict. `GZip`
   accepts concatenated members unless `GZip_Mode => Single_Member` is requested
+- `Inflate_Limited`: one-shot input with a decoded-size bound
 - `Inflate_Raw`: one-shot raw Deflate input
 - `LZ4`: bounded one-shot native LZ4 frame decode;
   `LZ4_File_To_Consumer`: bounded file-to-callback facade

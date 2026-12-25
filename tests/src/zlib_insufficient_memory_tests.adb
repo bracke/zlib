@@ -1526,9 +1526,48 @@ package body Zlib_Insufficient_Memory_Tests is
       end;
    end Test_One_Shot_Decoders_Fit_A_Thread_Stack;
 
+   --  Inflate_Limited decodes a gzip or zlib stream up to its bound and
+   --  reports a longer one as Insufficient_Memory, returning nothing.
+   procedure Test_Inflate_Limited_Bounds_The_Output
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Plain  : constant Zlib.Byte_Array (1 .. 100_000) := [others => 66];
+      Status : Zlib.Status_Code := Zlib.Ok;
+      Packed : constant Zlib.Byte_Array := Zlib.GZip (Plain, Status => Status);
+   begin
+      Assert (Status = Zlib.Ok, "fixture: GZip must succeed");
+      declare
+         Whole : constant Zlib.Byte_Array :=
+           Zlib.Inflate_Limited (Packed, Zlib.Default, Plain'Length, Status);
+      begin
+         Assert (Status = Zlib.Ok and then Whole = Plain, "a stream at the bound decodes whole");
+      end;
+      declare
+         Cut : constant Zlib.Byte_Array :=
+           Zlib.Inflate_Limited (Packed, Zlib.GZip, Plain'Length - 1, Status);
+      begin
+         Assert (Status = Zlib.Insufficient_Memory and then Cut'Length = 0,
+                 "a longer stream reports Insufficient_Memory");
+      end;
+      declare
+         Packing : Zlib.Status_Code;
+         Wrapped : constant Zlib.Byte_Array := Zlib.Deflate (Plain, Status => Packing);
+         Cut : constant Zlib.Byte_Array :=
+           Zlib.Inflate_Limited (Wrapped, Zlib.Default, 4_096, Status);
+      begin
+         Assert (Packing = Zlib.Ok, "fixture: Deflate must succeed");
+         Assert (Status = Zlib.Insufficient_Memory and then Cut'Length = 0,
+                 "the bound holds for zlib streams");
+      end;
+   end Test_Inflate_Limited_Bounds_The_Output;
+
    overriding procedure Register_Tests
      (T : in out Test_Case) is
    begin
+      AUnit.Test_Cases.Registration.Register_Routine
+        (T, Test_Inflate_Limited_Bounds_The_Output'Access,
+         "Inflate_Limited bounds the decoded bytes");
       AUnit.Test_Cases.Registration.Register_Routine
         (T, Test_Inflate_Reports_Insufficient_Memory'Access,
          "decoded payload larger than the stack reports Insufficient_Memory");

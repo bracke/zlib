@@ -3278,7 +3278,8 @@ package body Zlib is
       Dictionary     : Byte_Array;
       Use_Dictionary : Boolean;
       Require_All_Input : Boolean := False;
-      Extra_Input_Status : Status_Code := Invalid_Header) return Byte_Array
+      Extra_Input_Status : Status_Code := Invalid_Header;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array
    is
       Filter        : Filter_Type;
       Output        : Byte_Vectors.Vector;
@@ -3369,6 +3370,12 @@ package body Zlib is
                   Made_Progress := True;
                end if;
             end;
+         end if;
+
+         if Output.Length > Ada.Containers.Count_Type (Max_Output_Bytes) then
+            Close (Filter, Ignore_Error => True);
+            Status := Insufficient_Memory;
+            return Empty_Result;
          end if;
 
          Finished := Stream_End (Filter);
@@ -3465,6 +3472,25 @@ package body Zlib is
              (Input, Header, Mode, Status, Empty, False);
       end;
    end Inflate_With_Header;
+
+   function Inflate_Limited
+     (Input            : Byte_Array;
+      Header           : Header_Type;
+      Max_Output_Bytes : Natural;
+      Status           : out Status_Code) return Byte_Array
+   is
+      Empty    : constant Byte_Array (1 .. 0) := [others => 0];
+      Selected : constant Header_Type :=
+        (if Header /= Default then Header
+         elsif Looks_Like_Zlib_Header (Input) then Zlib_Header
+         elsif Looks_Like_GZip_Header (Input) then GZip
+         else Raw_Deflate);
+   begin
+      return
+        Inflate_Internal
+          (Input, Selected, Multi_Member, Status, Empty, False,
+           Max_Output_Bytes => Max_Output_Bytes);
+   end Inflate_Limited;
 
    function Inflate_Auto
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array is

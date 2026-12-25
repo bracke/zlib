@@ -37,6 +37,7 @@ synchronization.
 | --- | --- |
 | zlib/gzip/raw Deflate with one-shot auto-detection | `Inflate (Input, Status)` |
 | default auto-detect or explicit zlib/gzip/raw wrapper | `Inflate_With_Header (Input, Header, Status)` |
+| untrusted input with a decoded-size bound | `Inflate_Limited (Input, Header, Max_Output_Bytes, Status)` |
 | explicit gzip single or multi-member | `Inflate_With_Header (Input, Header => GZip, GZip_Mode => ..., Status => Status)` |
 | raw Deflate payload | `Inflate_Raw (Input, Status)` |
 | bounded native LZ4 frame | `LZ4 (Input, Status, Max_Output_Bytes)` |

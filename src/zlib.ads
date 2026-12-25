@@ -286,6 +286,24 @@ package Zlib is
    --  @param Status set to Ok on success or a deterministic failure code
    --  @return inflated bytes when Status is Ok; otherwise invalid partial data
 
+   function Inflate_Limited
+     (Input            : Byte_Array;
+      Header           : Header_Type;
+      Max_Output_Bytes : Natural;
+      Status           : out Status_Code) return Byte_Array;
+   --  Decode one complete compressed stream like Inflate_With_Header, but
+   --  stop as soon as the decoded bytes would exceed Max_Output_Bytes, so a
+   --  small hostile stream cannot inflate without bound. Header => Default
+   --  auto-detects the wrapper as Inflate does; gzip input uses the
+   --  Multi_Member policy.
+   --  @param Input complete compressed stream for the selected Header
+   --  @param Header wrapper/header mode to decode
+   --  @param Max_Output_Bytes maximum decoded bytes retained; a longer stream
+   --  fails with Insufficient_Memory
+   --  @param Status set to Ok on success or a deterministic failure code
+   --  @return inflated bytes when Status is Ok; empty after Insufficient_Memory;
+   --  otherwise invalid partial data
+
    function Inflate_Auto
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
    --  Decode one complete compressed stream by the same lightweight wrapper

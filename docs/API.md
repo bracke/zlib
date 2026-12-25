@@ -796,6 +796,12 @@ input. Gzip input accepts concatenated members unless the caller passes
 `GZip_Mode => Single_Member`.
 Streaming inflate and compression keep `Default` as their zlib wrapper default.
 
+`Inflate_Limited (Input, Header, Max_Output_Bytes, Status)` decodes like
+`Inflate_With_Header` but stops once the decoded bytes would exceed
+`Max_Output_Bytes`, returning an empty array with `Insufficient_Memory`. Use it
+for untrusted input whose decoded size must stay bounded. `Header => Default`
+auto-detects the wrapper; gzip input uses the multi-member policy.
+
 Use a concrete `Inflate_With_Header` mode when a caller knows it has gzip or raw
 Deflate data and wants strict boundaries:
 

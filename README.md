@@ -116,6 +116,7 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - explicit one-shot wrapper selection through `Inflate_With_Header` for
   `Zlib_Header`, `GZip`, and `Raw_Deflate`
 - convenience wrapper-discriminating inflate through `Inflate_Auto`
+- decoded-size-bounded one-shot inflate through `Inflate_Limited`
 - one-shot zlib stored-block output through `Deflate_Stored`
 - one-shot zlib fixed-Huffman output through `Deflate_Fixed`
 - one-shot zlib dynamic-Huffman output through `Deflate_Dynamic`
