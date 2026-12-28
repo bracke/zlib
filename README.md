@@ -4,7 +4,8 @@ Development version 0.1.0-dev.
 
 `Zlib` is a standalone Ada/Alire crate for zlib-wrapped Deflate,
 implicit multi-member gzip inflate, gzip output, explicit raw Deflate inflate/output,
-native bounded LZ4, Brotli and legacy LZMA-alone decoding, native stored-file 7z archive output/extraction,
+native Zstandard compression and decompression, bounded LZ4, Brotli and legacy LZMA-alone decoding,
+native stored-file 7z archive output/extraction,
 and wrapper-strict deterministic compression. It is not Git-specific, not
 HttpClient-specific, and has no dependency on `version`, `HttpClient`, system
 `zlib`, generated Python fixtures, or C runtime compression libraries.
@@ -117,6 +118,8 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
   `Zlib_Header`, `GZip`, and `Raw_Deflate`
 - convenience wrapper-discriminating inflate through `Inflate_Auto`
 - decoded-size-bounded one-shot inflate through `Inflate_Limited`
+- LZ4 block-size and history checks and single-stream Brotli decoding
+- ZIP and 7z directory extraction with all member paths checked before writing
 - one-shot zlib stored-block output through `Deflate_Stored`
 - one-shot zlib fixed-Huffman output through `Deflate_Fixed`
 - one-shot zlib dynamic-Huffman output through `Deflate_Dynamic`
@@ -128,9 +131,20 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - ZIP output through `ZIP`, `ZIP_File`, and `ZIP_Files` for Stored and Deflate
   entries, including explicit ZIP64 metadata and directory members from
   `ZIP_Files`
-- in-process BZip2, ZIP-LZMA, and Zstandard member-payload
-  creation and unencrypted extraction for ZIP methods 12, 14, 20, and 93
-  through the ZIP compatibility bridge
+- native [Zstandard](docs/API.md#zstandard-streaming) byte arrays, callback
+  streams, resumable filters and 64-bit file helpers. Supports compression
+  levels −131072 through 22, fast and double-fast match search, lazy search
+  at levels 6 through 12 by default, two-pass optimal parsing at levels 19–22,
+  configurable windows, raw and trained dictionaries,
+  prepared dictionaries selected by ID, header inspection, reusable streaming
+  workspaces, resource limits, cancellation, parallel compression and
+  ordered file decoding with up to 16 workers,
+  background jobs, caller-owned compression scratch and decode history, dictionary tuning and
+  seekable files with optional cached indexes and full frame verification.
+  Verified index opening budgets the cached entries and decoder together.
+- in-process BZip2, ZIP-LZMA, and Zstandard member-payload compression
+  and extraction for ZIP methods 12, 14, and 93, plus extraction of legacy
+  Zstandard entries (20)
 - native stored, Deflate, BZip2, LZMA, LZMA2, and PPMd `.7z`
   output/extraction, including general PPMd7 encode/decode, stock-7z
   non-solid multi-block streams with LZMA encoded headers, stock-7z no-stream
@@ -247,10 +261,11 @@ requested names, and rejects unsafe absolute or traversing entry paths before
 writing. It verifies all requested payloads before writing any output file.
 `Extract_Seven_Zip_Files` has the same staging and path-safety behavior, and
 unsupported 7z methods fail closed after native extraction returns
-`Unsupported_Method`. ZIP BZip2
-and Zstandard creation and unencrypted extraction for
-classic and ZIP64 metadata use in-process payload handling backed by libbz2 and
-libzstd. ZIP method 14 LZMA uses an in-tree range coder, literal coder, and
+`Unsupported_Method`. ZIP BZip2 and Zstandard use pure Ada codecs for
+both classic ZIP and ZIP64. `Compress_ZIP_External_File` with
+`Method_Name => "ZSTD"` returns a method 93 member payload.
+`Extract_ZIP_External_Entry` accepts methods 20 and 93.
+ZIP method 14 LZMA uses an in-tree range coder, literal coder, and
 normal-match distance coding including pos-special, direct-bit, and align-bit
 distances plus rep matches emitted by this library.
 Unsupported broader 7z creation, extraction, and layouts outside the native
@@ -417,6 +432,8 @@ Examples under `examples/` compile against the public root package only. Checked
 - `streaming_inflate_gzip.adb`
 - `streaming_roundtrip_zlib.adb`
 - `streaming_roundtrip_gzip.adb`
+- `zstd_stream.adb`
+- `zstd_buffers.adb`
 - `example_raw_support.adb` / `example_raw_support.ads` support raw-example cleanup code
 
 Tools under `tools/` are small command-line utilities using only public `Zlib`, except the
@@ -439,6 +456,13 @@ deterministic fuzz drivers which use the internal deterministic `Zlib.Fuzzing` h
 - `zlib_bench_deflate.adb` optional zlib/gzip/raw compression benchmark
 - `zlib_bench_gzip.adb` optional gzip-default compression benchmark
 - `zlib_bench_raw.adb` optional raw-default compression benchmark
+- `zstd_file.adb` Zstandard dictionary training, file compression, decoding and range reads
+- `zlib_bench_zstd.adb` verified Zstandard throughput and ratio benchmarks
+- `tools/check_zstd_interop.sh` differential CLI and independent seek-table checks
+- `tools/compare_zstd.pl` end-to-end comparison and regression thresholds
+- `tools/soak_zstd.sh` extended Zstandard fuzz campaign
+- `tools/fuzz/fuzz_zstd_roundtrip.adb`
+- `tools/fuzz/fuzz_zstd_mutation.adb`
 - `zlib_bench_matrix.adb` optional compact compression benchmark matrix
 - `seven_zip_interop_check.adb` optional stock-7z interoperability check
 - `tools/fuzz/fuzz_inflate.adb`

@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 with Ada.Streams;
 with CryptoLib.Ciphers;
 with CryptoLib.Errors;
@@ -33,8 +34,9 @@ package body Zlib.Zip_AES is
    function To_Stream
      (Bytes : Byte_Array) return Ada.Streams.Stream_Element_Array
    is
-      Result : Ada.Streams.Stream_Element_Array
-        (1 .. Ada.Streams.Stream_Element_Offset (Bytes'Length));
+      Result_Store : constant Heap_Bytes.Stream_Holder :=
+        Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Bytes'Length));
+      Result : Ada.Streams.Stream_Element_Array renames Result_Store.Data.all;
    begin
       for Index in Bytes'Range loop
          Result (Ada.Streams.Stream_Element_Offset (Index - Bytes'First + 1)) :=
@@ -46,7 +48,8 @@ package body Zlib.Zip_AES is
    function To_Bytes
      (Bytes : Ada.Streams.Stream_Element_Array) return Byte_Array
    is
-      Result : Byte_Array (1 .. Natural (Bytes'Length));
+      Result_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Natural (Bytes'Length));
+      Result : Byte_Array renames Result_Store.Data.all;
    begin
       for Index in Result'Range loop
          Result (Index) :=
@@ -61,8 +64,9 @@ package body Zlib.Zip_AES is
    function Password_Stream
      (Password : String) return Ada.Streams.Stream_Element_Array
    is
-      Result : Ada.Streams.Stream_Element_Array
-        (1 .. Ada.Streams.Stream_Element_Offset (Password'Length));
+      Result_Store : constant Heap_Bytes.Stream_Holder :=
+        Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Password'Length));
+      Result : Ada.Streams.Stream_Element_Array renames Result_Store.Data.all;
    begin
       for Index in Password'Range loop
          Result
@@ -218,8 +222,9 @@ package body Zlib.Zip_AES is
                  .. Derived'First
                     + Ada.Streams.Stream_Element_Offset (Key_Len * 2 - 1)),
               Ciphertext);
-         Plain : Ada.Streams.Stream_Element_Array
-           (1 .. Ada.Streams.Stream_Element_Offset (Cipher_Length));
+         Plain_Store : constant Heap_Bytes.Stream_Holder :=
+           Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Cipher_Length));
+         Plain : Ada.Streams.Stream_Element_Array renames Plain_Store.Data.all;
          Crypto_Status : CryptoLib.Errors.Status;
       begin
          --  The 2-byte verifier is a cheap pre-filter on the password. It

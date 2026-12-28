@@ -20,7 +20,12 @@ package body Zlib.Huffman is
      with SPARK_Mode => On
    is
    begin
-      Table := (Lookup => [others => <>], Min_Length => 0, Max_Length => 0, Used_Count => 0);
+      for Entry_Value of Table.Lookup loop
+         Entry_Value := (others => <>);
+      end loop;
+      Table.Min_Length := 0;
+      Table.Max_Length := 0;
+      Table.Used_Count := 0;
    end Clear;
 
    procedure Fill_Lookup

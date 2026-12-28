@@ -16,7 +16,6 @@ package body Zlib.LZ77_Matcher is
    --  Windows main thread's whole stack.
    type Head_Access is access Head_Table;
    type Prev_Access is access Prev_Table;
-   type Token_Access is access Token_Array;
    type Natural_Access is access Natural_Table;
 
    procedure Free is new Ada.Unchecked_Deallocation (Head_Table, Head_Access);
@@ -324,19 +323,22 @@ package body Zlib.LZ77_Matcher is
       Count := Count + 1;
    end Emit_Match;
 
-   function Tokenize
-     (Input       : Byte_Array;
-      Chain_Limit : Natural;
-      Strategy    : Match_Strategy)
-      return Token_Array
+   overriding procedure Finalize (Item : in out Token_Buffer) is
+   begin
+      if Probe.Armed and then Item.Count /= 0 then
+         Probe.Outstanding := Probe.Outstanding - 1;
+      end if;
+      Free (Item.Data);
+   end Finalize;
+
+   function Collect
+     (Input : Byte_Array; Chain_Limit : Natural; Strategy : Match_Strategy := Greedy) return Token_Buffer
    is
    begin
       if Input'Length = 0 then
-         declare
-            Empty : constant Token_Array (1 .. 0) := [others => <>];
-         begin
-            return Empty;
-         end;
+         return Empty : Token_Buffer do
+            Empty.Data := new Token_Array (1 .. 0);
+         end return;
       end if;
 
       --  Every table starts out null and is allocated as the first statements
@@ -379,11 +381,12 @@ package body Zlib.LZ77_Matcher is
             Free (Choice_Dists_Access);
          end Release;
 
-         --  The tokens emitted, built where the caller receives them (not
-         --  on this stack), and the tables freed.
-         function Emitted return Token_Array is
+         function Emitted return Token_Buffer is
          begin
-            return Tokens : constant Token_Array := Result_Access.all (0 .. Count - 1) do
+            return Tokens : Token_Buffer do
+               Tokens.Data := Result_Access;
+               Tokens.Count := Count;
+               Result_Access := null;
                Release;
             end return;
          end Emitted;
@@ -561,6 +564,17 @@ package body Zlib.LZ77_Matcher is
             Release;
             raise;
       end;
+   end Collect;
+
+   function Tokenize
+     (Input       : Byte_Array;
+      Chain_Limit : Natural;
+      Strategy    : Match_Strategy)
+      return Token_Array
+   is
+      Tokens : constant Token_Buffer := Collect (Input, Chain_Limit, Strategy);
+   begin
+      return Tokens.Data (Tokens.Data'First .. Tokens.Data'First + Tokens.Count - 1);
    end Tokenize;
 
    function Tokenize

@@ -246,6 +246,7 @@ package body Zlib_Fuzz_Smoke_Tests is
       pragma Unreferenced (T);
       Clean  : constant Zlib.Fuzzing.Fuzz_Result :=
         (Runs              => 1,
+         Edges             => 0,
          Success           => 1,
          Failures          => 0,
          Crashes           => 0,
@@ -255,6 +256,7 @@ package body Zlib_Fuzz_Smoke_Tests is
          Last_Hex          => [others => ' ']);
       Failed : constant Zlib.Fuzzing.Fuzz_Result :=
         (Runs              => 1,
+         Edges             => 0,
          Success           => 0,
          Failures          => 1,
          Crashes           => 0,
@@ -264,6 +266,7 @@ package body Zlib_Fuzz_Smoke_Tests is
          Last_Hex          => [others => ' ']);
       Crashed : constant Zlib.Fuzzing.Fuzz_Result :=
         (Runs              => 1,
+         Edges             => 0,
          Success           => 0,
          Failures          => 0,
          Crashes           => 1,

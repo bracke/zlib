@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 with Zlib.LZMA_Range_Decoders;
 with Zlib.LZMA2_Framing;
 
@@ -277,7 +278,8 @@ package body Zlib.LZMA2_Decoder is
       Status    : out Status_Code) return Byte_Array
    is
       Empty   : constant Byte_Array (1 .. 0) := [others => 0];
-      Plain   : Byte_Array (1 .. Natural'Max (1, Plain_Len));
+      Plain_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Natural'Max (1, Plain_Len));
+      Plain : Byte_Array renames Plain_Store.Data.all;
       Pos     : Natural := Payload'First;
       Out_Pos : Natural := 0;
       First   : Boolean := True;

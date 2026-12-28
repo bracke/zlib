@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Strings.Unbounded;
 with Interfaces; use type Interfaces.Unsigned_32;
 
@@ -260,7 +261,10 @@ package body Zlib.Cab_Reader is
       end if;
 
       declare
-         Result : Archive_Entry_Array (1 .. Info.File_Count);
+         subtype Entries is Archive_Entry_Array (1 .. Info.File_Count);
+         package Entry_Storage is new Heap_Objects (Entries);
+         Store : Entry_Storage.Holder;
+         Result : Entries renames Store.Data.all;
          Pos    : Natural := Info.Files_Offset;
       begin
          for I in 1 .. Info.File_Count loop

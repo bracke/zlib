@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Strings.Unbounded;
 with Interfaces;
 with Zlib.Seven_Zip_Container;
@@ -150,16 +151,24 @@ package body Zlib.Seven_Zip_Listing is
       declare
          P : Natural := Header'First + 1;
 
-         Max_Sub : constant Natural := 4096;
-         Sub_Size : array (1 .. Max_Sub) of Interfaces.Unsigned_64 :=
-           [others => 0];
-         Sub_CRC  : array (1 .. Max_Sub) of Interfaces.Unsigned_32 :=
-           [others => 0];
+         Max_Sub, Max_Fold : constant Natural := 4096;
+         type Sub_Size_Array is array (1 .. Max_Sub) of Interfaces.Unsigned_64;
+         type Sub_CRC_Array is array (1 .. Max_Sub) of Interfaces.Unsigned_32;
+         type Folder_Size_Array is array (1 .. Max_Fold) of Interfaces.Unsigned_64;
+         type Tables_Record is record
+            Sub_Size : Sub_Size_Array :=
+              [others => 0];
+            Sub_CRC : Sub_CRC_Array :=
+              [others => 0];
+            Folder_Size : Folder_Size_Array :=
+              [others => 0];
+         end record;
+         package Tables_Storage is new Heap_Objects (Tables_Record);
+         Tables : Tables_Storage.Holder;
+         Sub_Size : Sub_Size_Array renames Tables.Data.Sub_Size;
+         Sub_CRC : Sub_CRC_Array renames Tables.Data.Sub_CRC;
+         Folder_Size : Folder_Size_Array renames Tables.Data.Folder_Size;
          Sub_Count : Natural := 0;
-
-         Max_Fold : constant Natural := 4096;
-         Folder_Size  : array (1 .. Max_Fold) of Interfaces.Unsigned_64 :=
-           [others => 0];
          Num_Folders : Natural := 0;
 
          procedure Skip_Number is
@@ -413,19 +422,33 @@ package body Zlib.Seven_Zip_Listing is
          end if;
          P := P + 1;
          declare
-            File_Count : constant Natural := Natural (Num);
-            Has_Stream : array (1 .. Natural'Max (File_Count, 1)) of Boolean :=
-              [others => True];
-            Is_Dir     : array (1 .. Natural'Max (File_Count, 1)) of Boolean :=
-              [others => False];
-            Names      : array (1 .. Natural'Max (File_Count, 1)) of
-              US.Unbounded_String := [others => US.Null_Unbounded_String];
+            function Checked_Count return Positive is
+               Count : constant Natural := Natural (Num);
+            begin
+               if Count not in 1 .. Max_Sub then
+                  raise Constraint_Error;
+               end if;
+               return Count;
+            end Checked_Count;
+            File_Count : constant Positive := Checked_Count;
+            type Has_Stream_Array is array (1 .. File_Count) of Boolean;
+            type Is_Dir_Array is array (1 .. File_Count) of Boolean;
+            type Names_Array is array (1 .. File_Count) of
+              US.Unbounded_String;
+            type Files_Record is record
+               Has_Stream : Has_Stream_Array :=
+                 [others => True];
+               Is_Dir : Is_Dir_Array :=
+                 [others => False];
+               Names : Names_Array := [others => US.Null_Unbounded_String];
+            end record;
+            package Files_Storage is new Heap_Objects (Files_Record);
+            Files : Files_Storage.Holder;
+            Has_Stream : Has_Stream_Array renames Files.Data.Has_Stream;
+            Is_Dir : Is_Dir_Array renames Files.Data.Is_Dir;
+            Names : Names_Array renames Files.Data.Names;
             Empty_Seen : Natural := 0;
          begin
-            if File_Count = 0 or else File_Count > Max_Sub then
-               Status := Unsupported_Method;
-               return No;
-            end if;
             loop
                exit when P > Header'Last or else Header (P) = 0;
                declare

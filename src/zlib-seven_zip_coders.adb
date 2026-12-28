@@ -96,7 +96,7 @@ package body Zlib.Seven_Zip_Coders is
      (IV               : Byte_Array;
       Num_Cycles_Power : Natural := 19) return Byte_Array
    is
-      Props : Byte_Array (1 .. 2 + IV'Length);
+      Props : Byte_Array (1 .. 18);
       Pos   : Natural := Props'First;
    begin
       if IV'Length /= 16 or else Num_Cycles_Power > 63 then

@@ -1,3 +1,4 @@
+with Zlib.Zstd_Bits;
 with Interfaces;
 
 with Zlib.Zstd_Tables;
@@ -32,6 +33,12 @@ package Zlib.Zstd_Huffman is
    --  @param Used   bytes consumed
    --  @param Status Ok, Invalid_Huffman_Code for a malformed description, or
    --                Unexpected_End_Of_Input
+
+   type Stream_Sizes is array (1 .. 4) of Natural;
+   procedure Decode_Four
+     (Table : Decode_Table; Data : Byte_Array; Sizes : Stream_Sizes;
+      Output : out Byte_Array; Status : out Status_Code; Interleave : Boolean);
+   --  Interleave four independent literal streams from the jump table.
 
    procedure Decode_Stream
      (Table  : Decode_Table;
@@ -78,12 +85,14 @@ package Zlib.Zstd_Huffman is
    --  @param Status Ok, or Invalid_Huffman_Code
 
    procedure Encode_Stream
-     (Table  : Encode_Table;
+     (W : in out Zstd_Bits.Backward_Writer;
+      Table  : Encode_Table;
       Plain  : Byte_Array;
       Output : out Byte_Array;
       Length : out Natural;
       Status : out Status_Code);
    --  Huffman-code Plain into a single bitstream.
+   --  @param W reusable bitstream writer
    --  @param Table  the encode table
    --  @param Plain  the literals
    --  @param Output receives the bitstream
@@ -92,23 +101,25 @@ package Zlib.Zstd_Huffman is
 
    function Coded_Bits
      (Table : Encode_Table;
-      Plain : Byte_Array) return Natural;
-   --  The bit cost of coding Plain, so the caller can tell whether Huffman is
-   --  worth it at all.
-   --  @param Table the encode table
-   --  @param Plain the literals
-   --  @return the total code length in bits
+      Frequencies : Zstd_Tables.Value_Array) return Natural;
+   --  Compute the bit cost from the histogram used to build the table.
 
 private
 
    Max_Table : constant Natural := 2 ** Max_Bits;
 
+   --  A literal and its code length fit in two bytes per lookup slot.
    type Entry_Record is record
       Symbol : Byte := 0;
-      Bits   : Natural := 0;
+      Bits   : Natural range 0 .. Max_Bits := 0;
+   end record;
+   for Entry_Record use record
+      Symbol at 0 range 0 .. 7;
+      Bits   at 1 range 0 .. 7;
    end record;
 
-   type Entry_Array is array (0 .. Max_Table - 1) of Entry_Record;
+   --  Use the shifted word directly as an index in the four-stream loop.
+   type Entry_Array is array (Interfaces.Unsigned_64 range 0 .. Interfaces.Unsigned_64 (Max_Table - 1)) of Entry_Record;
 
    type Decode_Table is record
       Entries : Entry_Array;

@@ -44,6 +44,10 @@ package Zlib.Block_Chooser is
    --  @param Tokens Tokens argument supplied to Dynamic_Bit_Size
    --  @param Starting_Bit_Index Starting_Bit_Index argument supplied to Dynamic_Bit_Size
    --  @return result produced by Dynamic_Bit_Size
+   function Collect_Dynamic
+     (Input : Byte_Array; Level : Compression_Level) return Zlib.LZ77_Matcher.Token_Buffer;
+   --  Keep only the winning parse alive for the caller.
+
    function Dynamic_Tokens
      (Input : Byte_Array;
       Level : Compression_Level)

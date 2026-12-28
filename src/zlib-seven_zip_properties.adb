@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Calendar;
 with Ada.Calendar.Formatting;
 with Ada.Containers.Vectors;
@@ -360,12 +361,22 @@ package body Zlib.Seven_Zip_Properties is
       type U32_Array is array (Positive range <>) of Interfaces.Unsigned_32;
       type U64_Array is array (Positive range <>) of Interfaces.Unsigned_64;
 
-      File_Has_Stream     : Boolean_Array (1 .. File_Count) := [others => True];
-      File_Is_Directory   : Boolean_Array (1 .. File_Count) := [others => False];
-      File_Has_MTime      : Boolean_Array (1 .. File_Count) := [others => False];
-      File_MTime          : U64_Array (1 .. File_Count) := [others => 0];
-      File_Has_Attributes : Boolean_Array (1 .. File_Count) := [others => False];
-      File_Attributes     : U32_Array (1 .. File_Count) := [others => 0];
+      type Files_Record is record
+         File_Has_Stream : Boolean_Array (1 .. File_Count) := [others => True];
+         File_Is_Directory : Boolean_Array (1 .. File_Count) := [others => False];
+         File_Has_MTime : Boolean_Array (1 .. File_Count) := [others => False];
+         File_MTime : U64_Array (1 .. File_Count) := [others => 0];
+         File_Has_Attributes : Boolean_Array (1 .. File_Count) := [others => False];
+         File_Attributes : U32_Array (1 .. File_Count) := [others => 0];
+      end record;
+      package Files_Storage is new Heap_Objects (Files_Record);
+      Files : Files_Storage.Holder;
+      File_Has_Stream : Boolean_Array renames Files.Data.File_Has_Stream;
+      File_Is_Directory : Boolean_Array renames Files.Data.File_Is_Directory;
+      File_Has_MTime : Boolean_Array renames Files.Data.File_Has_MTime;
+      File_MTime : U64_Array renames Files.Data.File_MTime;
+      File_Has_Attributes : Boolean_Array renames Files.Data.File_Has_Attributes;
+      File_Attributes : U32_Array renames Files.Data.File_Attributes;
       Empty_Count         : Natural := 0;
       Name_Found          : Boolean := False;
       Prop_Id             : Byte := 0;

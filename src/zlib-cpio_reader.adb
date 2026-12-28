@@ -1,3 +1,5 @@
+with Zlib.Heap_Bytes;
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
@@ -74,14 +76,14 @@ package body Zlib.Cpio_Reader is
       Count : Natural)
       return String
    is
-      Result : String (1 .. Count);
    begin
-      for Index in Result'Range loop
-         Result (Index) :=
-           Character'Val
-             (Bytes (First + Ada.Streams.Stream_Element_Offset (Index - 1)));
-      end loop;
-      return Result;
+      return Result : String (1 .. Count) do
+         for Index in Result'Range loop
+            Result (Index) :=
+              Character'Val
+                (Bytes (First + Ada.Streams.Stream_Element_Offset (Index - 1)));
+         end loop;
+      end return;
    end Bytes_To_String;
 
    function Read_Exact
@@ -208,9 +210,13 @@ package body Zlib.Cpio_Reader is
             end if;
 
             declare
-               Name_Bytes : Ada.Streams.Stream_Element_Array
-                 (1 .. Ada.Streams.Stream_Element_Offset (Name_Size));
-               Name_Text  : String (1 .. Name_Size);
+               Name_Bytes_Store : constant Heap_Bytes.Stream_Holder :=
+                 Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Name_Size));
+               Name_Bytes : Ada.Streams.Stream_Element_Array renames Name_Bytes_Store.Data.all;
+               subtype Name_Buffer is String (1 .. Name_Size);
+               package Name_Storage is new Heap_Objects (Name_Buffer);
+               Text_Store : Name_Storage.Holder;
+               Name_Text : Name_Buffer renames Text_Store.Data.all;
                Name       : Unbounded_String;
                Kind_Bits  : constant Natural := Mode - (Mode mod 16#1000#);
             begin
@@ -289,7 +295,10 @@ package body Zlib.Cpio_Reader is
       end if;
 
       declare
-         Result : Archive_Entry_Array (1 .. Natural (Members.Length));
+         subtype Entries is Archive_Entry_Array (1 .. Natural (Members.Length));
+         package Entry_Storage is new Heap_Objects (Entries);
+         Store : Entry_Storage.Holder;
+         Result : Entries renames Store.Data.all;
          Index  : Positive := 1;
       begin
          for M of Members loop

@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Streams;
 with Ada.Strings.Unbounded;
@@ -350,14 +351,22 @@ package body Zlib.Seven_Zip_File_Writing is
       end if;
 
       declare
-         Sizes              : Zlib.Seven_Zip_Container.U64_Array (1 .. Count) :=
-           [others => 0];
-         CRCs               : Zlib.Seven_Zip_Container.U32_Array (1 .. Count) :=
-           [others => 0];
-         Metadata           : Zlib.Seven_Zip_Properties.Entry_Metadata_Array
-           (1 .. Count) := [others => No_Seven_Zip_Entry_Metadata];
-         Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array
-           (1 .. Count) := [others => False];
+         type Files_Record is record
+            Sizes : Zlib.Seven_Zip_Container.U64_Array (1 .. Count) :=
+              [others => 0];
+            CRCs : Zlib.Seven_Zip_Container.U32_Array (1 .. Count) :=
+              [others => 0];
+            Metadata : Zlib.Seven_Zip_Properties.Entry_Metadata_Array
+              (1 .. Count) := [others => No_Seven_Zip_Entry_Metadata];
+            Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array
+              (1 .. Count) := [others => False];
+         end record;
+         package Files_Storage is new Heap_Objects (Files_Record);
+         Files : Files_Storage.Holder;
+         Sizes : Zlib.Seven_Zip_Container.U64_Array renames Files.Data.Sizes;
+         CRCs : Zlib.Seven_Zip_Container.U32_Array renames Files.Data.CRCs;
+         Metadata : Zlib.Seven_Zip_Properties.Entry_Metadata_Array renames Files.Data.Metadata;
+         Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array renames Files.Data.Entry_Is_Directory;
          Stream_Count       : Natural := 0;
       begin
          if not Zlib.Seven_Zip_Paths.Entry_Names_Valid (Entry_Names) then
@@ -465,20 +474,31 @@ package body Zlib.Seven_Zip_File_Writing is
       end if;
 
       declare
-         Pack_Sizes         : Zlib.Seven_Zip_Container.U64_Array (1 .. Count) :=
-           [others => 0];
-         Pack_CRCs          : Zlib.Seven_Zip_Container.U32_Array (1 .. Count) :=
-           [others => 0];
-         Unpack_Sizes       : Zlib.Seven_Zip_Container.U64_Array (1 .. Count) :=
-           [others => 0];
-         Unpack_CRCs        : Zlib.Seven_Zip_Container.U32_Array (1 .. Count) :=
-           [others => 0];
-         LZMA_Props         : Byte_Array (1 .. Count) :=
-           [others => Default_LZMA_Props];
-         Metadata           : Zlib.Seven_Zip_Properties.Entry_Metadata_Array
-           (1 .. Count) := [others => No_Seven_Zip_Entry_Metadata];
-         Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array
-           (1 .. Count) := [others => False];
+         type Files_Record is record
+            Pack_Sizes : Zlib.Seven_Zip_Container.U64_Array (1 .. Count) :=
+              [others => 0];
+            Pack_CRCs : Zlib.Seven_Zip_Container.U32_Array (1 .. Count) :=
+              [others => 0];
+            Unpack_Sizes : Zlib.Seven_Zip_Container.U64_Array (1 .. Count) :=
+              [others => 0];
+            Unpack_CRCs : Zlib.Seven_Zip_Container.U32_Array (1 .. Count) :=
+              [others => 0];
+            LZMA_Props : Byte_Array (1 .. Count) :=
+              [others => Default_LZMA_Props];
+            Metadata : Zlib.Seven_Zip_Properties.Entry_Metadata_Array
+              (1 .. Count) := [others => No_Seven_Zip_Entry_Metadata];
+            Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array
+              (1 .. Count) := [others => False];
+         end record;
+         package Files_Storage is new Heap_Objects (Files_Record);
+         Files : Files_Storage.Holder;
+         Pack_Sizes : Zlib.Seven_Zip_Container.U64_Array renames Files.Data.Pack_Sizes;
+         Pack_CRCs : Zlib.Seven_Zip_Container.U32_Array renames Files.Data.Pack_CRCs;
+         Unpack_Sizes : Zlib.Seven_Zip_Container.U64_Array renames Files.Data.Unpack_Sizes;
+         Unpack_CRCs : Zlib.Seven_Zip_Container.U32_Array renames Files.Data.Unpack_CRCs;
+         LZMA_Props : Byte_Array renames Files.Data.LZMA_Props;
+         Metadata : Zlib.Seven_Zip_Properties.Entry_Metadata_Array renames Files.Data.Metadata;
+         Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array renames Files.Data.Entry_Is_Directory;
          Stream_Count       : Natural := 0;
       begin
          if not Zlib.Seven_Zip_Paths.Entry_Names_Valid (Entry_Names) then

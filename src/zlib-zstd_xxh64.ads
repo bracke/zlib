@@ -32,6 +32,10 @@ package Zlib.Zstd_XXH64 is
    --  @param S    the hash state
    --  @param Data the bytes, which follow everything fed before
 
+   procedure Update_Copy (S : in out State; Data : Byte_Array; Dest : out Byte_Array)
+     with Pre => Data'Length = Dest'Length;
+   --  Feed the next bytes and copy them into a disjoint output buffer.
+
    function Digest (S : State) return Interfaces.Unsigned_64;
    --  The hash of everything fed since Reset; S is left as it was.
    --  @param S the hash state

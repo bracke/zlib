@@ -5,6 +5,33 @@ package body Zlib.Archive_Directory_Extraction is
 
    package US renames Ada.Strings.Unbounded;
 
+   function Joined (Directory, Name : String) return String is
+   begin
+      return Result : String (1 .. Directory'Length + 1 + Name'Length) do
+         Result (1 .. Directory'Length) := Directory;
+         Result (Directory'Length + 1) := '/';
+         Result (Directory'Length + 2 .. Result'Last) := Name;
+      end return;
+   end Joined;
+
+   function Valid_Paths
+     (Entries : Archive_Entry_Array;
+      Safe_Entry_Name : not null access function (Name : String) return Boolean) return Boolean is
+   begin
+      for E of Entries loop
+         declare
+            Path : constant String := Zlib.Entry_Path_Name (US.To_String (E.Name));
+            Rel : String renames Path
+              (Path'First .. Path'Last - Boolean'Pos (Path'Length > 0 and then Path (Path'Last) = '/'));
+         begin
+            if Rel'Length = 0 or else not Safe_Entry_Name (Rel) then
+               return False;
+            end if;
+         end;
+      end loop;
+      return True;
+   end Valid_Paths;
+
    procedure Extract_File_To_Directory
      (Archive_Path    : String;
       Destination_Dir : String;
@@ -93,6 +120,9 @@ package body Zlib.Archive_Directory_Extraction is
          if List_Status /= Ok then
             Status := List_Status;
             return;
+         elsif not Valid_Paths (Entries, Safe_Entry_Name) then
+            Status := Unsupported_Method;
+            return;
          end if;
 
          for E of Entries loop
@@ -105,17 +135,11 @@ package body Zlib.Archive_Directory_Extraction is
                Name : constant String := US.To_String (E.Name);
                --  The path it goes to; the member is read by its name.
                Path : constant String := Zlib.Entry_Path_Name (Name);
-               Rel  : constant String :=
-                 (if Path'Length > 0 and then Path (Path'Last) = '/'
-                  then Path (Path'First .. Path'Last - 1) else Path);
+               Rel : String renames Path
+                    (Path'First .. Path'Last - Boolean'Pos (Path'Length > 0 and then Path (Path'Last) = '/'));
             begin
-               if Rel'Length = 0 or else not Safe_Entry_Name (Rel) then
-                  Status := Unsupported_Method;
-                  return;
-               end if;
-
                declare
-                  Target : constant String := Destination_Dir & "/" & Rel;
+                  Target : constant String := Joined (Destination_Dir, Rel);
                   Folder : constant Boolean := E.Is_Directory or else Path (Path'Last) = '/';
                begin
                   --  A folder that cannot be made is an output failure.

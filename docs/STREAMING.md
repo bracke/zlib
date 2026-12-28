@@ -3,6 +3,26 @@
 This document is the consumer-facing contract for `Filter_Type`,
 `Inflate_Init`, `Translate`, `Flush`, `Stream_End`, and `Close`.
 
+Zstandard stream compression uses lazy search at levels 6 through 12 with
+the default strategy. See the [level table](API.md#levels-dictionaries-and-limits).
+For Zstandard decoding use `Zstd_Decompress_Stream` or `Zstd_File_To_Consumer_64`.
+For caller-owned buffers initialize a `Zstd_Filter` in `Zstd_Decode` mode.
+Initialization reserves the configured history and block buffers.
+For synchronous array decoding with an existing history buffer use
+`Zstd_Decompress_Arena`. Set `Max_Output_Bytes` for the whole stream and `Max_Window_Bytes` for
+history. Use `Zstd_Options` to limit frame count, block count and decoder
+CPU time. Set `Magicless` explicitly when the source omits frame magic.
+Use `Stream_Workers` for bounded read-ahead and parallel frame decoding.
+Callback and file decoding can buffer up to 32 MiB of input and 128 MiB of
+decoded frames per batch. With four or more workers, decoding of large
+independent frames can overlap reads of later frames. Delivery stays in
+frame order. A single worker minimizes read-ahead.
+When opening a seek index with `Verify_Index`, include decoder scratch and
+cached entries in the same `Max_Memory_Bytes` budget.
+Pass a prepared `Zstd_Workspace` as the first argument of the callback
+decoder for serial, allocation-free reuse. Earlier blocks may be delivered before the last checksum is known.
+See [Zstandard streaming](API.md#zstandard-streaming).
+
 ## Task safety
 
 Streaming inflate is safe for parallel callers when each Ada task uses its own

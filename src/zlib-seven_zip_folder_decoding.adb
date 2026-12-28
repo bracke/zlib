@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 with Ada.Streams;
 with CryptoLib.Checksums;
 with Zlib.PPMd7;
@@ -587,8 +588,7 @@ package body Zlib.Seven_Zip_Folder_Decoding is
       end if;
 
       declare
-         Result : constant Byte_Array :=
-           Plain
+         Result : Byte_Array renames Plain
              (Plain'First + Sub_Offset ..
               Plain'First + Sub_Offset + Sub_Size - 1);
       begin
@@ -754,8 +754,9 @@ package body Zlib.Seven_Zip_Folder_Decoding is
          end;
 
          declare
-            Repeated_Plain : constant Byte_Array (1 .. Plain'Length) :=
-              [others => Plain (Plain'First)];
+            Repeated_Plain_Store : constant Heap_Bytes.Holder :=
+              Heap_Bytes.Filled (1, Plain'Length, Plain (Plain'First));
+            Repeated_Plain : Byte_Array renames Repeated_Plain_Store.Data.all;
          begin
             if Compute_CRC32 (Repeated_Plain) = Substream_CRC then
                return Finish_Plain (Repeated_Plain);

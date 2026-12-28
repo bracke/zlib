@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Streams;
 with Ada.Strings.Unbounded;
@@ -102,7 +103,8 @@ package body Zlib.Seven_Zip_Container is
 
    function UTF16LE_NT (Text : String) return Byte_Array
    is
-      Output : Byte_Array (1 .. Text'Length * 2 + 2);
+      Output_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Text'Length * 2 + 2);
+      Output : Byte_Array renames Output_Store.Data.all;
       Pos    : Natural := Output'First;
    begin
       for Ch of Text loop
@@ -120,7 +122,8 @@ package body Zlib.Seven_Zip_Container is
      (Bits  : Boolean_Array;
       Count : Natural) return Byte_Array
    is
-      Output     : Byte_Array (1 .. (Count + 7) / 8);
+      Output_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, (Count + 7) / 8);
+      Output : Byte_Array renames Output_Store.Data.all;
       Byte_Value : Natural := 0;
       Pos        : Natural := Output'First;
    begin
@@ -360,7 +363,8 @@ package body Zlib.Seven_Zip_Container is
 
       declare
          Start_CRC : constant Interfaces.Unsigned_32 := Compute_CRC32 (Start_Header);
-         Archive   : Byte_Array (1 .. 32 + Payload'Length + Header'Length);
+         Archive_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 32 + Payload'Length + Header'Length);
+         Archive : Byte_Array renames Archive_Store.Data.all;
          Pos       : Natural := Archive'First;
       begin
          Archive (Pos .. Pos + 5) := [16#37#, 16#7A#, 16#BC#, 16#AF#, 16#27#, 16#1C#];
@@ -779,8 +783,12 @@ package body Zlib.Seven_Zip_Container is
       Status             : out Status_Code) return Byte_Array
    is
       Empty           : constant Byte_Array (1 .. 0) := [others => 0];
-      Empty_File_Bits : constant Boolean_Array (1 .. Entry_Names'Length) :=
-        [others => False];
+      type Bit_Set is record
+         Bits : Boolean_Array (1 .. Entry_Names'Length) := [others => False];
+      end record;
+      package Bit_Storage is new Heap_Objects (Bit_Set);
+      Bits : Bit_Storage.Holder;
+      Empty_File_Bits : Boolean_Array renames Bits.Data.Bits;
       Header          : Byte_Vectors.Vector;
       Name_Field      : Byte_Vectors.Vector;
       Count           : constant Natural := Entry_Names'Length;
@@ -916,8 +924,12 @@ package body Zlib.Seven_Zip_Container is
       Status               : out Status_Code) return Byte_Array
    is
       Empty           : constant Byte_Array (1 .. 0) := [others => 0];
-      Empty_File_Bits : constant Boolean_Array (1 .. Entry_Names'Length) :=
-        [others => False];
+      type Bit_Set is record
+         Bits : Boolean_Array (1 .. Entry_Names'Length) := [others => False];
+      end record;
+      package Bit_Storage is new Heap_Objects (Bit_Set);
+      Bits : Bit_Storage.Holder;
+      Empty_File_Bits : Boolean_Array renames Bits.Data.Bits;
       Header          : Byte_Vectors.Vector;
       Name_Field      : Byte_Vectors.Vector;
       Count           : constant Natural := Entry_Names'Length;
@@ -1238,7 +1250,8 @@ package body Zlib.Seven_Zip_Container is
            + Streams.Jump_Stream'Length
            + Streams.RC_Stream'Length;
          Header_Image : constant Byte_Array := To_Byte_Array (Header);
-         Payload      : Byte_Array (1 .. Pack_Len);
+         Payload_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Pack_Len);
+         Payload : Byte_Array renames Payload_Store.Data.all;
          Payload_Pos  : Natural := Payload'First;
       begin
          Payload
@@ -1337,8 +1350,8 @@ package body Zlib.Seven_Zip_Container is
               Plain_Size      => Interfaces.Unsigned_64 (Plain_Header_Size),
               IV              => IV,
               LZMA_Props      => LZMA_Props);
-         Payload     : Byte_Array
-           (1 .. Main_Pack'Length + Encrypted_Header'Length);
+         Storage : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Main_Pack'Length + Encrypted_Header'Length);
+         Payload : Byte_Array renames Storage.Data.all;
          Payload_Pos : Natural := Payload'First;
       begin
          Payload (Payload_Pos .. Payload_Pos + Main_Pack'Length - 1) :=

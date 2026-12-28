@@ -40,9 +40,9 @@ synchronization.
 | untrusted input with a decoded-size bound | `Inflate_Limited (Input, Header, Max_Output_Bytes, Status)` |
 | explicit gzip single or multi-member | `Inflate_With_Header (Input, Header => GZip, GZip_Mode => ..., Status => Status)` |
 | raw Deflate payload | `Inflate_Raw (Input, Status)` |
-| bounded native LZ4 frame | `LZ4 (Input, Status, Max_Output_Bytes)` |
+| LZ4 frame with per-block and total decoded limits | `LZ4 (Input, Status, Max_Output_Bytes)` |
 | bounded LZ4 file callback | `LZ4_File_To_Consumer (...)` |
-| bounded Brotli stream (RFC 7932) | `Brotli (Input, Status, Max_Output_Bytes)` |
+| one bounded Brotli stream with no trailing bytes | `Brotli (Input, Status, Max_Output_Bytes)` |
 | bounded legacy LZMA-alone stream | `LZMA_Alone (Input, Status, Max_Output_Bytes)` |
 | bounded LZMA-alone file callback | `LZMA_Alone_File_To_Consumer (...)` |
 | zlib stream requiring preset dictionary | `Inflate_With_Dictionary (Input, Dictionary, Status)` |
@@ -51,6 +51,9 @@ synchronization.
 `Inflate_Init` with `Header => Default` auto-detect zlib, gzip, or raw Deflate
 input. Gzip input accepts concatenated members by default; concrete headers
 remain wrapper-strict.
+
+For ZIP and 7z directory extraction, pass a nonempty destination. All member
+paths are checked before the first write.
 
 ## One-shot compression
 
@@ -129,10 +132,53 @@ Zlib.Set_Header_CRC (Metadata, True);
 Metadata affects gzip headers only. It does not apply to zlib or raw Deflate
 output.
 
+## Zstandard
+
+| Desired operation | API |
+| --- | --- |
+| compress or decompress arrays | `Zstd_Compress`, `Zstd_Decompress` |
+| read only the frame header | `Zstd_Inspect (Prefix, Info, Status, Header_Only => True)` |
+| prepare dictionaries by ID | `Zstd_Add_Dictionary (Opt.Dictionaries, Dict, Status)` |
+| budget memory or cancel | `Max_Memory_Bytes` and `Cancel` in `Zstd_Options` |
+| reuse stream storage | `Zstd_Compress_Stream (Space, Read, Write)`, `Zstd_Decompress_Stream (Space, Read, Consumer)` |
+| limit parallel read-ahead | allow 2 MiB of input and 8 MiB of output per worker, or set `Max_Memory_Bytes` |
+| decode files in parallel | `Zstd_File_To_Consumer_64` with `Options => (Stream_Workers => 2, others => <>)` |
+| inspect a frame or size a destination | `Zstd_Inspect`, `Zstd_Compress_Bound` |
+| reuse scratch storage with per-call budget checks | `Zstd_Prepare`, `Zstd_Compress_Into`, `Zstd_Decompress_Into`, `Zstd_Release` |
+| select fast or double-fast | `Level => 1` or `Level => 3` (default), or set `Strategy => Zstd_Double_Fast` |
+| prioritize speed over literal compression | `Level => -128` or lower with fast search |
+| reprice matches in a second pass | `Level => 19` through `Level => 22` with the default strategy |
+| use lazy search | `Level => 6` through `Level => 12` with the default strategy |
+| tune the match finder | `Level => -3` or `Options => (Strategy => Zstd_Lazy, Window_Log => 20, others => <>)` |
+| configure the frame | `Options => (Checksum => False, Magicless => True, others => <>)` |
+| limit decoder work | `Max_Frames`, `Max_Blocks`, `Max_CPU_Time` in `Zstd_Options` |
+| compress one frame in parallel | `Workers => 2, Options => (Single_Frame => True, others => <>)` |
+| decode independent frames in parallel | `Zstd_Decompress (Input, Status, Workers => 2)` |
+| verify the whole seek table and its frames | set `Verify_Index` at open and budget both index and decoder |
+| batch independent callback frames | `Stream_Workers => 4` allows up to 32 MiB decoded per batch |
+| parallel range reads | set `Options.Stream_Workers` to 2–16 |
+| use fixed compression scratch | `Zstd_Compress_Arena (Input, Output, Arena, Produced, Status)` |
+| supply decode history | `Zstd_Decompress_Arena (Input, Output, Arena, Produced, Status)` |
+| run a background job | `Zstd_Submit`, poll `Zstd_Ready`, collect with `Zstd_Wait` |
+| score dictionaries | `Zstd_Optimize_Dictionary (Samples, Validation, Size, Report, Status)` |
+| cache a file index | `Zstd_Open_Index`, `Zstd_Read_Indexed`, `Zstd_Close_Index` |
+| train or supply a dictionary | `Zstd_Train_Dictionary`, then `Dictionary => Dict` on both ends |
+| process caller-owned buffers | `Zstd_Init`, `Zstd_Translate`, `Zstd_Flush`, `Zstd_Stream_End`, `Zstd_Close` |
+| limit decoded bytes and match history | `Max_Output_Bytes`, `Max_Window_Bytes` |
+| stream large files | `Zstd_File_64`, `Zstd_File_To_Consumer_64` |
+| encode parallel seekable frames | `Workers => 2, Seekable => True` |
+| read a range by decoded offset | `Zstd_Read_Range`, `Zstd_Read_File_Range` |
+
+See [Zstandard streaming](API.md#zstandard-streaming) for flush and error handling.
+
 ## File helpers
 
 | Desired operation | API |
 | --- | --- |
+| compress a file to `.zst` | `Zstd_File` |
+| decode a `.zst` file block by block | `Zstd_File_To_Consumer` |
+| compress callback input into a Zstandard frame | `Zstd_Compress_Stream` |
+| decode Zstandard frames with bounded match history | `Zstd_Decompress_Stream` |
 | inflate zlib file | `Inflate_File` |
 | inflate raw file | `Inflate_Raw_File` |
 | deflate zlib file by mode or level | `Deflate_File` |

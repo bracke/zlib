@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Unchecked_Deallocation;
 
@@ -72,10 +73,16 @@ package body Zlib.BZip2_Decoder is
          Mtf          : Mtf_Array := [others => 0];
          Unzftab      : Count_Array := [others => 0];
          Cftab        : Cumulative_Array := [others => 0];
-         Tables       : Table_Array;
-         Selector     : Selector_Array := [others => 0];
-         Selector_Mtf : Selector_Array := [others => 0];
-
+         type Scratch_Record is record
+            Tables : Table_Array;
+            Selector : Selector_Array := [others => 0];
+            Selector_Mtf : Selector_Array := [others => 0];
+         end record;
+         package Scratch_Storage is new Heap_Objects (Scratch_Record);
+         Scratch : Scratch_Storage.Holder;
+         Tables : Table_Array renames Scratch.Data.Tables;
+         Selector : Selector_Array renames Scratch.Data.Selector;
+         Selector_Mtf : Selector_Array renames Scratch.Data.Selector_Mtf;
          N_In_Use     : Natural := 0;
          Alpha_Size   : Natural := 0;
          N_Groups     : Natural := 0;

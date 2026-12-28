@@ -8,7 +8,60 @@ Build:
 alr exec -- gprbuild -P tools/tools.gpr
 ```
 
-Run:
+## Zstandard
+
+```sh
+./tools/bin/zstd_file train samples.bin sample.dict
+./tools/bin/zstd_file encode input.bin packed.zst sample.dict
+./tools/bin/zstd_file decode packed.zst restored.bin sample.dict
+./tools/bin/zstd_file seekable input.bin indexed.zst
+./tools/bin/zstd_file parallel indexed.zst restored-parallel.bin
+./tools/bin/zstd_file workers indexed.zst restored-four.bin 4
+./tools/bin/zstd_file range indexed.zst slice.bin 0 128
+./tools/bin/zstd_file single input.bin parallel.zst
+./tools/bin/zstd_file workspace input.bin buffer.zst
+./tools/bin/zstd_file arena input.bin arena.zst
+./tools/bin/zstd_file level input.bin fast.zst -3
+sh tools/check_zstd_interop.sh  # optional, requires zstd and Perl
+perl tools/compare_zstd.pl
+ZSTD_WINDOW_LOG=22 ZSTD_LEVELS=10,12 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl
+ZSTD_LEVELS=6,7,8,9,10 ZSTD_BENCH_RUNS=7 perl tools/compare_zstd.pl
+ZSTD_LEVELS=-256,0,11,16,22 ZSTD_BENCH_RSS=1 perl tools/compare_zstd.pl  # Linux with GNU time
+ZSTD_DECODE_FRAMES=16 ZSTD_DECODE_WORKERS=4 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl
+ZSTD_DECODE_FRAMES=16 perl tools/compare_zstd.pl  # time concatenated decoding
+ZSTD_DECODE_FRAMES=16 ZSTD_PARALLEL_DECODE=1 perl tools/compare_zstd.pl  # three Ada workers
+ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl   # also decode the other encoder's frames
+sh tools/soak_zstd.sh 12500
+./tools/bin/zlib_bench_zstd 1048576 3
+./tools/bin/zlib_bench_zstd 1048576 3 4096 src/zlib.adb all
+ZSTD_WINDOW_LOG=22 perl tools/compare_zstd_streams.pl \
+  /tmp/previous-zstd-bench tools/bin/zlib_bench_zstd src/zlib.adb 10 4096
+./tools/bin/zlib_bench_zstd 4096 3 31 - 6 src/zlib.ads sync  # train once and flush filter after each chunk
+```
+
+Choose new output paths. The optional dictionary argument works with
+`encode`, `decode`, `seekable` and `single`. The two-worker encoder writes
+independent frames by default. The `parallel` decoder uses three workers.
+The `workers` command takes a worker count from 1 through 16 and uses
+the same dictionary-free input as the comparison script.
+The `range` command takes a zero-based offset and length in decoded bytes.
+Use `single` to compress blocks with shared input history
+in a single frame, or `seekable` to append an index. The `level` command uses
+one worker and defaults to a 1 MiB window. Append a window log from 17
+through 26 after the level to change it. The comparison script accepts
+`ZSTD_WINDOW_LOG=17` through `23` to set both encoders within the decoder’s
+8 MiB limit. The `workspace` command loads the full input
+and allocates the destination before compression. Training selects up to
+16 KiB of content. The decode command limits output to 256 MiB.
+The benchmark takes a byte count and repeat count. Add a chunk size to
+measure callbacks, a prepared workspace and a filter. A fourth argument
+selects a corpus file (overriding the byte count) or `-` for synthetic
+inputs. A fifth selects a level or `all` for all nonnegative levels and
+three negative settings. Set `ZSTD_WINDOW_LOG=17` through `23` to select
+the one-shot or streaming window and include it in the benchmark CSV.
+See [benchmark details](../docs/BENCHMARKS.md#zstandard).
+
+## Other tools
 
 ```sh
 ./tools/bin/zlib_deflate_stored_file INPUT OUTPUT.z
@@ -148,6 +201,8 @@ are built by `tools/tools.gpr` and accept optional positional arguments:
 
 Available drivers:
 
+- `fuzz_zstd_roundtrip`
+- `fuzz_zstd_mutation`
 - `fuzz_inflate`
 - `fuzz_streaming_inflate`
 - `fuzz_compress_roundtrip`
@@ -171,6 +226,8 @@ Fuzz driver coverage:
 
 | Driver | Purpose |
 | --- | --- |
+| `fuzz_zstd_roundtrip` | Zstandard level and incremental decode round trips |
+| `fuzz_zstd_mutation` | coverage-guided mutation of Zstandard frames and seek tables |
 | `fuzz_inflate` | arbitrary complete zlib/gzip/raw inflate inputs |
 | `fuzz_streaming_inflate` | arbitrary streaming inflate inputs, chunking, and small outputs |
 | `fuzz_compress_roundtrip` | generated payload roundtrips across wrappers and modes |
@@ -184,3 +241,9 @@ Fuzz driver coverage:
 | `fuzz_tiny_buffers` | one-byte/tiny-buffer decode paths for raw, zlib, gzip, and dictionary streams |
 
 Detailed seed/reproducibility rules are in `docs/FUZZING.md`.
+
+## Stack and heap usage
+
+The [release stack audit](../docs/STACK_USAGE.md) covers compiler frame sizes and runtime high-water marks.
+The [heap audit](../docs/HEAP_USAGE.md) measures peak live allocations and tests allocation failures.
+Both GNAT-specific probes build separately from the regular tools.

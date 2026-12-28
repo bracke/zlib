@@ -1,3 +1,5 @@
+with Zlib.Heap_Bytes;
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
@@ -244,8 +246,9 @@ package body Zlib.Rar_Reader is
                   end if;
 
                   declare
-                     Header_Body : Ada.Streams.Stream_Element_Array
-                       (1 .. Ada.Streams.Stream_Element_Offset (Body_Size));
+                     Header_Body_Store : constant Heap_Bytes.Stream_Holder :=
+                       Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Body_Size));
+                     Header_Body : Ada.Streams.Stream_Element_Array renames Header_Body_Store.Data.all;
                   begin
                      if not Read_Exact (File, Body_Size, Header_Body) then
                         Fail (Input_File_Error);
@@ -364,7 +367,10 @@ package body Zlib.Rar_Reader is
       end if;
 
       declare
-         Result : Archive_Entry_Array (1 .. Natural (Members.Length));
+         subtype Entries is Archive_Entry_Array (1 .. Natural (Members.Length));
+         package Entry_Storage is new Heap_Objects (Entries);
+         Store : Entry_Storage.Holder;
+         Result : Entries renames Store.Data.all;
          Index  : Positive := 1;
       begin
          for M of Members loop

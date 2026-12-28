@@ -1,3 +1,5 @@
+with Zlib.Heap_Bytes;
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
@@ -91,14 +93,14 @@ package body Zlib.Ar_Reader is
       Count : Natural)
       return String
    is
-      Result : String (1 .. Count);
    begin
-      for Index in Result'Range loop
-         Result (Index) :=
-           Character'Val
-             (Bytes (First + Ada.Streams.Stream_Element_Offset (Index - 1)));
-      end loop;
-      return Result;
+      return Result : String (1 .. Count) do
+         for Index in Result'Range loop
+            Result (Index) :=
+              Character'Val
+                (Bytes (First + Ada.Streams.Stream_Element_Offset (Index - 1)));
+         end loop;
+      end return;
    end Bytes_To_String;
 
    function Read_Exact
@@ -248,8 +250,9 @@ package body Zlib.Ar_Reader is
                   Is_Record := True;
                elsif Raw_Name = "//" then
                   declare
-                     Table_Bytes : Ada.Streams.Stream_Element_Array
-                       (1 .. Ada.Streams.Stream_Element_Offset (Member_Size));
+                     Table_Bytes_Store : constant Heap_Bytes.Stream_Holder :=
+                       Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Member_Size));
+                     Table_Bytes : Ada.Streams.Stream_Element_Array renames Table_Bytes_Store.Data.all;
                   begin
                      if not Read_Exact (File, Member_Size, Table_Bytes) then
                         Ada.Streams.Stream_IO.Close (File);
@@ -286,8 +289,9 @@ package body Zlib.Ar_Reader is
                        Decimal_Value
                          (Raw_Name (Raw_Name'First + 3 .. Raw_Name'Last),
                           Name_Size_Ok);
-                     Name_Bytes   : Ada.Streams.Stream_Element_Array
-                       (1 .. Ada.Streams.Stream_Element_Offset (Name_Size));
+                     Name_Bytes_Store : constant Heap_Bytes.Stream_Holder :=
+                       Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Name_Size));
+                     Name_Bytes : Ada.Streams.Stream_Element_Array renames Name_Bytes_Store.Data.all;
                   begin
                      if not Name_Size_Ok or else Name_Size > Member_Size then
                         Ada.Streams.Stream_IO.Close (File);
@@ -368,7 +372,10 @@ package body Zlib.Ar_Reader is
       end if;
 
       declare
-         Result : Archive_Entry_Array (1 .. Natural (Members.Length));
+         subtype Entries is Archive_Entry_Array (1 .. Natural (Members.Length));
+         package Entry_Storage is new Heap_Objects (Entries);
+         Store : Entry_Storage.Holder;
+         Result : Entries renames Store.Data.all;
          Index  : Positive := 1;
       begin
          for M of Members loop

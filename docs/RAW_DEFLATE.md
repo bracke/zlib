@@ -11,6 +11,10 @@ Use raw Deflate only when an external protocol or container already supplies
 framing and checksums. Raw Deflate has no zlib header, no Adler-32 trailer, no
 gzip header, no CRC32 trailer, and no ISIZE trailer.
 
+For streamed ZIP extraction the raw Deflate end marker must coincide with
+the end of the declared compressed member. The reader checks this before
+committing the output, even when the decoded size and CRC match.
+
 ## Wrapper comparison
 
 | Format | Public compression API | Public inflate header | Framing/checksum |

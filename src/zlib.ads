@@ -1,3 +1,4 @@
+private with Ada.Finalization;
 with Ada.Streams;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
@@ -340,7 +341,8 @@ package Zlib is
       Max_Output_Bytes : Natural := Natural'Last) return Byte_Array;
    --  Decode one complete LZ4 frame in process. Independent and dependent
    --  blocks, optional content size, block checksums, and content checksums
-   --  are supported. Dictionary frames are rejected explicitly.
+   --  are supported. Each decoded block must fit the declared block limit.
+   --  Empty raw blocks are allowed. Dictionary frames are rejected explicitly.
    --  @param Input complete LZ4 frame
    --  @param Status set to Ok on success or a deterministic failure code
    --  @param Max_Output_Bytes maximum decoded bytes retained
@@ -353,7 +355,7 @@ package Zlib is
    --  Decode one complete Brotli stream (RFC 7932) in process: compressed,
    --  uncompressed and metadata meta-blocks, block switching, context
    --  modelling and the static dictionary with its transforms. Large-window
-   --  streams are rejected with Invalid_Block_Type.
+   --  streams and trailing bytes are rejected with Invalid_Block_Type.
    --  @param Input complete Brotli stream
    --  @param Status set to Ok on success or a deterministic failure code
    --  @param Max_Output_Bytes maximum decoded bytes retained; a longer stream
@@ -390,6 +392,450 @@ package Zlib is
    --  @param Decoded_Size number of decoded bytes delivered
    --  @param Status set to Ok on success or a deterministic failure code
 
+   subtype Zstd_Level is Integer range -131_072 .. 22;
+   --  Negative levels select accelerated search, zero selects the default
+   --  and positive levels progressively increase match search effort.
+   --  With fast search at -128 and below, literal-heavy blocks with many distinct bytes
+   --  can skip Huffman coding. Optimal search at 19 through 22 uses
+   --  a second pass to refine estimated sequence prices.
+
+   type Zstd_Strategy is
+     (Zstd_Auto, Zstd_Fast, Zstd_Double_Fast, Zstd_Greedy, Zstd_Lazy, Zstd_Binary_Tree, Zstd_Optimal);
+   --  Match finder and parsing policy for the native encoder.
+   --  Auto uses fast search through level 2, double-fast at 3 and 4,
+   --  greedy at 5, lazy at 6 through 12, trees at 13 through 15 and
+   --  optimal parsing above 15. Level zero selects level 3.
+   --  Double-fast indexes both short prefixes and eight-byte words.
+
+   type Zstd_Cancel_Check is access function return Boolean;
+   --  A thread-safe polling function. Return True to request cancellation.
+
+   type Zstd_Dictionary_Set is private;
+   --  Immutable snapshots of parsed dictionaries. The newest is the encoding default.
+
+   procedure Zstd_Add_Dictionary
+     (Dictionaries : in out Zstd_Dictionary_Set; Dictionary : Byte_Array; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last);
+   --  Prepare a dictionary once. Decoding selects the newest matching frame ID.
+   --  @param Dictionaries reusable set, initially empty
+   --  @param Dictionary formatted dictionary or raw history with ID zero
+   --  @param Status Ok on success, leaves the set unchanged on failure
+   --  @param Max_Memory_Bytes estimated storage budget for the resulting set
+
+   type Zstd_Sample_Sizes is array (Positive range <>) of Positive;
+   --  Lengths of complete samples in a concatenated training buffer.
+
+   type Zstd_Options is record
+      Dictionaries : Zstd_Dictionary_Set;
+      Cancel : Zstd_Cancel_Check := null;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Independent_Blocks : Boolean := False;
+      Verify_Index : Boolean := False;
+      Stream_Workers : Positive range 1 .. 16 := 1;
+      Emit_Content_Size : Boolean := True;
+      Strategy : Zstd_Strategy := Zstd_Auto;
+      Window_Log : Positive range 17 .. 26 := 17;
+      Checksum : Boolean := True;
+      Magicless : Boolean := False;
+      Single_Frame : Boolean := False;
+      Use_SIMD : Boolean := True;
+      Max_Frames : Natural := Natural'Last;
+      Max_Blocks : Natural := Natural'Last;
+      Max_CPU_Time : Duration := 0.0;
+   end record;
+   --  Independent_Blocks disables overlap for parallel Single_Frame encoding.
+   --  Verify_Index checks every frame when opening an index or scanning a table.
+   --  Stream_Workers applies to callback, range and file decoding. Parallel
+   --  callback and file decoding can read ahead up to 32 MiB and batch
+   --  up to 128 MiB of decoded frames, subject to the budget. Max_Memory_Bytes
+   --  limits estimated codec storage. Cancel is polled between work units.
+   --  Emit_Content_Size advertises known lengths for arrays and files.
+   --  Window_Log sets encoding history to 2**Window_Log bytes. Checksum
+   --  controls the frame trailer. Magicless explicitly omits or expects no
+   --  magic. Single_Frame selects one frame for parallel compression.
+   --  Decode budgets include skippable frames and all blocks. A positive
+   --  Max_CPU_Time limits decoder CPU seconds, checked at fields and within sequence loops.
+   --  Budget exhaustion reports Cancelled. Use_SIMD enables vector matching.
+
+   type Zstd_Frame_Info is record
+      Frame_Size, Header_Size, Block_Count : Natural := 0;
+      Content_Size, Window_Size : Interfaces.Unsigned_64 := 0;
+      Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      Size_Known, Has_Checksum, Skippable : Boolean := False;
+   end record;
+   --  Frame_Size covers the encoded frame including any checksum.
+
+   procedure Zstd_Inspect
+     (Input : Byte_Array;
+      Info : out Zstd_Frame_Info;
+      Status : out Status_Code;
+      Magicless : Boolean := False;
+      Header_Only : Boolean := False);
+   --  Scan the first complete frame without decoding or verifying its content.
+   --  @param Input encoded bytes starting at a frame boundary
+   --  @param Info frame sizes, flags, dictionary ID and block count
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Magicless omit the standard magic prefix when parsing
+   --  @param Header_Only stop after the header, leaving block count and frame size zero
+
+   subtype Zstd_Workers is Positive range 1 .. 16;
+   --  Upper bound on concurrent encoders or independent frame decoders.
+
+   function Zstd_Compress_Bound
+     (Input_Size : Interfaces.Unsigned_64;
+      Workers : Zstd_Workers := 1;
+      Frame_Size : Positive := 1_048_576;
+      Seekable : Boolean := False;
+      Single_Frame : Boolean := False) return Interfaces.Unsigned_64;
+   --  Upper bound for ordinary compression without explicit flushes.
+   --  @param Input_Size plain bytes
+   --  @param Workers worker count used for compression
+   --  @param Frame_Size plain bytes per independent frame
+   --  @param Seekable include the final seek table
+   --  @param Single_Frame use one frame for parallel blocks
+   --  @return conservative encoded size, saturated at Unsigned_64'Last
+
+   function Zstd_Compress
+     (Input : Byte_Array;
+      Status : out Status_Code;
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Workers : Zstd_Workers := 1;
+      Frame_Size : Positive := 1_048_576;
+      Seekable : Boolean := False;
+      Options : Zstd_Options := (others => <>)) return Byte_Array;
+   --  Compress into a single checksummed frame by default. Multiple workers
+   --  or Seekable normally select independent frames in deterministic order.
+   --  Single_Frame with multiple workers compresses overlapping blocks in
+   --  one frame. Seekable rejects Single_Frame and Magicless.
+   --  @param Input input bytes
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Level native search level, negative for fast mode
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Workers maximum parallel frame encoders
+   --  @param Frame_Size plain bytes per independent frame in parallel or seekable mode
+   --  @param Seekable append a checksummed seek table
+   --  @param Options Zstandard format, tuning and processing limits
+   --  @return compressed bytes on success, empty on failure
+
+   function Zstd_Decompress
+     (Input : Byte_Array;
+      Status : out Status_Code;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Workers : Zstd_Workers := 1;
+      Options : Zstd_Options := (others => <>)) return Byte_Array;
+   --  Decode complete concatenated frames. Exceeding the total output budget
+   --  reports Insufficient_Memory without returning partial output.
+   --  A positive CPU budget selects serial decoding regardless of Workers.
+   --  @param Input input bytes
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Max_Output_Bytes total decoded byte budget across all frames
+   --  @param Max_Window_Bytes maximum retained match history
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Workers maximum concurrent independent frame or block decoders
+   --  @param Options Zstandard format, tuning and processing limits
+   --  @return decoded bytes on success, empty on failure
+
+   function Zstd_Read_Range
+     (Input : Byte_Array;
+      Offset : Interfaces.Unsigned_64;
+      Length : Natural;
+      Status : out Status_Code;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>)) return Byte_Array;
+   --  Read an exact range from a seekable Zstandard image. Only overlapping
+   --  frames are decoded. Invalid ranges report Invalid_Header.
+   --  @param Input input bytes
+   --  @param Offset zero-based decoded byte position
+   --  @param Length exact number of bytes requested
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Max_Window_Bytes maximum retained match history
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Options cumulative limits and dictionary selection for the selected frames
+   --  @return decoded bytes on success, empty on failure
+
+   function Zstd_Read_File_Range
+     (Input_Path : String;
+      Offset : Interfaces.Unsigned_64;
+      Length : Natural;
+      Status : out Status_Code;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>)) return Byte_Array;
+   --  Read an exact decoded range from a seekable file. Reads the seek table
+   --  and selected frames only. Returns no bytes if validation fails.
+   --  @param Input_Path seekable Zstandard file
+   --  @param Offset zero-based position in the decoded file
+   --  @param Length requested number of bytes
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Max_Window_Bytes maximum retained history
+   --  @param Dictionary optional raw history or formatted dictionary
+   --  @param Options cumulative limits and dictionary selection for the selected frames
+   --  @return decoded range on success, empty on failure
+
+   type Zstd_Seek_Index is limited private;
+   --  Reusable Zstandard state. Use one object per concurrent operation.
+
+   procedure Zstd_Open_Index
+     (Index : in out Zstd_Seek_Index; Input_Path : String; Status : out Status_Code;
+      Options : Zstd_Options := (others => <>));
+   --  Open a seekable file and cache validated frame boundaries for binary search.
+   --  Verify_Index includes both the cached entries and decoder scratch in
+   --  the memory check. Opening without verification reserves no decoder.
+   --  @param Index reusable handle, closed on failure
+   --  @param Input_Path seekable Zstandard file
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Options index verification, memory, cancellation and frame limits
+
+   function Zstd_Read_Indexed
+     (Index : in out Zstd_Seek_Index;
+      Offset : Interfaces.Unsigned_64;
+      Length : Natural;
+      Status : out Status_Code;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>)) return Byte_Array;
+   --  Read a decoded range using the open file and cached index.
+   --  Keep the file unchanged while open. A closed index reports Input_File_Error.
+   --  @param Index open index, used by one caller at a time
+   --  @param Offset zero-based decoded position
+   --  @param Length number of bytes to return
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Max_Window_Bytes maximum retained frame history
+   --  @param Dictionary optional raw history or formatted dictionary
+   --  @param Options cumulative limits and dictionary selection for the selected frames
+   --  @return exact range on success or empty on failure
+
+   procedure Zstd_Close_Index (Index : in out Zstd_Seek_Index);
+   --  Release an index and its file. Also runs at scope exit.
+   --  @param Index handle to release
+
+   type Zstd_Workspace is limited private;
+   --  Reusable Zstandard state. Use one object per concurrent operation.
+
+   procedure Zstd_Prepare
+     (Workspace : in out Zstd_Workspace; Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last);
+   --  Allocate scratch storage and reserve the decoder history once.
+   --  @param Workspace reusable storage for both directions
+   --  @param Max_Window_Bytes decoder history capacity and encoder reserve, minimum encoder window 128 KiB
+   --  @param Max_Memory_Bytes reservation budget, raises Storage_Error if too small
+
+   procedure Zstd_Compress_Stream
+     (Workspace : in out Zstd_Workspace;
+      Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Bytes : Byte_Array);
+      Level : Zstd_Level := 3;
+      Options : Zstd_Options := (others => <>));
+   --  Encode incrementally with reserved storage. Raises Zlib_Error on codec failure.
+   --  @param Workspace prepared workspace
+   --  @param Read source callback
+   --  @param Bytes successive buffers
+   --  @param Count bytes supplied, zero at EOF
+   --  @param Write receive encoded chunks
+   --  @param Level native search level
+   --  @param Options tuning, prepared dictionaries and cancellation
+
+   procedure Zstd_Decompress_Stream
+     (Workspace : in out Zstd_Workspace;
+      Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Options : Zstd_Options := (others => <>));
+   --  Decode incrementally with reserved storage. Raises Zlib_Error on codec failure
+   --  or if the per-call memory budget cannot admit the prepared decoder.
+   --  @param Workspace prepared workspace
+   --  @param Read source callback
+   --  @param Bytes successive buffers
+   --  @param Count bytes supplied, zero at EOF
+   --  @param Consumer receive decoded chunks
+   --  @param Continue clear to stop early
+   --  @param Max_Output_Bytes decoded byte budget
+   --  @param Options decode limits and prepared dictionaries
+
+   procedure Zstd_Compress_Into
+     (Workspace : in out Zstd_Workspace;
+      Input : Byte_Array;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Status : out Status_Code;
+      Checksum : Boolean := True;
+      Magicless : Boolean := False;
+      Level : Zstd_Level := 3;
+      Options : Zstd_Options := (others => <>));
+   --  Encode using the reserved match finder and entropy buffers.
+   --  @param Workspace prepared workspace
+   --  @param Input plain bytes
+   --  @param Output caller-owned destination
+   --  @param Produced bytes written, zero on failure
+   --  @param Status Insufficient_Memory if the destination is too short
+   --  @param Checksum include the frame checksum
+   --  @param Magicless omit the frame magic
+   --  @param Level native search level
+   --  @param Options compression settings, combined with explicit format switches
+
+   procedure Zstd_Decompress_Into
+     (Workspace : in out Zstd_Workspace;
+      Input : Byte_Array;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Status : out Status_Code;
+      Options : Zstd_Options := (others => <>));
+   --  Decode frames into caller storage with no heap growth. The per-call
+   --  memory budget is checked against the configured decoder history capacity.
+   --  @param Workspace prepared workspace
+   --  @param Input encoded bytes
+   --  @param Output destination and total decoded byte limit
+   --  @param Produced bytes written, zero on failure
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Options magic handling and decode budgets
+
+   procedure Zstd_Compress_Arena
+     (Input : Byte_Array; Output : out Byte_Array; Arena : in out Byte_Array;
+      Produced : out Natural; Status : out Status_Code);
+   --  Encode one checksummed frame with a fixed 128 KiB window and predefined
+   --  entropy tables. No dynamic storage is required.
+   --  @param Input source bytes
+   --  @param Output destination, distinct from Input and Arena
+   --  @param Arena at least 16 scratch bytes for hash slots and sequences
+   --  @param Produced bytes encoded, zero on failure
+   --  @param Status Ok on success or Insufficient_Memory for short buffers
+
+   procedure Zstd_Decompress_Arena
+     (Input : Byte_Array; Output : out Byte_Array; Arena : aliased in out Byte_Array;
+      Produced : out Natural; Status : out Status_Code; Options : Zstd_Options := (others => <>));
+   --  Decode synchronously using caller-owned history and fixed stack scratch.
+   --  @param Input encoded frames
+   --  @param Output destination, distinct from Input and Arena
+   --  @param Arena nonempty history buffer, never retained after return
+   --  @param Produced bytes decoded, zero on failure
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Options decode limits and prepared dictionaries
+   --  Max_Memory_Bytes limits arena bytes plus fixed decoder and block storage.
+
+   procedure Zstd_Release (Workspace : in out Zstd_Workspace);
+   --  Release scratch storage. Also runs at scope exit.
+   --  @param Workspace storage to release
+
+   type Zstd_Training_Report is record
+      Baseline_Bytes, Encoded_Bytes, Segment_Bytes : Natural := 0;
+      Strategy : Zstd_Strategy := Zstd_Auto;
+   end record;
+   --  Sizes on held-out data before and after tuning at level 3.
+
+   function Zstd_Optimize_Dictionary
+     (Samples, Validation : Byte_Array; Content_Size : Positive; Report : out Zstd_Training_Report;
+      Status : out Status_Code; Sample_Sizes : Zstd_Sample_Sizes := []) return Byte_Array;
+   --  Minimize validation frame size over segment sizes and search strategies.
+   --  @param Samples representative training data
+   --  @param Validation nonempty independent data used only for scoring
+   --  @param Content_Size maximum dictionary content in bytes
+   --  @param Report baseline and best frame sizes and recommended settings
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Sample_Sizes optional training sample lengths
+   --  @return best formatted dictionary, empty on failure
+
+   function Zstd_Train_Dictionary
+     (Samples : Byte_Array;
+      Content_Size : Positive;
+      Status : out Status_Code;
+      Sample_Sizes : Zstd_Sample_Sizes := [];
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last) return Byte_Array;
+   --  Build a reusable dictionary from at least 16 sample bytes. Training
+   --  selects repeated sample regions and derives literal frequencies.
+   --  @param Samples representative training data
+   --  @param Content_Size maximum dictionary content size in bytes
+   --  @param Sample_Sizes optional positive sample lengths summing to the input length
+   --  @param Max_Memory_Bytes estimated budget for training scratch and result copies
+   --  @param Status Ok on success or a deterministic error code
+   --  @return formatted dictionary, empty on failure
+
+   procedure Zstd_Compress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Bytes : Byte_Array);
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>));
+   --  Compress successive reads into one frame with an optional checksum. Short reads are
+   --  allowed. Excessive counts raise Status_Error. Codec errors raise Zlib_Error.
+   --  @param Read fill the prefix of Bytes, starting at its first index
+   --  @param Bytes callback buffer
+   --  @param Count bytes supplied, zero at EOF
+   --  @param Write receive successive pieces of the compressed frame
+   --  @param Level native search level, negative for fast mode
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Options Zstandard format, tuning and processing limits
+
+   procedure Zstd_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>));
+   --  Decode concatenated frames one block at a time. Data errors and output
+   --  limit failures raise Zlib_Error and can follow earlier output. Callback
+   --  exceptions propagate. Excessive read counts raise Status_Error.
+   --  @param Read fill the prefix of Bytes, starting at its first index
+   --  @param Bytes callback buffer
+   --  @param Count bytes supplied, zero at EOF
+   --  @param Consumer receive nonempty output blocks of at most 128 KiB
+   --  @param Continue set False to stop without checking the remaining input
+   --  @param Max_Window_Bytes maximum retained match history
+   --  @param Max_Output_Bytes total decoded byte budget across all frames
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Options Zstandard format, tuning and processing limits
+
+   procedure Zstd_File_64
+     (Input_Path : String;
+      Output_Path : String;
+      Max_Input_Bytes : Interfaces.Unsigned_64;
+      Status : out Status_Code;
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Workers : Zstd_Workers := 1;
+      Frame_Size : Positive := 1_048_576;
+      Seekable : Boolean := False;
+      Options : Zstd_Options := (others => <>));
+   --  Compress a file with a 64-bit input limit and staged publication.
+   --  @param Input_Path input file path
+   --  @param Output_Path output file path
+   --  @param Max_Input_Bytes maximum allowed file size
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Level native search level, negative for fast mode
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Workers maximum number of parallel frame encoders
+   --  @param Frame_Size plain bytes per frame in parallel or seekable mode
+   --  @param Seekable append a checksummed seek table
+   --  @param Options Zstandard format, tuning and processing limits
+
+   procedure Zstd_File_To_Consumer_64
+     (Input_Path : String;
+      Max_Input_Bytes : Interfaces.Unsigned_64;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Decoded_Size : out Interfaces.Unsigned_64;
+      Status : out Status_Code;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>));
+   --  Decode a file with 64-bit input and output limits. A requested stop
+   --  returns Ok. Exceeding the output budget reports Insufficient_Memory.
+   --  @param Input_Path input file path
+   --  @param Max_Input_Bytes maximum allowed file size
+   --  @param Consumer receive nonempty output blocks of at most 128 KiB
+   --  @param Bytes callback buffer
+   --  @param Continue set False to stop without checking the remaining input
+   --  @param Decoded_Size bytes delivered, including any prefix before a data error
+   --  @param Status Ok on success or a deterministic error code
+   --  @param Max_Output_Bytes total decoded byte budget across all frames
+   --  @param Max_Window_Bytes maximum retained match history
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Options Zstandard format, tuning and processing limits
+
    procedure Zstd_File_To_Consumer
      (Input_Path      : String;
       Max_Input_Bytes : Natural;
@@ -400,8 +846,9 @@ package Zlib is
       Status          : out Status_Code);
    --  Decode a complete zstd file and deliver decoded bytes to Consumer.
    --  Max_Input_Bytes bounds the compressed file image accepted by this helper.
-   --  The current native zstd decoder remains complete-stream internally, but
-   --  this facade centralizes bounded file handling and callback delivery.
+   --  Delivers blocks incrementally with up to 8 MiB of match history.
+   --  Earlier blocks count toward Decoded_Size even on a later data error.
+   --  Setting Continue to False returns Ok without checking the remainder.
    --  @param Input_Path compressed zstd input path
    --  @param Max_Input_Bytes maximum compressed bytes to read
    --  @param Consumer callback that receives decoded bytes
@@ -488,10 +935,8 @@ package Zlib is
       Status          : out Status_Code);
    --  Encode Input_Path as a complete zstd frame at Output_Path.
    --  Max_Input_Bytes bounds the plain input file image accepted by this
-   --  helper. The current native zstd encoder remains complete-stream
-   --  internally, but this facade centralizes bounded file handling and
-   --  output publication for callers that should not depend on child
-   --  encoder packages.
+   --  helper. Compression processes 128 KiB blocks and publishes the staged
+   --  output only after the frame is complete.
    --  @param Input_Path plain input path
    --  @param Output_Path path that receives zstd output
    --  @param Max_Input_Bytes maximum plain bytes to read
@@ -1408,7 +1853,8 @@ package Zlib is
    --  Destination_Dir (creating subdirectories), recreating directory entries.
    --  Entry paths (Entry_Path_Name) are validated as safe relative paths
    --  (Safe_Entry_Path: no absolute, "..", or Windows drive or stream) before
-   --  any file is written. Password is used for
+   --  any file is written. An empty Destination_Dir returns Output_File_Error.
+   --  Password is used for
    --  7z (AES data and encrypted headers); pass "" when not needed.
    --  @param Archive_Image complete ZIP or .7z archive image
    --  @param Destination_Dir directory to extract into
@@ -1449,7 +1895,9 @@ package Zlib is
    --  destination volume; a member decoded in memory is checked against its
    --  declared size before it is written at all. A streamed member whose
    --  data ends short of its declared size is Unexpected_End_Of_Input, and
-   --  one whose CRC-32 does not match is Invalid_Checksum.
+   --  one whose CRC-32 does not match is Invalid_Checksum. Deflate must end
+   --  at the declared compressed size. A missing final block is
+   --  Unexpected_End_Of_Input and trailing member bytes are Invalid_Header.
    --
    --  Each member is written to a temporary beside its target (the target's
    --  name & ".zlib-partial-<n>", created exclusively) and renamed over the
@@ -1690,6 +2138,98 @@ package Zlib is
    Status_Error : exception;
    --  Streaming exception for public API lifecycle misuse, such as using a
    --  closed filter or closing an unopened filter without Ignore_Error.
+
+   type Zstd_Mode is (Zstd_Encode, Zstd_Decode);
+   --  Direction of a resumable Zstandard filter.
+
+   type Zstd_Async is limited private;
+   --  Single-owner background worker. Finalization waits for pending work.
+
+   procedure Zstd_Submit
+     (Job : in out Zstd_Async; Mode : Zstd_Mode; Input : Byte_Array;
+      Level : Zstd_Level := 3; Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Options : Zstd_Options := (others => <>));
+   --  Copy input and queue one operation. Submitting twice raises Status_Error.
+   --  @param Job reusable worker with no uncollected result
+   --  @param Mode compression or decompression
+   --  @param Input complete source bytes
+   --  @param Level compression effort
+   --  @param Max_Output_Bytes total decoded byte limit
+   --  @param Options codec settings including a task-safe cancellation callback
+
+   function Zstd_Ready (Job : Zstd_Async) return Boolean;
+   --  Poll a background operation.
+   --  @param Job worker to poll
+   --  @return True when a result can be collected
+
+   function Zstd_Wait (Job : in out Zstd_Async; Status : out Status_Code) return Byte_Array;
+   --  Collect one operation. An idle worker raises Status_Error.
+   --  @param Job worker with a pending result
+   --  @param Status result of the background operation
+   --  @return encoded or decoded bytes, empty on failure
+
+   type Zstd_Filter is limited private;
+   --  One caller-driven stream. Use a separate object per concurrent stream.
+
+   procedure Zstd_Init
+     (Filter : in out Zstd_Filter;
+      Mode : Zstd_Mode;
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Options : Zstd_Options := (others => <>));
+   --  Open or reset a stream. The filter copies the dictionary. Level applies
+   --  to encoding and both limits apply to decoding.
+   --  @param Filter Zstandard filter
+   --  @param Mode compression or decompression
+   --  @param Level native search level, negative for fast mode
+   --  @param Dictionary optional raw history or formatted Zstandard dictionary
+   --  @param Max_Window_Bytes maximum retained match history
+   --  @param Max_Output_Bytes total decoded byte budget across all frames
+   --  @param Options Zstandard format, tuning and processing limits
+
+   procedure Zstd_Translate
+     (Filter : in out Zstd_Filter;
+      Input : Byte_Array;
+      Consumed : out Natural;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Flush : Flush_Mode := No_Flush) with Inline;
+   --  Consume and produce prefixes of the supplied buffers. Resubmit unconsumed
+   --  input. Repeat a flush until drained. Finish validates end of input.
+   --  Misuse raises Status_Error and codec errors raise Zlib_Error.
+   --  @param Filter Zstandard filter
+   --  @param Input input bytes
+   --  @param Consumed number of input bytes accepted
+   --  @param Output caller-owned destination buffer
+   --  @param Produced number of valid bytes at the start of Output
+   --  @param Flush flush request to apply after consuming Input
+
+   procedure Zstd_Flush
+     (Filter : in out Zstd_Filter;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Flush : Flush_Mode := Finish);
+   --  Translate with empty input. Sync_Flush emits a partial block. Full_Flush
+   --  also clears the match finder. Finish ends the frame.
+   --  @param Filter Zstandard filter
+   --  @param Output caller-owned destination buffer
+   --  @param Produced number of valid bytes at the start of Output
+   --  @param Flush flush request to apply after consuming Input
+
+   function Zstd_Stream_End (Filter : Zstd_Filter) return Boolean with Inline;
+   --  Check completion without changing filter state.
+   --  @param Filter Zstandard filter
+   --  @return True after Finish and delivery of all pending output
+
+   procedure Zstd_Close
+     (Filter : in out Zstd_Filter;
+      Ignore_Error : Boolean := False);
+   --  Release state. An unfinished stream raises Zlib_Error and closing an
+   --  unopened filter raises Status_Error unless Ignore_Error is True.
+   --  @param Filter Zstandard filter
+   --  @param Ignore_Error discard an incomplete or failed stream silently
 
    procedure Inflate_Init
      (Filter : in out Filter_Type; Header : Header_Type := Default);
@@ -2891,6 +3431,40 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
 
 private
+   type Zstd_Context is abstract tagged limited null record;
+   type Zstd_Context_Access is access Zstd_Context'Class;
+   type Zstd_Dictionary_Set is new Ada.Finalization.Controlled with record
+      Head : Zstd_Context_Access;
+   end record;
+   overriding procedure Adjust (Dictionaries : in out Zstd_Dictionary_Set);
+   overriding procedure Finalize (Dictionaries : in out Zstd_Dictionary_Set);
+   type Zstd_Seek_Index is new Ada.Finalization.Limited_Controlled with record
+      Context : Zstd_Context_Access;
+   end record;
+   overriding procedure Finalize (Index : in out Zstd_Seek_Index);
+
+   type Zstd_Workspace is new Ada.Finalization.Limited_Controlled with record
+      Context : Zstd_Context_Access;
+   end record;
+   overriding procedure Finalize (Workspace : in out Zstd_Workspace);
+
+   type Zstd_Async is new Ada.Finalization.Limited_Controlled with record
+      Context : Zstd_Context_Access;
+   end record;
+   overriding procedure Finalize (Job : in out Zstd_Async);
+
+   type Filter_Phase is (Filter_Active, Filter_Draining, Filter_Ended, Filter_Failed);
+   type Zstd_Filter is new Ada.Finalization.Limited_Controlled with record
+      Context : Zstd_Context_Access;
+      Phase : Filter_Phase := Filter_Active;
+      --  Borrow the decoder's pending slice until the next transfer.
+      --  Next is inclusive, Stop exclusive. Both are zero without a view.
+      History : access constant Byte_Array;
+      Next, Stop : Natural := 0;
+   end record;
+   overriding procedure Finalize (Filter : in out Zstd_Filter);
+   function Zstd_Stream_End (Filter : Zstd_Filter) return Boolean is (Filter.Phase = Filter_Ended);
+
    type GZip_Metadata is record
       Has_Name    : Boolean := False;
       Has_Comment : Boolean := False;
@@ -2923,6 +3497,16 @@ private
    --  A bit each: 87.5 KiB, where a byte each made every compression filter
    --  700 KiB -- most of a 1 MiB thread stack -- and each block clear 700 KiB.
    for Dynamic_Bit_Buffer'Component_Size use 1;
+
+   type Compression_Scratch is record
+      Block : Byte_Array (1 .. Max_Compress_Block_Size);
+      Dynamic_Bits : Dynamic_Bit_Buffer;
+   end record;
+   type Scratch_Access is access Compression_Scratch;
+   type Scratch_Owner is new Ada.Finalization.Limited_Controlled with record
+      Data : Scratch_Access;
+   end record;
+   overriding procedure Finalize (Owner : in out Scratch_Owner);
 
    type Stored_Compress_State is
      (Need_Zlib_Header_0,
@@ -2986,11 +3570,7 @@ private
       Mode                 : Compression_Mode := Auto;
       Level                : Compression_Level := Default_Level;
       Stored_Next          : Stored_Compress_State := Need_Zlib_Header_0;
-      Block                :
-        Ada.Streams.Stream_Element_Array
-          (Ada.Streams.Stream_Element_Offset (0) ..
-           Ada.Streams.Stream_Element_Offset (Max_Compress_Block_Size - 1)) :=
-          [others => 0];
+      Scratch              : Scratch_Owner;
       Block_Count          : Natural := 0;
       Data_Index           : Natural := 0;
       Current_Final        : Boolean := False;
@@ -3026,7 +3606,6 @@ private
       Pending_Bit_Valid    : Boolean := False;
       Symbol_Code          : Natural := 0;
       Symbol_Bits_Left     : Natural := 0;
-      Dynamic_Bits         : Dynamic_Bit_Buffer := [others => False];
       Dynamic_Bit_Count    : Natural := 0;
       Dynamic_Bit_Index    : Natural := 0;
    end record;

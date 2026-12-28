@@ -1,5 +1,6 @@
 with Ada.Containers.Vectors;
 with Ada.Finalization;
+with Ada.Streams;
 
 package Zlib.Heap_Bytes is
    --  Support level: private internal implementation.
@@ -30,6 +31,17 @@ package Zlib.Heap_Bytes is
    --  Replace the held storage with a fresh, uninitialized array 1 .. Length.
    --  @param Item   the holder
    --  @param Length number of bytes; zero gives an empty array
+
+   function Create (First, Last : Natural) return Holder;
+   function Filled (First, Last : Natural; Value : Byte) return Holder;
+   --  Build in place so the array can be renamed in a declarative part.
+
+   type Stream_Access is access Ada.Streams.Stream_Element_Array;
+   type Stream_Holder is new Ada.Finalization.Limited_Controlled with record
+      Data : Stream_Access;
+   end record;
+   overriding procedure Finalize (Item : in out Stream_Holder);
+   function Stream (Last : Ada.Streams.Stream_Element_Offset) return Stream_Holder;
 
    generic
       with package Vectors is new Ada.Containers.Vectors

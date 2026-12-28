@@ -1,0 +1,14 @@
+with "../../zlib.gpr";
+project Heap is
+   for Source_Dirs use (".");
+   for Main use ("measure_heap.adb");
+   for Object_Dir use "../../obj/heap_audit";
+   for Exec_Dir use "../../obj/heap_audit";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-O3");
+   end Compiler;
+   package Linker is
+      for Default_Switches ("Ada") use
+        ("-Wl,--wrap=__gnat_malloc", "-Wl,--wrap=__gnat_realloc", "-Wl,--wrap=__gnat_free");
+   end Linker;
+end Heap;

@@ -133,6 +133,10 @@ begin
    Require_Readme_Tool ("seven_zip_interop_check.adb");
    Require_Readme_Tool ("smoke_test.adb");
    Require_Readme_Tool ("check_all.adb");
+   Require_Readme_Tool ("zstd_file.adb");
+   Require_Readme_Tool ("zlib_bench_zstd.adb");
+   Require_Readme_Tool ("tools/fuzz/fuzz_zstd_roundtrip.adb");
+   Require_Readme_Tool ("tools/fuzz/fuzz_zstd_mutation.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_inflate.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_streaming_inflate.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_compress_roundtrip.adb");
@@ -683,6 +687,10 @@ begin
    Run ("check_zlib", Root & "/check_zlib", "./bin/check_zlib", []);
    Run ("smoke test", Root, "./tools/bin/smoke_test", []);
 
+   Run ("fuzz Zstandard roundtrip", Root, "./tools/bin/fuzz_zstd_roundtrip",
+        [new String'("64"), new String'("74")]);
+   Run ("fuzz Zstandard mutation", Root, "./tools/bin/fuzz_zstd_mutation",
+        [new String'("64"), new String'("75")]);
    Run
      ("fuzz inflate",
       Root,

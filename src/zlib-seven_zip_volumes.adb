@@ -47,7 +47,7 @@ package body Zlib.Seven_Zip_Volumes is
       end if;
 
       declare
-         Base : constant String :=
+         Base : String renames
            First_Volume_Path (First_Volume_Path'First .. Dot - 1);
          N    : Positive := 1;
       begin

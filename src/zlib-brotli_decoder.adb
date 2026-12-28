@@ -20,6 +20,9 @@ package body Zlib.Brotli_Decoder is
    Max_Length : constant := 15;
 
    type Natural_Array is array (Natural range <>) of Natural;
+   --  Context maps hold zero-based tree indices. A block has at most 256 trees.
+   subtype Context_Index is Natural range 0 .. 255;
+   type Context_Map is array (Natural range <>) of Context_Index with Component_Size => 8;
    type Count_Table is array (Natural range <>, Natural range <>) of Natural;
 
    --  Every prefix code of one kind in a meta-block: the canonical number of
@@ -354,7 +357,7 @@ package body Zlib.Brotli_Decoder is
          Build (Group, Index, Lengths);
       end Read_Code;
 
-      procedure Read_Context_Map (Map : out Natural_Array; Trees : Positive) is
+      procedure Read_Context_Map (Map : out Context_Map; Trees : Positive) is
          Run_Max : Natural := 0;
       begin
          Map := [others => 0];
@@ -388,7 +391,7 @@ package body Zlib.Brotli_Decoder is
          end;
          if Bits (1) = 1 then
             declare
-               Order : Natural_Array (0 .. 255);
+               Order : Context_Map (0 .. 255);
                Value : Natural;
             begin
                for I in Order'Range loop
@@ -527,7 +530,7 @@ package body Zlib.Brotli_Decoder is
          declare
             Postfix : constant Natural := Bits (2);
             Direct : constant Natural := Bits (4) * 2 ** Postfix;
-            Modes : Natural_Array (0 .. Block_Types (0) - 1);
+            Modes : Context_Map (0 .. Block_Types (0) - 1);
             Literal_Trees, Distance_Trees : Positive;
          begin
             for I in Modes'Range loop
@@ -535,12 +538,12 @@ package body Zlib.Brotli_Decoder is
             end loop;
             Literal_Trees := Var_Length_8 + 1;
             declare
-               Literal_Map : Natural_Array (0 .. 64 * Block_Types (0) - 1);
+               Literal_Map : Context_Map (0 .. 64 * Block_Types (0) - 1);
             begin
                Read_Context_Map (Literal_Map, Literal_Trees);
                Distance_Trees := Var_Length_8 + 1;
                declare
-                  Distance_Map : Natural_Array (0 .. 4 * Block_Types (2) - 1);
+                  Distance_Map : Context_Map (0 .. 4 * Block_Types (2) - 1);
                   Distance_Alphabet : constant Positive := 16 + Direct + 48 * 2 ** Postfix;
                begin
                   Read_Context_Map (Distance_Map, Distance_Trees);
@@ -745,6 +748,9 @@ package body Zlib.Brotli_Decoder is
          exit when Last_Block;
       end loop;
       Align;
+      if Position <= Input'Last then
+         raise Format_Error;
+      end if;
 
       if Length = 0 then
          return Empty;

@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 with Ada.Streams; use Ada.Streams;
 with CryptoLib.Ciphers;
 with CryptoLib.Random;
@@ -9,7 +10,8 @@ package body Zlib.Seven_Zip_AES is
    use type CryptoLib.Errors.Status;
 
    function To_SEA (B : Byte_Array) return Stream_Element_Array is
-      R : Stream_Element_Array (1 .. Stream_Element_Offset (B'Length));
+      R_Store : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Stream_Element_Offset (B'Length));
+      R : Stream_Element_Array renames R_Store.Data.all;
    begin
       for I in 0 .. B'Length - 1 loop
          R (Stream_Element_Offset (I + 1)) := Stream_Element (B (B'First + I));
@@ -18,7 +20,8 @@ package body Zlib.Seven_Zip_AES is
    end To_SEA;
 
    function To_BA (S : Stream_Element_Array) return Byte_Array is
-      R : Byte_Array (0 .. Natural (S'Length) - 1);
+      R_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Natural (S'Length) - 1);
+      R : Byte_Array renames R_Store.Data.all;
    begin
       for I in 0 .. Natural (S'Length) - 1 loop
          R (I) := Byte (S (S'First + Stream_Element_Offset (I)));
@@ -31,9 +34,10 @@ package body Zlib.Seven_Zip_AES is
       Salt             : Byte_Array;
       Num_Cycles_Power : Natural) return Byte_Array
    is
-      Password_UTF16LE : Stream_Element_Array
-        (1 .. Stream_Element_Offset (Password'Length) * 2) := [others => 0];
+      Storage : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Stream_Element_Offset (Password'Length) * 2);
+      Password_UTF16LE : Stream_Element_Array renames Storage.Data.all;
    begin
+      Password_UTF16LE := [others => 0];
       --  UTF-16LE encode the password (Latin-1 code points).
       for I in Password'Range loop
          Password_UTF16LE (Stream_Element_Offset (I - Password'First) * 2 + 1) :=
@@ -46,7 +50,8 @@ package body Zlib.Seven_Zip_AES is
    end Derive_Key;
 
    function Decrypt_CBC (Key, IV, Ciphertext : Byte_Array) return Byte_Array is
-      PT : Stream_Element_Array (1 .. Stream_Element_Offset (Ciphertext'Length));
+      PT_Store : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Stream_Element_Offset (Ciphertext'Length));
+      PT : Stream_Element_Array renames PT_Store.Data.all;
       St : CryptoLib.Errors.Status;
    begin
       if Ciphertext'Length = 0 then
@@ -62,7 +67,8 @@ package body Zlib.Seven_Zip_AES is
 
    function Encrypt_CBC (Key, IV, Plaintext : Byte_Array) return Byte_Array is
       St : CryptoLib.Errors.Status;
-      CT : Stream_Element_Array (1 .. Stream_Element_Offset (Plaintext'Length));
+      CT_Store : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Stream_Element_Offset (Plaintext'Length));
+      CT : Stream_Element_Array renames CT_Store.Data.all;
    begin
       if Plaintext'Length = 0 then
          return [1 .. 0 => 0];
@@ -79,7 +85,8 @@ package body Zlib.Seven_Zip_AES is
       Rem_Bytes : constant Natural := Data'Length mod 16;
       Pad_Len   : constant Natural :=
         (if Rem_Bytes = 0 then 0 else 16 - Rem_Bytes);
-      R         : Byte_Array (0 .. Data'Length + Pad_Len - 1) := [others => 0];
+      R_Store : constant Heap_Bytes.Holder := Heap_Bytes.Filled (0, Data'Length + Pad_Len - 1, 0);
+      R : Byte_Array renames R_Store.Data.all;
    begin
       if Data'Length > 0 then
          R (0 .. Data'Length - 1) := Data;

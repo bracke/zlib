@@ -44,9 +44,9 @@ package body Zlib.Seven_Zip_Header_Encryption is
          end if;
 
          declare
-            Main_Pack  : constant Byte_Array :=
+            Main_Pack  : Byte_Array renames
               Archive (Base .. Base + NHO - 1);
-            Plain_Hdr  : constant Byte_Array :=
+            Plain_Hdr  : Byte_Array renames
               Archive (Base + NHO .. Base + NHO + NHS - 1);
             LZMA_Props : Byte := 16#5D#;
             HC         : constant Byte_Array :=

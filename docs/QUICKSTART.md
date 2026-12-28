@@ -9,6 +9,19 @@ with Zlib;
 
 Child packages are implementation details.
 
+For Zstandard arrays use `Zlib.Zstd_Compress (Input, Status)` and
+`Zlib.Zstd_Decompress (Packed, Status, Max_Output_Bytes => Input'Length)`.
+Check `Status = Zlib.Ok` after each operation. The default encoder produces a
+checksummed frame at level 3 using double-fast search. Try `Level => 1`
+for single-table fast search or `Level => -3` to skip more positions.
+Arrays and files advertise their content size by default.
+For background processing submit one array with `Zlib.Zstd_Submit` and
+collect it with `Zlib.Zstd_Wait`. Check the returned status.
+Use `Zlib.Zstd_Inspect` to find the first frame boundary or pass
+`Header_Only => True` to inspect just the header. For incremental processing see
+[Zstandard streaming](API.md#zstandard-streaming) and the
+[file example](../examples/zstd_stream.adb).
+
 ## 1. Add the crate
 
 For an Alire project, add the dependency in the normal Alire way:
@@ -78,7 +91,8 @@ Decoded : constant Zlib.Byte_Array :=
 ```
 
 Brotli streams, such as the table data of a WOFF2 font, use the equivalent
-bounded `Brotli` function. Legacy LZMA-alone files use the equivalent bounded `LZMA_Alone` and
+bounded `Brotli` function. Pass only the bytes of that stream. Extra bytes
+after the last meta-block cause `Invalid_Block_Type`. Legacy LZMA-alone files use the equivalent bounded `LZMA_Alone` and
 `LZMA_Alone_File_To_Consumer` entry points.
 
 Use `Compression_Level` when you want broad effort policy instead of exact block

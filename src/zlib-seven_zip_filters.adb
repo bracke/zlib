@@ -28,7 +28,8 @@ package body Zlib.Seven_Zip_Filters is
       Encoding : Boolean) return Byte_Array
    is
       Len : constant Natural := Data'Length;
-      B   : Byte_Array (0 .. (if Len = 0 then 0 else Len - 1));
+      B_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, (if Len = 0 then 0 else Len - 1));
+      B : Byte_Array renames B_Store.Data.all;
       --  Working copy, 0-based. (When Len = 0 the array has bounds 0 .. 0
       --  but is never indexed; the result slice below is empty.)
    begin
@@ -579,7 +580,8 @@ package body Zlib.Seven_Zip_Filters is
       Bit_Model_Total : constant Unsigned_32 := 2048;
       Move_Bits       : constant Natural := 5;
 
-      Output   : Byte_Array (1 .. Expected) := [others => 0];
+      Storage : constant Heap_Bytes.Holder := Heap_Bytes.Filled (1, Expected, 0);
+      Output : Byte_Array renames Storage.Data.all;
       Probs    : Prob_Array := [others => 1024];
       RC_Range : Unsigned_32 := Unsigned_32'Last;
       Code     : Unsigned_32 := 0;
@@ -916,7 +918,8 @@ package body Zlib.Seven_Zip_Filters is
      (Data     : Byte_Array;
       Distance : Positive) return Byte_Array
    is
-      Result  : Byte_Array (1 .. Data'Length) := [others => 0];
+      Result_Store : constant Heap_Bytes.Holder := Heap_Bytes.Filled (1, Data'Length, 0);
+      Result : Byte_Array renames Result_Store.Data.all;
       History : array (0 .. 255) of Byte := [others => 0];
       Pos     : Natural range 0 .. 255 := 0;
    begin
@@ -944,7 +947,8 @@ package body Zlib.Seven_Zip_Filters is
      (Data     : Byte_Array;
       Distance : Positive) return Byte_Array
    is
-      Result  : Byte_Array (1 .. Data'Length) := [others => 0];
+      Result_Store : constant Heap_Bytes.Holder := Heap_Bytes.Filled (1, Data'Length, 0);
+      Result : Byte_Array renames Result_Store.Data.all;
       History : array (0 .. 255) of Byte := [others => 0];
       Pos     : Natural range 0 .. 255 := 0;
    begin

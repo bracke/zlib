@@ -5,6 +5,11 @@ one-shot `Deflate`, `GZip`, and explicit `Deflate_*` operations. It is useful
 when a consumer cannot or should not hold the whole uncompressed payload or the
 whole compressed stream in memory.
 
+`Deflate_Init` allocates the block and pending bits on the heap. The filter
+reuses this storage across blocks. `Compress_Close` releases it, and scope exit
+also releases the storage. The matcher keeps temporary tokens on the heap.
+See [stack usage](STACK_USAGE.md) for release measurements.
+
 Only the root package is required:
 
 ```ada
@@ -13,6 +18,26 @@ with Zlib;
 ```
 
 Do not depend on internal child packages.
+
+For Zstandard use `Zstd_Compress_Stream` with callbacks or a `Zstd_Filter`
+in `Zstd_Encode` mode for explicit flush and caller-owned buffers.
+For one-shot encoding with caller storage use `Zstd_Compress_Arena`.
+The filter reserves match tables and block scratch during initialization.
+For parallel single-frame output, `Independent_Blocks` disables the
+preceding block overlap, which can reduce compression.
+Pass `Options` to tune strategy, window, vector comparisons and checksum.
+The default level 3 uses `Zstd_Double_Fast`. Levels 6 through 12 use
+`Zstd_Lazy` by default. Fast and double-fast retain
+their hash tables across blocks and sync flushes. A full flush discards
+that history. Levels 19–22 use a second pass over each block to refine
+match prices. Fast search at −128 and below can skip Huffman coding on
+literal-heavy blocks with a broad alphabet. See the [level mapping](API.md#levels-dictionaries-and-limits).
+`Zstd_File_64` supports parallel and seekable output. Set `Single_Frame` for
+overlapping block histories in one frame or `Seekable` for indexed frames.
+The file encoder writes the known size by default. Callback streams omit it.
+For reserved storage use `Zstd_Compress_Stream (Space, Read, Write)` after
+`Zstd_Prepare`. This overload supports the same tuning and prepared dictionaries.
+See [Zstandard streaming](API.md#zstandard-streaming).
 
 ## Task safety
 

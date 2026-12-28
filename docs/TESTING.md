@@ -291,6 +291,72 @@ Raw compression and wrapper separation are covered by these suites:
 - `zlib_bzip2_tests`
 - `zlib_brotli_tests`
 
+The Zstandard suite checks merged seek entries, full index verification,
+parallel blocks, background worker reuse, training scores and borrowed history.
+Regression cases cover array bounds ending at `Natural'Last` and the combined
+cost of index verification. The backward writer tests compare each pair
+of field widths from 0 to 32 against a bit-by-bit reference, including
+the end mark, exact buffer capacity and reuse after reset.
+Grouped writes cover widths 0 through 56 at every bit alignment.
+Stream tests compare delayed history moves with fixed workspace output
+across a repeated block, multiple history moves and a short final block.
+A bit-by-bit oracle checks backward reads at
+every width from 0 to 32, including all eight end-marker positions and
+zero padding. It also checks three-field sequence reads at every bit position,
+including zero-width fields, truncated groups and reads of 56 to 62 bits
+across the 57-bit threshold for direct word loads. Consecutive sequence
+reads cross several word boundaries before returning to cached reads for
+the tail. Huffman tests cover all eight end-marker positions around the
+57-bit cutoff, missing and trailing bits, output ending at `Natural'Last`
+and a batch of five 11-bit codes. A four-block frame reuses a literal
+tree, replaces it with a sparse tree and reuses the replacement. A
+following frame must reject a request to reuse that tree.
+Highest-bit tests cover powers of two and their neighbors through
+`Natural'Last`. Long matches exercise dictionary, wrapped history and
+overlapping output copies with both scalar and optimized decoding. Matches
+of 4095, 4096 and 4097 bytes at distance 4096 cover the transition from
+a single slice copy to a match that reads its own output. File tests
+compare every decoded byte across multiple 32 KiB reads and verify that
+an input limit one byte below the file size prevents any delivery.
+XXH64 tests check reference digests at all eight byte alignments and with
+a full 32-byte stripe ending at `Natural'Last`.
+FSE tests cover symbol 255, state 511, zero-bit and nine-bit transitions,
+and a truncated three-state update that must leave all states unchanged.
+Encoder tests compare batched FSE state changes and output bytes against
+three individual symbol writes for 4,096 combinations. A 60,001-byte
+literal run followed by its copy exercises extra bits spanning two words.
+The match finder tests vary the first differing bit at byte offsets 0 through
+152, compare scalar and optimized frames across all six explicit strategies,
+and check the decoded bytes. A two-block test compares scalar and optimized
+binary-tree and optimal compression using unaligned 16-byte keys whose
+first and last differing bytes imply opposite sort orders.
+Dictionary inputs of 1 through 17 payload bytes compare all six search
+strategies against scalar insertion across the three-byte hash, eight-byte
+prefix and 16-byte key boundaries. A dictionary with successively longer
+matches checks repeated lazy lookahead against the scalar implementation
+and the path that polls for cancellation.
+Greedy and lazy encoders also compare reused hash chains against a full
+rebuild after window slides, repeated-byte blocks, and sync and full flushes
+with 128 KiB and 512 KiB windows.
+Fast and double-fast tests compare explicit and automatic strategies on
+a shifted copy of pseudorandom input after an extended literal run. Both
+also exercise window slides and flushes with scalar and optimized comparisons.
+The workspace test switches between all six explicit strategies without
+preparing new storage and compares each frame with a fresh encoder's output.
+The level-18 regression case duplicates runs of 3 through 130 bytes. It
+checks the encoded size and XXH64 digest against the original per-edge
+cost calculation, then decodes and compares the full payload.
+
+The ring fill, wrap and output buffer growth arithmetic has SPARK contracts.
+GNATprove also checks bounds and termination for overlapping match expansion.
+Run
+`alr exec -- gnatprove -P zlib.gpr -u zlib-zstd_bounds.adb --level=1 --report=all`
+to check those helpers independently.
+
+The Zstandard suite includes one-byte filter buffers, flush and close
+behavior, cumulative output budgets, cross-block history, raw and trained
+dictionaries, ordered parallel frames, and seekable image and file reads.
+
 Standard test command:
 
 ```sh
@@ -492,3 +558,74 @@ A release/completeness pass should verify that:
   `examples/examples.gpr`;
 - wrapper rules in AI-facing docs match `src/zlib.ads` and wrapper-specific
   documentation.
+
+## Optional Zstandard interoperability check
+
+After building the tools, run `sh tools/check_zstd_interop.sh` from the
+repository root with the reference `zstd` CLI and Perl installed. The script prints
+a fresh temporary directory and leaves its files for inspection. The library
+and normal test suite run independently of this optional executable.
+
+The script compares restored bytes in both directions. It covers negative
+and high levels, checksums disabled by the reference writer, raw and trained
+dictionaries, independent frames, single-frame parallel compression,
+fixed-memory encoding, exact block boundaries and mixed concatenated frames.
+It checks both orders of a narrow alphabet and random bytes within an
+odd-sized block at maximum acceleration. It also switches between custom
+and predefined sequence tables inside one frame. A stock level-19 log
+with an 8 MiB window exercises queued copies. The script compares both
+decoders on late mutations and checks that rejected inputs leave no file.
+It also encodes the log at levels 10 and 12 with a 4 MiB window and uses
+the reference decoder to check the resulting distant matches.
+A stock frame larger than the circular history exercises matches
+around the 16-, 32- and 64-byte copy boundaries in both file decoders.
+The script also permutes 1,024 records after a block with identical
+32-byte prefixes and different suffixes. AUnit limits the size added
+by the permuted block at levels 10–12 and verifies its decoded bytes. A separate eight-worker
+test checks output order across six frames of different sizes. A repeated prefix
+with a period of 1,000,003 bytes exercises history wraparound at five
+window sizes. AUnit checks that an exception in the read callback reaches
+the caller even when another frame is already running on a worker.
+Both serial and parallel file decoding also reproduce all 256 byte values
+across two full blocks and a three-byte tail. The stock CLI decodes files
+encoded from inputs one byte below, exactly at and one byte above 32 KiB.
+AUnit separately tests cached seek tables, checksums, resource limits,
+scalar and vector equivalence, magicless frames and long-distance matches.
+It also exercises transitions from random input to shifted copies,
+run-length blocks, exact periods and interrupted periods. The
+[streaming benchmark](BENCHMARKS.md#zstandard) verifies each round trip
+across callbacks, prepared workspaces and filters.
+
+The script also needs Perl for the independent seek table check. It builds
+a checksum-free table over stock frames, requests a decoded range crossing
+frame boundaries and checks parallel decoding. In the reverse direction it
+parses native entries, checks their sizes and hash words and decodes each
+frame separately with the stock CLI. Both decoders must reject malformed
+headers, a block larger than its window, a short payload, unused sequence bytes and a bad checksum.
+
+The Linux and Apple silicon CI jobs run the interoperability check. The
+extended workflow runs the longer [fuzz campaign](FUZZING.md) weekly.
+The scheduled Zstandard workflow also measures release binaries against
+stock Zstandard on Ada source, the Bash executable and an American English
+word list. It runs the suite with the portable codec paths and compiles
+the portable Zstandard bodies to 32-bit x86 object files with GNAT 15.
+This compile check needs no 32-bit runtime. The optional native job
+below covers linking and execution. The Apple
+silicon job and optional big-endian and 32-bit jobs compare release
+throughput at levels 6, 10, 11 and 12. Each decoder reads both encoders’
+frames and checks all output bytes.
+On Linux x86-64, use `ZLIB_ZSTD_PORTABLE=true` to compile those paths
+without the x86-specific implementations. This still uses the host ABI.
+
+```sh
+(cd tests && ZLIB_ZSTD_PORTABLE=true alr exec -- gprbuild -P tests.gpr --subdirs=portable && ./bin/portable/tests)
+```
+
+To exercise a big-endian target, provision an isolated runner labeled
+`zstd-big-endian-gnat15` with Alire, GNAT 15, GPRbuild, Perl and the stock
+CLI. Dispatch the extended workflow from the default branch and enable
+`big_endian`. The job checks host byte order before building and running
+the test suite and interoperability checks. The `word_32` input similarly
+targets a `zstd-32bit-gnat15` runner and checks its native pointer width.
+Both jobs and the Apple silicon job use `file` to verify the architecture
+or byte order of the release executable before benchmarking it.

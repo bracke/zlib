@@ -83,10 +83,9 @@ package body Zlib.BZip2_Encoder is
    is
       N : constant Positive := Block'Length;
 
-      Last     : Byte_Buffer_Access := new Byte_Array (0 .. N - 1);
-      Mtf      : Symbol_Buffer_Access := new Symbol_Buffer (0 .. N + 1);
-      Selector : Symbol_Buffer_Access :=
-        new Symbol_Buffer (0 .. (N / Group_Size) + 2);
+      Last     : Byte_Buffer_Access;
+      Mtf      : Symbol_Buffer_Access;
+      Selector : Symbol_Buffer_Access;
 
       Orig_Ptr : Natural := 0;
 
@@ -116,6 +115,11 @@ package body Zlib.BZip2_Encoder is
 
    begin
       Status := Ok;
+
+      --  The handler below must cover partial allocation too.
+      Last := new Byte_Array (0 .. N - 1);
+      Mtf := new Symbol_Buffer (0 .. N + 1);
+      Selector := new Symbol_Buffer (0 .. (N / Group_Size) + 2);
 
       --  Burrows-Wheeler: sort the rotations, keep the last column.
       Zlib.BZip2_BWT.Transform (Block, Last.all, Orig_Ptr);
@@ -469,12 +473,13 @@ package body Zlib.BZip2_Encoder is
       --  run-length coder may emit up to five bytes for one input run.
       Limit : constant Positive := Level * 100_000 - 19;
 
-      Block    : Byte_Buffer_Access := new Byte_Array (0 .. Limit - 1);
+      Block    : Byte_Buffer_Access;
       Filled   : Natural;
       Combined : Interfaces.Unsigned_32 := 0;
       Position : Natural;
    begin
       Status := Ok;
+      Block := new Byte_Array (0 .. Limit - 1);
       Writer.Reset (W);
 
       --  "BZh" and the level digit.

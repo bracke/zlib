@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Zlib.Bits;
 with Zlib.Huffman;
@@ -5,6 +6,7 @@ with Zlib.Deflate_Tables;
 with Zlib.Heap_Bytes;
 
 package body Zlib.Raw_Inflate is
+   package Table_Storage is new Heap_Objects (Zlib.Huffman.Decode_Table);
 
    package Byte_Vectors is new Ada.Containers.Vectors
      (Index_Type   => Natural,
@@ -118,7 +120,7 @@ package body Zlib.Raw_Inflate is
    procedure Decode_Compressed_Block
      (R             : in out Zlib.Bits.Bit_Reader;
       Lit_Len_Table : Zlib.Huffman.Decode_Table;
-      Dist_Table    : Zlib.Huffman.Decode_Table;
+      Dist_Table : Zlib.Huffman.Decode_Table;
       Output        : in out Byte_Vectors.Vector;
       Status        : out Zlib.Status_Code)
    is
@@ -316,7 +318,8 @@ package body Zlib.Raw_Inflate is
       Lit_Lengths  : Zlib.Huffman.Code_Length_Array (0 .. 285);
       Dist_Lengths : Zlib.Huffman.Code_Length_Array (0 .. 31);
 
-      CL_Table : Zlib.Huffman.Decode_Table;
+      CL_Table_Storage : Table_Storage.Holder;
+      CL_Table : Zlib.Huffman.Decode_Table renames CL_Table_Storage.Data.all;
       Total    : Natural;
    begin
       HLIT := Zlib.Bits.Read_Bits (R, 5, Status);
@@ -418,8 +421,10 @@ package body Zlib.Raw_Inflate is
       Output        : Byte_Vectors.Vector;
       Final         : Boolean;
       BType         : Natural;
-      Lit_Len_Table : Zlib.Huffman.Decode_Table;
-      Dist_Table    : Zlib.Huffman.Decode_Table;
+      Lit_Len_Table_Storage : Table_Storage.Holder;
+      Lit_Len_Table : Zlib.Huffman.Decode_Table renames Lit_Len_Table_Storage.Data.all;
+      Dist_Table_Storage : Table_Storage.Holder;
+      Dist_Table : Zlib.Huffman.Decode_Table renames Dist_Table_Storage.Data.all;
    begin
       Zlib.Bits.Init (R, Input);
 

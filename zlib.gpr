@@ -31,6 +31,22 @@ project Zlib is
    type Stack_Check_Type is ("true", "false");
    Stack_Check : Stack_Check_Type := external ("ZLIB_STACK_CHECK", "false");
 
+   type Portable_Type is ("true", "false");
+   Portable : Portable_Type := external ("ZLIB_ZSTD_PORTABLE", "false");
+   Vector_Flags := ("-gnateDZSTD_PORTABLE", "-gnaty-u");
+   case Zlib_Config.Alire_Host_OS is
+      when "linux" =>
+         case Zlib_Config.Alire_Host_Arch is
+            when "x86_64" =>
+               case Portable is
+                  when "false" => Vector_Flags := ("-gnateDZSTD_X86");
+                  when "true" => null;
+               end case;
+            when others => null;
+         end case;
+      when others => null;
+   end case;
+
    package Compiler is
       case Stack_Check is
          when "true" =>
@@ -40,6 +56,15 @@ project Zlib is
             for Default_Switches ("Ada") use
               Zlib_Config.Ada_Compiler_Switches & ("-gnat2022","-gnatyM120","-gnatX", "-gnata");
       end case;
+      --  Enable vectorization of the bounded match comparison in every profile.
+      for Switches ("zlib-zstd_bits.adb") use Compiler'Default_Switches ("Ada") & ("-O3");
+      for Switches ("zlib-zstd_decoder.adb") use Compiler'Default_Switches ("Ada") & ("-O3", "-gnatn") & Vector_Flags;
+      for Switches ("zlib-zstd_encoder.adb") use Compiler'Default_Switches ("Ada") & ("-O3", "-gnatn") & Vector_Flags;
+      for Switches ("zlib-zstd_fse.adb") use Compiler'Default_Switches ("Ada") & ("-O3", "-gnatn");
+      for Switches ("zlib-zstd_matches.adb") use
+        Compiler'Default_Switches ("Ada") & ("-O3") & Vector_Flags;
+      for Switches ("zlib-zstd_huffman.adb") use Compiler'Default_Switches ("Ada") & ("-O3", "-gnatn") & Vector_Flags;
+      for Switches ("zlib-zstd_xxh64.adb") use Compiler'Default_Switches ("Ada") & ("-O3") & Vector_Flags;
    end Compiler;
 
    package Binder is

@@ -318,28 +318,37 @@ package body Zlib.Block_Chooser is
       return Best;
    end Choose_From_Scores;
 
-   function Dynamic_Tokens
-     (Input : Byte_Array;
-      Level : Compression_Level)
-      return Zlib.LZ77_Matcher.Token_Array
+   function Collect_Dynamic
+     (Input : Byte_Array; Level : Compression_Level) return Zlib.LZ77_Matcher.Token_Buffer
    is
-      use type Zlib.LZ77_Matcher.Match_Strategy;
-      Optimal : constant Zlib.LZ77_Matcher.Token_Array :=
-        Zlib.LZ77_Matcher.Tokenize_For_Level (Input, Level);
+      use Zlib.LZ77_Matcher;
+      Limit : constant Natural := Chain_Limit_For_Level (Level);
+      Strategy : constant Match_Strategy := Strategy_For_Level (Level);
    begin
-      if Zlib.LZ77_Matcher.Strategy_For_Level (Level) /= Zlib.LZ77_Matcher.Optimal then
-         return Optimal;
-      end if;
-      declare
-         Lazy : constant Zlib.LZ77_Matcher.Token_Array :=
-           Zlib.LZ77_Matcher.Tokenize
-             (Input, Zlib.LZ77_Matcher.Chain_Limit_For_Level (Level), Zlib.LZ77_Matcher.Lazy);
-      begin
-         if Dynamic_Bit_Size (Lazy).Bits < Dynamic_Bit_Size (Optimal).Bits then
-            return Lazy;
+      return Best : Token_Buffer := Collect (Input, Limit, Strategy) do
+         if Strategy = Optimal and then Input'Length > 0 then
+            declare
+               Alternative : Token_Buffer := Collect (Input, Limit, Lazy);
+               Original : constant Token_Access := Best.Data;
+            begin
+               if Dynamic_Bit_Size (Alternative.Data (0 .. Alternative.Count - 1)).Bits <
+                 Dynamic_Bit_Size (Best.Data (0 .. Best.Count - 1)).Bits
+               then
+                  Best.Data := Alternative.Data;
+                  Best.Count := Alternative.Count;
+                  Alternative.Data := Original;
+               end if;
+            end;
          end if;
-         return Optimal;
-      end;
+      end return;
+   end Collect_Dynamic;
+
+   function Dynamic_Tokens
+     (Input : Byte_Array; Level : Compression_Level) return Zlib.LZ77_Matcher.Token_Array
+   is
+      Best : constant Zlib.LZ77_Matcher.Token_Buffer := Collect_Dynamic (Input, Level);
+   begin
+      return Best.Data (Best.Data'First .. Best.Data'First + Best.Count - 1);
    end Dynamic_Tokens;
 
    function Choose
@@ -359,11 +368,11 @@ package body Zlib.Block_Chooser is
             else
                0));
 
-      Fixed_Tokens : constant Zlib.LZ77_Matcher.Token_Array :=
-        Zlib.LZ77_Matcher.Tokenize
+      Fixed : constant Zlib.LZ77_Matcher.Token_Buffer :=
+        Zlib.LZ77_Matcher.Collect
           (Input, Zlib.LZ77_Matcher.Chain_Limit_For_Level (1));
       Fixed_Candidate : constant Candidate_Score :=
-        Fixed_Bit_Size (Fixed_Tokens, Starting_Bit_Index);
+        Fixed_Bit_Size (Fixed.Data (Fixed.Data'First .. Fixed.Data'First + Fixed.Count - 1), Starting_Bit_Index);
 
    begin
       if Allow_Dynamic then

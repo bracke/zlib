@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 with Ada.Streams;
 with CryptoLib.Checksums;
 with Zlib.LZMA_Properties;
@@ -92,7 +93,8 @@ package body Zlib.Seven_Zip_Header_Reading is
       end if;
 
       declare
-         PB         : Byte_Array (1 .. Natural (Prop_Size));
+         PB_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Natural (Prop_Size));
+         PB : Byte_Array renames PB_Store.Data.all;
          B0, B1, P : Natural := 0;
       begin
          for J in PB'Range loop
@@ -332,7 +334,8 @@ package body Zlib.Seven_Zip_Header_Reading is
          end if;
 
          declare
-            Trunc : constant Byte_Array :=
+            --  Borrow the decrypted header without a header-sized stack copy.
+            Trunc : Byte_Array renames
               Dec (Dec'First .. Dec'First + Natural (HC_Size) - 1);
             Plain : constant Byte_Array :=
               Decode
@@ -342,7 +345,10 @@ package body Zlib.Seven_Zip_Header_Reading is
                   else Zlib.Seven_Zip_Methods.Seven_Zip_Copy),
                  LZMA_P, Natural (Hdr_Size), 1, 0, 0, Local);
          begin
-            if Local /= Ok then
+            if Local = Insufficient_Memory then
+               Status := Local;
+               return Empty;
+            elsif Local /= Ok then
                --  The header decrypted under this password into something
                --  that is not a header. With no MAC in the format that means
                --  the password, as far as anything here can tell.
@@ -646,7 +652,7 @@ package body Zlib.Seven_Zip_Header_Reading is
       Generic_Status : Status_Code := Ok;
       Generic_Pos    : Natural := 0;
       Generic_Header : constant Byte_Array :=
-        (if AES_Status = Ok
+        (if AES_Status in Ok | Insufficient_Memory
          then Empty
          else Decode_Generic_Header
            (Archive_Image, Info, Decode, Fetch_Packed, Generic_Pos,
@@ -658,13 +664,8 @@ package body Zlib.Seven_Zip_Header_Reading is
          return AES_Header;
       end if;
 
-      --  An AES header that failed for want of a password, or under a wrong
-      --  one, will not decode as a plain header either, and the plain attempt
-      --  can only report Unsupported_Method. Keep the answer a caller can act
-      --  on. Only these two statuses are carried over: any other AES failure
-      --  is a header this reader does not understand, and the plain attempt
-      --  deserves its turn.
-      if AES_Status in Password_Required | Invalid_Password then
+      --  Preserve actionable errors from the encrypted header reader.
+      if AES_Status in Password_Required | Invalid_Password | Insufficient_Memory then
          Pack_Pos := AES_Pack_Pos;
          Status := AES_Status;
          return Empty;

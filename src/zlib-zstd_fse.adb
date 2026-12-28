@@ -96,11 +96,11 @@ package body Zlib.Zstd_FSE is
               Integer (Bits.Peek (R, Data, Bit_Width));
             Count   : Integer;
          begin
-            if (Value mod Threshold) < Ceiling then
-               Count := Value mod Threshold;
+            Count := Integer (Interfaces.Unsigned_32 (Value) and Interfaces.Unsigned_32 (Threshold - 1));
+            if Count < Ceiling then
                Bits.Skip (R, Bit_Width - 1);
             else
-               Count := Value mod (2 * Threshold);
+               Count := Value;
                if Count >= Threshold then
                   Count := Count - Ceiling;
                end if;
@@ -136,26 +136,39 @@ package body Zlib.Zstd_FSE is
      (Counts : Tables.Count_Array;
       Log    : Natural;
       Table  : out Decode_Table;
-      Status : out Status_Code)
+      Status : out Status_Code;
+      Kind   : Field_Kind := Plain)
    is
-      Size      : constant Natural := 2 ** Log;
+      Size      : constant Natural := 2 ** Natural'Min (Log, Max_Log);
       Step      : constant Natural := Table_Step (Size);
       High      : Integer := Size - 1;
       Position  : Natural := 0;
-      Next_Free : array (0 .. Max_Symbol) of Natural := [others => 0];
+      Next_Free : array (0 .. Max_Symbol) of Natural;
+      Symbols   : Symbol_Array renames Table.Symbols;
+      Remaining : Natural := Size;
+      Max_Code : constant Natural :=
+        (case Kind is
+            when Plain => Max_Symbol,
+            when Literal_Length => Tables.Max_Literal_Code,
+            when Match_Length => Tables.Max_Match_Code,
+            when Offset_Code => 31);
    begin
+      if (Log /= 0 and then Log not in Log_Range) or else Counts'Last > Max_Code then
+         Status := Invalid_Huffman_Code;
+         return;
+      end if;
       Table.Log := Log;
-      Table.Entries := [others => (0, 0, 0)];
       Status := Ok;
 
       --  Low-probability symbols get one slot each, taken from the top.
       for Code in Counts'Range loop
+         if Counts (Code) not in -1 .. Remaining or else (Counts (Code) = -1 and then Remaining = 0) then
+            Status := Invalid_Huffman_Code;
+            return;
+         end if;
+         Remaining := Remaining - abs Counts (Code);
          if Counts (Code) = -1 then
-            if High < 0 then
-               Status := Invalid_Huffman_Code;
-               return;
-            end if;
-            Table.Entries (Natural (High)).Symbol := Code;
+            Symbols (High) := Interfaces.Unsigned_8 (Code);
             Next_Free (Code) := 1;
             High := High - 1;
          else
@@ -163,15 +176,27 @@ package body Zlib.Zstd_FSE is
          end if;
       end loop;
 
-      --  Spread the rest with the stride, stepping over the reserved top slots.
+      if Remaining /= 0 then
+         Status := Invalid_Huffman_Code;
+         return;
+      end if;
+
+      --  The odd stride visits each slot exactly once for logs 5 .. 9.
+      --  Log zero has one slot. The count check above ensures that the
+      --  spread fills all slots below the reserved low-frequency symbols.
       for Code in Counts'Range loop
          if Counts (Code) > 0 then
             for Unused_Index in 1 .. Counts (Code) loop
-               Table.Entries (Position).Symbol := Code;
-               loop
-                  Position := (Position + Step) mod Size;
-                  exit when High < 0 or else Position <= Natural (High);
-               end loop;
+               declare
+                  use Interfaces;
+                  Mask : constant Unsigned_32 := Unsigned_32 (Size - 1);
+               begin
+                  Symbols (Position) := Unsigned_8 (Code);
+                  loop
+                     Position := Natural ((Unsigned_32 (Position) + Unsigned_32 (Step)) and Mask);
+                     exit when Position <= High;
+                  end loop;
+               end;
             end loop;
          end if;
       end loop;
@@ -179,20 +204,37 @@ package body Zlib.Zstd_FSE is
       --  Give each slot the bit count and successor state its symbol implies.
       for Slot in 0 .. Size - 1 loop
          declare
-            Code  : constant Natural := Table.Entries (Slot).Symbol;
-            Taken : constant Natural := Next_Free (Code);
-            Width : Natural;
+            --  Each symbol with count N receives exactly N slots.
+            --  Taken ranges from N to 2*N - 1, so shifting its high bit
+            --  to Log gives a value in Size .. 2*Size - 1.
+            pragma Suppress (Range_Check);
+            pragma Suppress (Overflow_Check);
+            pragma Suppress (Index_Check);
+            use Interfaces;
+            Code  : constant Natural := Natural (Symbols (Slot));
+            Taken : constant Positive := Next_Free (Code);
+            Width : constant Natural := Log - Tables.Highest_Bit (Taken);
          begin
-            if Taken = 0 then
-               Status := Invalid_Huffman_Code;
-               return;
-            end if;
-
             Next_Free (Code) := Taken + 1;
-            Width := Log - Tables.Highest_Bit (Taken);
-            Table.Entries (Slot).Bits := Width;
-            Table.Entries (Slot).Next_State :=
-              (Taken * 2 ** Width) - Size;
+            declare
+               Successor : constant Natural := Natural (Shift_Left (Unsigned_32 (Taken), Width)) - Size;
+            begin
+               case Kind is
+                  when Plain =>
+                     Table.Entries (Slot) := (Successor, 0, Width, Code);
+                  when Literal_Length =>
+                     Table.Entries (Slot) :=
+                       (Successor, Tables.Literal_Extra_Bits (Code), Width, Tables.Literal_Baseline (Code));
+                  when Match_Length =>
+                     Table.Entries (Slot) :=
+                       (Successor, Tables.Match_Extra_Bits (Code), Width, Tables.Match_Baseline (Code));
+                  when Offset_Code =>
+                     --  Codes zero and one select repeats. Code 31 is rejected
+                     --  when reached, even if it appears in an unused state.
+                     Table.Entries (Slot) :=
+                       (Successor, Code, Width, (if Code in 2 .. 30 then 2 ** Code - 3 else 0));
+               end case;
+            end;
          end;
       end loop;
    end Build_Decode;
@@ -212,26 +254,31 @@ package body Zlib.Zstd_FSE is
 
    function Symbol (Table : Decode_Table; State : Natural) return Natural is
    begin
-      return Table.Entries (State).Symbol;
+      return Natural (Table.Symbols (State));
    end Symbol;
 
-   procedure Advance
-     (Table  : Decode_Table;
-      R      : in out Bits.Backward_Reader;
-      Data   : Byte_Array;
-      State  : in out Natural;
-      Status : out Status_Code)
+   function State_Count (Table : Decode_Table) return Positive is (2 ** Table.Log);
+
+   function Transition (Table : Decode_Table; State : Natural) return Entry_Record is
+     (Table.Entries (State));
+
+   procedure Advance_Sequence
+     (Literal, Match, Offset : Decode_Table;
+      R : in out Zlib.Zstd_Bits.Backward_Reader; Data : Byte_Array;
+      Lit_State, Mat_State, Off_State : in out Natural; Status : out Status_Code)
    is
-      Width : constant Natural := Table.Entries (State).Bits;
-      Base  : constant Natural := Table.Entries (State).Next_State;
-      Raw   : Interfaces.Unsigned_32;
+      L : Entry_Record renames Literal.Entries (Lit_State);
+      M : Entry_Record renames Match.Entries (Mat_State);
+      O : Entry_Record renames Offset.Entries (Off_State);
+      A, B, C : Natural;
    begin
-      Raw := Bits.Read (R, Data, Width, Status);
-      if Status /= Ok then
-         return;
+      Bits.Read_Fields (R, Data, L.Bits, M.Bits, O.Bits, A, B, C, Status);
+      if Status = Ok then
+         Lit_State := L.Next_State + A;
+         Mat_State := M.Next_State + B;
+         Off_State := O.Next_State + C;
       end if;
-      State := Base + Natural (Raw);
-   end Advance;
+   end Advance_Sequence;
 
    procedure Advance_Padded
      (Table : Decode_Table;
@@ -379,6 +426,43 @@ package body Zlib.Zstd_FSE is
         Table.States (State / 2 ** Width + Transform.Delta_State);
    end Encode;
 
+   procedure Encode_Sequence
+     (Offset, Match, Literal : Encode_Table;
+      Off_Code, Mat_Code, Lit_Code : Natural;
+      Off_State, Mat_State, Lit_State : in out Natural;
+      Value : out Interfaces.Unsigned_32; Width : out Natural)
+   is
+      --  Encode states are below twice Max_Table. Transform deltas
+      --  are bounded by (Max_Log + 1) * 2**16 and one table size.
+      pragma Suppress (Range_Check);
+      pragma Suppress (Overflow_Check);
+      subtype U32 is Interfaces.Unsigned_32;
+      procedure Step
+        (Table : Encode_Table; Code : Natural; State : in out Natural; Low : out U32; N : out Natural)
+        with Inline_Always;
+      procedure Step
+        (Table : Encode_Table; Code : Natural; State : in out Natural; Low : out U32; N : out Natural)
+      is
+         T : Transform_Record renames Table.Transform (Code);
+         V : constant U32 := U32 (State);
+      begin
+         --  A transition emits at most nine bits. Keep that width
+         --  in the low nibble to bound all three variable shifts.
+         N := Natural (Interfaces.Shift_Right (U32 (State + T.Delta_Bits), 16) and 15);
+         Low := V and (Interfaces.Shift_Left (U32'(1), N) - 1);
+         State := Table.States (Natural (Interfaces.Shift_Right (V, N)) + T.Delta_State);
+      end Step;
+
+      O, M, L : U32;
+      A, B, C : Natural;
+   begin
+      Step (Offset, Off_Code, Off_State, O, A);
+      Step (Match, Mat_Code, Mat_State, M, B);
+      Step (Literal, Lit_Code, Lit_State, L, C);
+      Value := O or Interfaces.Shift_Left (M, A) or Interfaces.Shift_Left (L, A + B);
+      Width := A + B + C;
+   end Encode_Sequence;
+
    procedure Flush_Encode
      (Table : Encode_Table;
       State : Natural;
@@ -415,7 +499,7 @@ package body Zlib.Zstd_FSE is
          else
             declare
                Scaled : Integer :=
-                 Integer ((Frequencies (Code) * Size) / Total);
+                 Integer ((Frequencies (Code) * Size + Total / 2) / Total);
             begin
                --  Every symbol that occurs must get at least one slot, or the
                --  decoder could never emit it.
@@ -433,17 +517,24 @@ package body Zlib.Zstd_FSE is
          end if;
       end loop;
 
-      if Remaining < 0 then
-         --  Over-allocated by the round-ups: take it back off the commonest
-         --  symbol, where one slot matters least.
-         Counts (Largest) := Counts (Largest) + Remaining;
-         if Counts (Largest) < 1 then
+      --  Round to the nearest state. Keep every observed symbol
+      --  reachable even when several rare symbols rounded up to one.
+      while Remaining < 0 loop
+         if Largest_C <= 1 then
             Status := Invalid_Huffman_Code;
             return;
          end if;
-      elsif Remaining > 0 then
-         Counts (Largest) := Counts (Largest) + Remaining;
-      end if;
+         Counts (Largest) := Largest_C - 1;
+         Remaining := Remaining + 1;
+         Largest_C := Counts (Largest);
+         for Code in 0 .. Max_Code loop
+            if Counts (Code) > Largest_C then
+               Largest := Code;
+               Largest_C := Counts (Code);
+            end if;
+         end loop;
+      end loop;
+      Counts (Largest) := Counts (Largest) + Remaining;
    end Normalize;
 
    procedure Write_Counts

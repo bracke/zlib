@@ -1,3 +1,5 @@
+with Zlib.Zstd_Decoder;
+with Zlib.Heap_Bytes;
 with Ada.Streams; use Ada.Streams;
 
 package body Zlib.Fuzzing is
@@ -1253,6 +1255,132 @@ package body Zlib.Fuzzing is
       end;
    end Lifecycle_Once;
 
+   type Seed_Entry is limited record
+      Data : Heap_Bytes.Holder;
+      Magicless : Boolean;
+   end record;
+   type Seeds is array (1 .. 32) of Seed_Entry;
+   type Corpus is limited record
+      Entries : Seeds;
+      Count, Next : Natural := 0;
+      Covered : Zstd_Decoder.Edge_Set := [others => False];
+   end record;
+
+   procedure Zstd_Once
+     (Pool : in out Corpus; Result : in out Fuzz_Result; Seed : in out Interfaces.Unsigned_32; Corrupt : Boolean)
+   is
+      Plain : constant Byte_Array := Patterned_Bytes (Seed, 8_193);
+      Level : constant Zstd_Level := Pick (Seed, 31) - 8;
+      Indexed : constant Boolean := Pick (Seed, 4) = 0;
+      Flags : constant Natural := Pick (Seed, 8);
+      Opt : constant Zstd_Options :=
+        (Magicless => not Indexed and then Flags >= 4,
+         Checksum => Flags mod 2 = 0, Use_SIMD => Flags / 2 mod 2 = 0, others => <>);
+      Status : Status_Code;
+   begin
+      declare
+         Encoded : constant Byte_Array :=
+           Zstd_Compress (Plain, Status, Level, Seekable => Indexed, Frame_Size => 2_048, Options => Opt);
+      begin
+         if Status /= Ok then
+            Account_Exception (Result);
+            return;
+         end if;
+         if Corrupt then
+            declare
+               Change : constant Natural := Pick (Seed, 8);
+               Slot : constant Natural :=
+                 (if Pool.Count > 0 and then Pick (Seed, 2) = 0 then 1 + Pick (Seed, Pool.Count) else 0);
+               Input : constant Byte_Array :=
+                 (if Slot = 0 then Mutated (Encoded, Seed, Change)
+                  else Mutated (Pool.Entries (Slot).Data.Data.all, Seed, Change));
+               Settings : Zstd_Options := Opt;
+               Edges : aliased Zstd_Decoder.Edge_Set := [others => False];
+               Size : Natural;
+               Novel : Boolean := False;
+            begin
+               if Slot /= 0 then
+                  Settings.Magicless := Pool.Entries (Slot).Magicless;
+               end if;
+               Size := Zstd_Decoder.Decode
+                 (Input, Status, 16_384, 32_768, Options => Settings, Coverage => Edges'Access)'Length;
+               for I in Edges'Range loop
+                  if Edges (I) and then not Pool.Covered (I) then
+                     Novel := True;
+                     Pool.Covered (I) := True;
+                     Result.Edges := Result.Edges + 1;
+                  end if;
+               end loop;
+               if Novel and then Input'Length <= 16_384 then
+                  Pool.Next := Pool.Next mod Seeds'Length + 1;
+                  Pool.Count := Natural'Max (Pool.Count, Pool.Next);
+                  Heap_Bytes.Allocate (Pool.Entries (Pool.Next).Data, Input'Length);
+                  Pool.Entries (Pool.Next).Data.Data.all := Input;
+                  Pool.Entries (Pool.Next).Magicless := Settings.Magicless;
+               end if;
+               Note_Input (Result, Input);
+               Account (Result, Status);
+               Result.Digest := Result.Digest + Interfaces.Unsigned_32 (Size);
+               if Indexed then
+                  declare
+                     Part : constant Byte_Array := Zstd_Read_Range (Input, 0, 1, Status, 32_768);
+                  begin
+                     Result.Digest := Mix (Result.Digest, Byte (Part'Length));
+                  end;
+               end if;
+            end;
+         else
+            Note_Input (Result, Plain);
+            --  A round trip alone would miss a comparison that stops too
+            --  early. Switching just the match path must preserve the frame.
+            declare
+               Other : Zstd_Options := Opt;
+            begin
+               Other.Use_SIMD := not Opt.Use_SIMD;
+               if Zstd_Compress (Plain, Status, Level, Seekable => Indexed, Frame_Size => 2_048,
+                                 Options => Other) /= Encoded or else Status /= Ok
+               then
+                  Account (Result, Invalid_Block_Type);
+                  return;
+               end if;
+            end;
+            declare
+               Filter : Zstd_Filter;
+               Cursor : Natural := Encoded'First;
+               Seen : Natural := 0;
+               Output : Byte_Array (1 .. 1 + Pick (Seed, 32));
+               Used, Made : Natural;
+            begin
+               Zstd_Init (Filter, Zstd_Decode, Max_Output_Bytes => Plain'Length, Options => Opt);
+               while not Zstd_Stream_End (Filter) loop
+                  declare
+                     Last : constant Natural := Natural'Min (Encoded'Last, Cursor + Pick (Seed, 64));
+                  begin
+                     Zstd_Translate (Filter, Encoded (Cursor .. Last), Used, Output, Made,
+                                     (if Last = Encoded'Last then Finish else No_Flush));
+                  end;
+                  Cursor := Cursor + Used;
+                  if (Made + Used = 0 and then not Zstd_Stream_End (Filter))
+                    or else Seen + Made > Plain'Length
+                    or else (Made > 0 and then
+                               Output (1 .. Made) /= Plain (Plain'First + Seen .. Plain'First + Seen + Made - 1))
+                  then
+                     Account (Result, Invalid_Block_Type);
+                     return;
+                  end if;
+                  Seen := Seen + Made;
+               end loop;
+               Zstd_Close (Filter);
+               Account (Result, (if Seen = Plain'Length and then Cursor > Encoded'Last then Ok
+                                 else Invalid_Block_Type));
+               Result.Digest := Result.Digest + Interfaces.Unsigned_32 (Encoded'Length);
+            end;
+         end if;
+      end;
+   exception
+      when others => Account_Exception (Result);
+   end Zstd_Once;
+
    function Run
      (Target     : Target_Kind;
       Seed       : Interfaces.Unsigned_32;
@@ -1260,6 +1388,7 @@ package body Zlib.Fuzzing is
       return Fuzz_Result is
       S      : Interfaces.Unsigned_32 := Seed;
       Result : Fuzz_Result;
+      Pool : Corpus;
    begin
       for I in 1 .. Iterations loop
          case Target is
@@ -1296,6 +1425,8 @@ package body Zlib.Fuzzing is
                Mutation_Once (Result, S);
             when Flush_Target =>
                Flush_Roundtrip_Once (Result, S);
+            when Zstd_Roundtrip_Target | Zstd_Mutation_Target =>
+               Zstd_Once (Pool, Result, S, Target = Zstd_Mutation_Target);
             when Tiny_Buffer_Target =>
                Tiny_Buffer_Once (Result, S);
          end case;
@@ -1320,7 +1451,7 @@ package body Zlib.Fuzzing is
      with SPARK_Mode => On
    is
    begin
-      return Target in Inflate_Target | Streaming_Inflate_Target | Mutation_Target;
+      return Target in Inflate_Target | Streaming_Inflate_Target | Mutation_Target | Zstd_Mutation_Target;
    end Expected_Failures_Are_Allowed;
 
    function Acceptable
@@ -1342,6 +1473,7 @@ package body Zlib.Fuzzing is
    is
    begin
       return Left.Runs = Right.Runs
+        and then Left.Edges = Right.Edges
         and then Left.Success = Right.Success
         and then Left.Failures = Right.Failures
         and then Left.Crashes = Right.Crashes

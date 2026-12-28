@@ -1,3 +1,5 @@
+with Zlib.Heap_Bytes;
+
 --  Support level: private internal implementation.
 --
 --  A whole zlib stream decoded at once, quickly: the input complete in
@@ -15,7 +17,9 @@ package Zlib.Fast_Inflate is
    --  @param Done True where it decoded and its checksum held; False where
    --    it declined: a preset dictionary, bytes after the stream, or
    --    anything wrong with it, which the streaming decoder then reports.
-   --  @return The decoded bytes when Done; empty otherwise.
-   function Decode_Zlib (Input : Zlib.Byte_Array; Done : out Boolean) return Zlib.Byte_Array;
+   --  @param Storage Receives the zero-based output allocation.
+   --  @param Length The number of valid bytes.
+   procedure Decode_Zlib
+     (Input : Zlib.Byte_Array; Storage : in out Heap_Bytes.Holder; Length : out Natural; Done : out Boolean);
 
 end Zlib.Fast_Inflate;

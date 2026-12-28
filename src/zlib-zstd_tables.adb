@@ -1,14 +1,14 @@
+with Interfaces;
+
 package body Zlib.Zstd_Tables is
 
    function Highest_Bit (Value : Natural) return Natural is
-      Result : Natural := 0;
-      Scan   : Natural := Value;
+      function Leading_Zeros (Word : Interfaces.Unsigned_64) return Integer
+        with Import, Convention => Intrinsic, External_Name => "__builtin_clzll";
    begin
-      while Scan > 1 loop
-         Scan := Scan / 2;
-         Result := Result + 1;
-      end loop;
-      return Result;
+      --  Highest_Bit's precondition excludes zero, which has no defined
+      --  leading-zero count for this intrinsic.
+      return 63 - Leading_Zeros (Interfaces.Unsigned_64 (Value));
    end Highest_Bit;
 
    function Literal_Code (Length : Natural) return Natural is

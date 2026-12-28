@@ -1,9 +1,15 @@
-private with Ada.Containers.Vectors;
 
 with Interfaces;
 
 package Zlib.Zstd_Bits is
    --  Support level: private internal implementation.
+   function Load_LE64
+     (Data : Byte_Array; At_Index : Natural) return Interfaces.Unsigned_64 with Inline_Always;
+   --  Load a complete word for the backward reader or the content checksum.
+   --  @param Data the payload
+   --  @param At_Index first of eight consecutive bytes
+   --  @return the little-endian word
+
    --  zstd's two bit orders.
    --
    --  zstd reads an FSE table description FORWARD, least-significant bit first,
@@ -64,6 +70,7 @@ package Zlib.Zstd_Bits is
    ----------------------------------------------------------------------------
 
    type Backward_Reader is private;
+   function Remaining_Bits (R : Backward_Reader) return Natural with Inline_Always;
 
    procedure Start
      (R      : out Backward_Reader;
@@ -88,8 +95,34 @@ package Zlib.Zstd_Bits is
    --  @param Status Ok, or Unexpected_End_Of_Input
    --  @return the field value
 
+   procedure Peek_Word
+     (R : Backward_Reader; Data : Byte_Array; Word : out Interfaces.Unsigned_64; Available : out Boolean)
+     with Inline_Always;
+   --  Look ahead without consuming bits when a full word can be loaded.
+   --  @param R         the backward reader
+   --  @param Data      the payload used to start R
+   --  @param Word      next 57 bits, left aligned, remaining bits unspecified
+   --  @param Available True when at least 57 bits remain, otherwise Word is zero
+
+   procedure Read_Fields
+     (R : in out Backward_Reader; Data : Byte_Array;
+      Width_A, Width_B, Width_C : Natural; A, B, C : out Natural; Status : out Status_Code)
+     with Inline_Always, Pre => Width_A <= 30 and then Width_B <= 16 and then Width_C <= 16;
+   --  Read three consecutive sequence fields in wire order. Width zero
+   --  returns zero without advancing. A truncated group consumes the tail
+   --  and reports Unexpected_End_Of_Input, as three strict reads would.
+   --  @param R       the backward reader
+   --  @param Data    the payload used to start R
+   --  @param Width_A bit count of the first field
+   --  @param Width_B bit count of the second field
+   --  @param Width_C bit count of the third field
+   --  @param A       first field value
+   --  @param B       second field value
+   --  @param C       third field value
+   --  @param Status  Ok or Unexpected_End_Of_Input
+
    function Peek
-     (R     : Backward_Reader;
+     (R     : in out Backward_Reader;
       Data  : Byte_Array;
       Count : Natural) return Interfaces.Unsigned_32
      with Pre => Count <= 32;
@@ -104,7 +137,7 @@ package Zlib.Zstd_Bits is
    procedure Skip
      (R      : in out Backward_Reader;
       Count  : Natural;
-      Status : out Status_Code);
+      Status : out Status_Code) with Inline_Always;
    --  Advance by Count bits.
    --  @param R      the reader
    --  @param Count  number of bits
@@ -143,7 +176,7 @@ package Zlib.Zstd_Bits is
    --  Backward writer: produces a stream the backward reader accepts.
    ----------------------------------------------------------------------------
 
-   type Backward_Writer is private;
+   type Backward_Writer (Capacity : Positive) is limited private;
 
    procedure Reset (W : out Backward_Writer);
    --  Empty W.
@@ -153,7 +186,7 @@ package Zlib.Zstd_Bits is
      (W     : in out Backward_Writer;
       Value : Interfaces.Unsigned_32;
       Count : Natural)
-     with Pre => Count <= 32;
+     with Inline, Pre => Count <= 32;
    --  Append one field, in ENCODER order. Finish lays the fields out back to
    --  front, so the LAST field written is the FIRST a Backward_Reader returns --
    --  the convention zstd's entropy coders rely on, since an FSE state depends
@@ -162,21 +195,17 @@ package Zlib.Zstd_Bits is
    --  @param Value the field value
    --  @param Count number of bits, at most 32
 
-   function Finish (W : Backward_Writer) return Byte_Array;
-   --  Add the end mark and pad, then lay the bits out back to front.
-   --  @param W the writer
-   --  @return the bitstream bytes, indexed from 1
+   procedure Write_Group (W : in out Backward_Writer; Value : Interfaces.Unsigned_64; Count : Natural) with Inline;
+   --  Append up to 56 pre-masked bits after Reset or another group.
+   --  Callers reserve an extra word. Fewer than eight bits stay pending.
+
+   procedure Finish (W : in out Backward_Writer; Length : out Natural);
+   procedure Copy_To (W : Backward_Writer; Output : out Byte_Array);
+   --  Copy the complete stream to an exactly sized destination after Finish.
+   function Octet (W : Backward_Writer; Index : Positive) return Byte;
+   --  Finish writes the stop bit and returns the byte count for Octet.
 
 private
-
-   type Field is record
-      Value : Interfaces.Unsigned_32 := 0;
-      Count : Natural := 0;
-   end record;
-
-   package Field_Vectors is new Ada.Containers.Vectors
-     (Index_Type   => Natural,
-      Element_Type => Field);
 
    type Forward_Reader is record
       Next_Byte : Natural := 0;
@@ -188,12 +217,18 @@ private
       --  each byte most-significant bit first.
       Position : Natural := 0;
       Total    : Natural := 0;
+      --  Cache the next 64 bits, with the highest bit at Base. The same
+      --  immutable payload is used for every lookup between Start calls.
+      Word : Interfaces.Unsigned_64 := 0;
+      Base : Natural := 0;
+      Loaded : Boolean := False;
    end record;
 
-   type Backward_Writer is record
-      Fields : Field_Vectors.Vector;
-      Length : Natural := 0;
-      --  Total bit count across Fields.
+   type Backward_Writer (Capacity : Positive) is limited record
+      Data : Byte_Array (1 .. Capacity);
+      Used : Natural := 0;
+      Pending : Interfaces.Unsigned_64 := 0;
+      Bits : Natural := 0;
    end record;
 
 end Zlib.Zstd_Bits;

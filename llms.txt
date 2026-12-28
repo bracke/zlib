@@ -2,8 +2,8 @@
 
 Version: 0.1.0-dev
 
-Pure Ada zlib/gzip/raw Deflate crate. Public consumers should import only the
-root package:
+Pure Ada compression crate with zlib, gzip, raw Deflate and Zstandard streaming.
+Consumer code imports only the root package.
 
 ```ada
 with Zlib;
@@ -55,6 +55,42 @@ available, and encrypted wrong-password checks.
   accepts concatenated members unless `GZip_Mode => Single_Member` is requested
 - `Inflate_Limited`: one-shot input with a decoded-size bound
 - `Inflate_Raw`: one-shot raw Deflate input
+- `Zstd_Compress_Arena` uses caller scratch for matches and
+  `Zstd_Decompress_Arena` borrows caller history. `Zstd_Async` supports
+  `Zstd_Submit`, `Zstd_Ready` and `Zstd_Wait`. `Zstd_Optimize_Dictionary`
+  scores candidates on held-out data. Use `Verify_Index` when opening a
+  seekable file to verify every frame, and `Stream_Workers` for range reads.
+- `Zstd_Compress` and `Zstd_Decompress` handle byte arrays. Use
+  `Zstd_Train_Dictionary` for formatted dictionaries. `Zstd_Compress_Stream`
+  and `Zstd_Decompress_Stream` use callbacks. For caller-owned buffers use
+  `Zstd_Filter` with `Zstd_Init`, `Zstd_Translate`, `Zstd_Flush`,
+  `Zstd_Stream_End` and `Zstd_Close`. Streaming can deliver a prefix before failure.
+- `Zstd_Add_Dictionary` prepares an ID-selected dictionary in `Options.Dictionaries`.
+  `Zstd_Train_Dictionary` accepts `Sample_Sizes`. The callback stream procedures
+  accept a prepared workspace as their first argument for serial reuse.
+- `Zstd_Inspect` scans one frame or just the header. `Zstd_Compress_Bound` sizes buffers.
+  `Zstd_Options` selects strategy, history, checksum, magicless format,
+  single-frame parallel encoding and decode budgets. `Zstd_Decompress`
+  accepts `Workers` for parallel frames. Prepare a `Zstd_Workspace` with
+  `Zstd_Prepare` for `Zstd_Compress_Into` and `Zstd_Decompress_Into`.
+  Cache seek tables with `Zstd_Open_Index`, `Zstd_Read_Indexed`, `Zstd_Close_Index`.
+- `Zstd_File` and `Zstd_File_To_Consumer` have 64-bit variants `Zstd_File_64`
+  and `Zstd_File_To_Consumer_64`. The latter accepts window and output budgets.
+  `Workers` and `Seekable` select independent frames on file or byte-array
+  compression. `Zstd_Read_Range` and `Zstd_Read_File_Range` read seekable data.
+  `Stream_Workers` enables parallel callback or file decoding with up to
+  16 workers and budgeted read-ahead of up to 32 MiB.
+  `Max_Memory_Bytes` is an estimated budget and `Cancel` enables cooperative stops.
+  ZIP writes method 93 and reads 20 and 93.
+- Zstandard level 3 defaults to `Zstd_Double_Fast`. Levels 1 and 2 use
+  `Zstd_Fast`. Set `Zstd_Options.Strategy` to override automatic selection.
+- Zstandard tools include `zstd_file`, `zlib_bench_zstd`,
+  `fuzz_zstd_roundtrip` and `fuzz_zstd_mutation` under `tools/bin`.
+  Optional checks use `sh tools/check_zstd_interop.sh`, `sh tools/soak_zstd.sh`
+  and `perl tools/compare_zstd.pl`. Compare two streaming benchmark builds with
+  `perl tools/compare_zstd_streams.pl`. See docs/BENCHMARKS.md for cross-decoding,
+  memory, worker counts and dictionary benchmarks. Set `ZLIB_ZSTD_PORTABLE=true`
+  to test portable codec paths on Linux x86-64.
 - `LZ4`: bounded one-shot native LZ4 frame decode;
   `LZ4_File_To_Consumer`: bounded file-to-callback facade
 - `Brotli`: bounded one-shot Brotli stream decode (RFC 7932, static

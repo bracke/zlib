@@ -16,6 +16,33 @@ package body Zlib.Heap_Bytes is
       Item.Data := new Byte_Array (1 .. Length);
    end Allocate;
 
+   function Create (First, Last : Natural) return Holder is
+   begin
+      return Item : Holder do
+         Item.Data := new Byte_Array (First .. Last);
+      end return;
+   end Create;
+
+   function Filled (First, Last : Natural; Value : Byte) return Holder is
+   begin
+      return Item : Holder := Create (First, Last) do
+         Item.Data.all := [others => Value];
+      end return;
+   end Filled;
+
+   overriding procedure Finalize (Item : in out Stream_Holder) is
+      procedure Release is new Ada.Unchecked_Deallocation (Ada.Streams.Stream_Element_Array, Stream_Access);
+   begin
+      Release (Item.Data);
+   end Finalize;
+
+   function Stream (Last : Ada.Streams.Stream_Element_Offset) return Stream_Holder is
+   begin
+      return Item : Stream_Holder do
+         Item.Data := new Ada.Streams.Stream_Element_Array (1 .. Last);
+      end return;
+   end Stream;
+
    function Vector_To_Array (Source : Vectors.Vector) return Byte_Array is
       Copy  : Holder;
       Index : Natural := 0;

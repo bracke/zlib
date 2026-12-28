@@ -18,9 +18,12 @@ package Zlib.Fuzzing is
       Lifecycle_Target,
       Mutation_Target,
       Flush_Target,
-      Tiny_Buffer_Target);
+      Tiny_Buffer_Target,
+      Zstd_Roundtrip_Target,
+      Zstd_Mutation_Target);
 
    type Fuzz_Result is record
+      Edges             : Natural := 0;
       Runs              : Natural := 0;
       Success           : Natural := 0;
       Failures          : Natural := 0;

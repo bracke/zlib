@@ -16,7 +16,7 @@ begin
          Remaining   : constant Natural := Plain'Last - Pos + 1;
          Chunk_Len   : constant Natural :=
            Natural'Min (Remaining, Zlib.LZMA2_Framing.Max_Chunk);
-         Chunk       : constant Byte_Array := Plain (Pos .. Pos + Chunk_Len - 1);
+         Chunk       : Byte_Array renames Plain (Pos .. Pos + Chunk_Len - 1);
          Chunk_Props : Byte := Zlib.LZMA2_Framing.Default_Props;
          Coded       : constant Byte_Array := Encode_Selected (Chunk, Chunk_Props);
       begin

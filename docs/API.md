@@ -456,10 +456,15 @@ the cost is the member rather than the archive. A `.7z`, an encrypted member, or
 a ZIP needing a password reads the whole image. A name the directory does not
 hold is reported as a failure without writing an output file.
 
-`Extract_Archive_File_To_Directory` extracts a whole archive file below a
-folder. No member writes more than it declares: a ZIP member that decodes past
-its declared size is refused with `Invalid_Checksum` before the excess is
-written. An overload adds `Cancel : not null access function return Boolean`,
+Both `Extract_Archive_To_Directory` and `Extract_Archive_File_To_Directory`
+require a nonempty destination. An empty path returns `Output_File_Error`.
+They validate every member path before creating output. A later payload error
+or cancellation leaves previously committed files in place. Streamed Deflate
+members must terminate at their declared compressed size.
+
+`Extract_Archive_File_To_Directory` limits writes to the declared member size.
+A ZIP member that decodes past its declared size is refused with
+`Invalid_Checksum` before the excess is written. An overload adds `Cancel : not null access function return Boolean`,
 polled before each member and between the chunks of a streamed ZIP member;
 when it answers True extraction stops with `Cancelled` and what was already
 written stays.
@@ -608,10 +613,13 @@ and other supported payloads use a verified native root-context
 fallback.
 Broader unsupported 7z method extraction through the neutral names fails closed
 with a non-Ok status.
-ZIP method 12 BZip2,
-method 14 ZIP-LZMA streams, and method 20/93 Zstandard
-creation and unencrypted extraction for classic and ZIP64 metadata are separate
-in-process ZIP member-payload paths. The ZIP-LZMA path is an in-tree range
+
+The ZIP reader uses pure Ada codecs for method 12 BZip2,
+method 14 ZIP-LZMA streams, and method 20/93 Zstandard entries in classic
+ZIP and ZIP64 archives. For Zstandard,
+`Compress_ZIP_External_File` with `Method_Name => "ZSTD"` returns the compressed
+member payload and sets `Method` to 93. `Extract_ZIP_External_Entry` accepts
+both method 93 and legacy method 20. The ZIP-LZMA path is an in-tree range
 coder/literal coder with normal-match distance coding including pos-special,
 direct-bit, align-bit, and rep-match distances emitted by this library.
 Unsupported broader 7z creation and layouts outside the native supported set
@@ -619,6 +627,354 @@ fail closed with deterministic status codes through the native API surface.
 
 The one-shot API reports failures through `Status_Code`, not exceptions.
 Returned output after a non-`Ok` status must be treated as invalid partial data.
+
+## Zstandard streaming
+
+Use only `with Zlib;`. For byte arrays, call `Zstd_Compress (Input, Status)`
+or `Zstd_Decompress (Input, Status, Max_Output_Bytes => Limit)`. Check
+`Status = Ok` even for empty output. A failed one-shot call returns no bytes.
+
+### Caller-owned buffers
+
+See [the buffer example](../examples/zstd_buffers.adb) for a complete round trip.
+
+A filter reserves history and block scratch at initialization. Reuse its
+buffers through translation and flushing. Closing releases the reservation.
+
+1. Declare a `Zstd_Filter`. Open it with `Zstd_Init (Filter, Zstd_Encode)` or
+   `Zstd_Init (Filter, Zstd_Decode)`. Initialization resets any previous session.
+2. Call `Zstd_Translate (Filter, Input, Consumed, Output, Produced, Flush)`.
+   Both counts are lengths from the respective first indices. Use a nonempty
+   output buffer. Process the produced prefix and advance by exactly
+   `Consumed`, which can be zero while pending output drains.
+3. Use `No_Flush` for normal input. For compression, `Sync_Flush` ends a
+   partial block and `Full_Flush` also forgets previous match candidates.
+   Both keep the frame open. On decode they behave like `No_Flush`.
+   Once the supplied input is consumed, repeat `Zstd_Flush` with the same
+   request until it returns fewer bytes than the buffer holds.
+4. At EOF call `Zstd_Flush (Filter, Output, Produced, Finish)` repeatedly
+   until `Zstd_Stream_End (Filter)`. Process the final bytes too. Decoding
+   needs explicit EOF because another frame may follow.
+5. Call `Zstd_Close (Filter)`. Incomplete or failed streams raise `Zlib_Error`.
+   Use `Ignore_Error => True` for cleanup on exception. Operations before
+   initialization, after close or after completion raise `Status_Error`.
+   A failed filter needs reinitialization or close.
+
+### Callback streams
+
+Use `Zstd_Compress_Stream (Read, Write)` to produce one frame with a checksum by default or
+`Zstd_Decompress_Stream (Read, Consumer, Max_Window_Bytes)` to decode one or
+more frames. Both calls run synchronously. Each callback receives a buffer
+valid for the duration of that call.
+
+- `Read (Bytes : out Byte_Array; Count : out Natural)` fills up to
+  `Bytes'Length` bytes starting at `Bytes'First`. Short reads are fine.
+  Return zero only at EOF. A count larger than the buffer raises `Status_Error`.
+- `Write (Bytes : Byte_Array)` receives the frame header, encoded blocks and
+  optional checksum in order. The encoder uses 128 KiB blocks, retains match
+  history across blocks, uses repeat offsets and omits the content size.
+- `Consumer (Bytes : Byte_Array; Continue : in out Boolean)` receives nonempty
+  blocks of up to 128 KiB. Set `Continue := False` to stop immediately.
+  This skips validation of any remaining input.
+
+The decoder accepts concatenated frames, skips skippable frames and verifies
+content checksums when present. The usable history is limited to the
+smaller of the frame window and `Max_Window_Bytes` (default 8 MiB).
+The serial callback decoder can reserve the retained window plus 256 KiB
+to decode directly into history. This applies up to 4 MiB, or up to 8 MiB
+when the declared content size covers the window. A match beyond retained
+history fails with `Invalid_Distance`.
+Increase the limit for streams that use longer distances.
+
+Codec errors raise `Zlib_Error`. Exceptions from callbacks propagate.
+**Earlier blocks may already have been delivered when a later block, checksum
+or frame fails.** Stage output until successful completion when you need
+all-or-nothing publication.
+
+### Levels, dictionaries and limits
+
+`Level` ranges from −131072 through 22. Zero selects the default level 3.
+The regular encoder uses the following `Zstd_Auto` mapping for all input
+sizes, including streams whose final size is unknown.
+
+| Level | Match search |
+| --- | --- |
+| Negative, 1–2 | `Zstd_Fast` |
+| 0, 3–4 | `Zstd_Double_Fast` |
+| 5 | `Zstd_Greedy` |
+| 6–12 | `Zstd_Lazy` |
+| 13–15 | `Zstd_Binary_Tree` |
+| 16–22 | `Zstd_Optimal` |
+
+At levels 9 through 12, select `Strategy => Zstd_Binary_Tree` explicitly
+to keep using tree search. Automatic lazy search limits the number of
+candidates it checks to improve throughput and can produce larger frames.
+
+Fast search probes adjacent pairs of eight-byte prefixes. At negative
+levels it skips at least the absolute level in bytes between pairs.
+At −128 and below, fast search can skip Huffman coding when more than
+seven eighths of the block remain literal and a 512-byte sample contains
+more than 48 distinct values. A literal-only block of at least 16 KiB can
+still compress a narrow half separately. This strategy can produce larger
+frames on text. Use a milder negative level to retain literal coding.
+Double-fast uses separate five-byte and eight-byte lookups and checks
+for a longer match one byte ahead. Both skip more positions during
+long runs of literals. These strategies prioritize
+throughput and can produce larger frames than greedy or lazy parsing.
+The window remains controlled by `Window_Log`. Speed, size and encoded
+bytes can differ from the reference encoder and between releases.
+
+`Zstd_Double_Fast` follows `Zstd_Fast` in the strategy enumeration.
+Update exhaustive case statements and use strategy names for stored settings
+because the ordinal positions of later strategies have changed.
+
+Pass a record such as `Options => (Strategy => Zstd_Lazy, Window_Log => 20, others => <>)`.
+An explicit strategy overrides automatic selection. `Zstd_Optimal` searches a bounded set of paths using estimated
+bit costs. It estimates literal prices from block frequencies and updates
+length and distance prices as it encounters matches. At levels 19–22 a
+second pass learns prices from the first path's literals, literal runs,
+match lengths and offset codes. It compares the longest match, a nearer
+hash candidate and all three repeat codes. Blocks with up to
+eight sequences use the predefined FSE tables when the offsets fit.
+The serial encoder can reuse Huffman and sequence tables across blocks.
+Fast and double-fast retain hash entries across blocks.
+The other strategies keep a local index covering the preceding 128 KiB.
+Larger windows add a bounded table of older positions. The table uses
+up to 2 MiB for windows of 1 MiB or less, 4 MiB with a 2 MiB window and
+8 MiB for wider windows. The encoder
+checks each candidate against the live window before using it.
+`Use_SIMD => False`
+selects scalar match comparisons and copies. The Huffman reader unpacks
+weight pairs in parallel. Vector instructions depend on compiler and target.
+
+`Window_Log` ranges from 17 through 26, giving 128 KiB through 64 MiB of
+history per encoder. Larger windows use sampled long-distance matches and
+increase memory and search costs. Raise the decoder history limit as needed.
+`Checksum => False` omits the frame checksum on encode. Decoders always check
+present checksums. Set `Magicless => True` on both ends only when the enclosing
+protocol specifies frames without the four magic bytes.
+
+Pass the same `Dictionary` to both ends. Ordinary bytes supply raw history.
+A formatted [Zstandard dictionary](https://www.rfc-editor.org/rfc/rfc8878.html#section-5)
+supplies an ID, entropy tables, repeat offsets and history. An unavailable or
+mismatched nonzero ID reports `Unsupported_Preset_Dictionary`. Raw dictionaries
+have no ID. Retain the exact bytes with the compressed data. The encoder
+uses up to one window of dictionary content.
+
+`Zstd_Train_Dictionary (Samples, Content_Size, Status)` takes concatenated
+representative bytes. Both the sample length and content budget must be at
+least 16. The trainer divides the samples into regions and selects segments
+of up to 256 bytes by the frequency of distinct four-byte strings. Each
+selection removes covered features from later scores. Literal weights come
+from the full sample. A match pass estimates literal length, offset and
+match length distributions. Provide `Sample_Sizes => [1024, 2048]` for a
+3072-byte input made from two samples to prevent matches or selection
+windows crossing their boundary. Positive lengths must sum to the input
+length. The formatted header is additional to the content budget.
+Keep training material suitable
+for distribution because the dictionary contains sample bytes.
+
+To tune a dictionary, call
+`Zstd_Optimize_Dictionary (Samples, Validation, Content_Size, Report, Status)`.
+Use a separate nonempty validation sample. The trainer tries segment sizes
+64, 128, 256 and 512 with greedy, lazy, binary-tree and optimal strategies
+at level 3. It minimizes validation frame bytes, breaking ties in trial order.
+Set `Options.Strategy` to `Report.Strategy` when using the returned dictionary.
+Compare `Report.Encoded_Bytes` with `Report.Baseline_Bytes` before deploying.
+A dictionary can increase size. Both figures exclude dictionary storage.
+
+For repeated calls declare `Opt : Zlib.Zstd_Options;` and call
+`Zlib.Zstd_Add_Dictionary (Opt.Dictionaries, Dict, Status)`. Check the status
+before passing `Options => Opt`. The set owns a copy of the history and
+parsed tables. Copies share immutable data. Adding to one copy leaves
+other copies unchanged. The encoder uses the newest entry. On each frame
+the decoder looks up the newest matching ID, using ID zero for raw history.
+A missing nonzero ID fails. An explicit nonempty `Dictionary` overrides the
+set. Keep only the dictionaries you need because each addition retains its
+predecessors until the last referencing set goes out of scope.
+
+`Max_Output_Bytes` applies across all frames and defaults to the largest
+unsigned 64-bit value. The decoder rejects a known oversized frame up front
+or stops before delivering the first block over budget. File and array calls
+report `Insufficient_Memory`. Streaming calls raise `Zlib_Error`. The history
+limit controls match distance independently of the output budget.
+
+Set `Max_Frames` and `Max_Blocks` in `Options` to cap work across the stream.
+Skippable frames count toward the frame limit. A positive `Max_CPU_Time`
+measures decoder CPU time at fields and within sequence and match loops, excluding callbacks
+and I/O. It can overshoot by a field, including one complete block. These
+limits report `Cancelled` or raise `Zlib_Error` in streaming calls.
+Set `Cancel` to a library-level function returning Boolean to request a
+cooperative stop between fields and during match search or sequence decoding. The function must be safe to
+call concurrently when using workers. It cannot interrupt blocked I/O.
+
+`Max_Memory_Bytes` sets a conservative admission budget for codec storage.
+Encoding allows 24 MiB plus the window per encoder. Decoding allows 3 MiB
+plus four times the history cap per decoder. The checks also account for
+frame batches, temporary output copies and seek entries where applicable.
+Array output grows in blocks as the codec produces bytes. A declared
+content size alone never reserves the entire destination. Parallel array
+decoding checks the worker budget before starting additional tasks.
+A low budget can reject an operation before the first block. The check is
+an estimate, so use a separate process limit for a hard memory ceiling.
+Caller arrays, callbacks, pre-existing dictionaries and cached objects
+have separate lifetimes. Budget a workspace at preparation and an index
+at opening. For prepared decoding, a per-call `Options.Max_Memory_Bytes`
+also checks the decoder estimate using the history capacity passed to
+`Zstd_Prepare`. A rejection occurs before reading any input and leaves the
+workspace reusable. Both `Zstd_Train_Dictionary` and `Zstd_Add_Dictionary` accept
+`Max_Memory_Bytes` separately. The former covers scratch and result copies.
+The latter checks the resulting set including all earlier entries.
+Allocation or memory budget failures report `Insufficient_Memory` in
+status-returning calls.
+
+### Background operations and caller storage
+
+Declare `Job : Zlib.Zstd_Async;` and call
+`Zlib.Zstd_Submit (Job, Zlib.Zstd_Encode, Input)` or use `Zstd_Decode`.
+The worker owns a copy of the input. Poll `Zlib.Zstd_Ready (Job)` or call
+`Zlib.Zstd_Wait (Job, Status)` directly to block and collect the array.
+Check the status before using the bytes. A second submission before collection
+or waiting on an idle job raises `Status_Error`. One owner can reuse the worker.
+Finalization waits for outstanding work. Budget the input and result copies
+and the worker stack separately from codec storage.
+
+`Zstd_Compress_Arena (Input, Output, Arena, Produced, Status)` writes a
+checksummed frame with a 128 KiB window, raw literals and predefined FSE
+tables. It uses the arena for a hash table and up to 1024 matches per block.
+Supply at least 16 bytes, preferably 128 KiB. Small buffers reduce the
+number of available matches. Size the destination with `Zstd_Compress_Bound`.
+The encoder uses fixed local tables and bit scratch on the stack. For levels,
+dictionaries or tunable windows use a prepared workspace.
+
+`Zstd_Decompress_Arena (Input, Output, Arena, Produced, Status)` borrows
+an aliased, nonempty byte array as the complete history ring. Use distinct
+arrays. Its length limits match distance. The call retains no pointer and
+uses no growing history or output vector. The admission check counts the
+arena length, decoder state and 128 KiB of block scratch. The decoder writes
+directly into the output and reuses free history space for regenerated
+literals. When that space is too small, allow up to 128 KiB of stack scratch
+for literals, plus entropy tables, runtime overhead and caller buffers.
+See [stack usage](STACK_USAGE.md).
+Only use the output prefix on success. Prepared dictionaries are supported.
+
+### Frame inspection and reusable storage
+
+`Zstd_Inspect (Input, Info, Status)` scans the first complete frame, including
+a skippable frame. It reports encoded and header sizes, block count, window,
+dictionary ID and checksum flag. Use `Content_Size` only if `Size_Known`.
+With `Header_Only => True`, only the header is required. Both encoded size
+and block count stay zero. Inspection skips payloads and does not verify
+their contents or checksums. Decoding checks compressed and decoded block
+sizes against the smaller of the frame window and 128 KiB.
+Known-length inputs include the content size by default. Set
+`Emit_Content_Size => False` to omit it. Callback sources have unknown length.
+Pass `Magicless => True` for explicitly magicless input.
+
+`Zstd_Compress_Bound` returns a conservative 64-bit destination size, saturating
+at `Unsigned_64'Last`. Supply the same worker count, frame size, seekable flag
+and single-frame setting as the encoder. Explicit flushes can add overhead.
+
+For repeated whole-buffer operations declare a `Zstd_Workspace` and call
+`Zstd_Prepare (Space, Max_Window_Bytes)` once. Both `Zstd_Compress_Into` and
+`Zstd_Decompress_Into` take `(Space, Input, Output, Produced, Status)` and
+reuse reserved storage. The encoder uses the same match strategies and
+entropy coding as the array API. Set `Options.Dictionaries` to use prepared
+dictionaries. The explicit `Magicless` argument or option can omit magic,
+and either `Checksum => False` setting disables the checksum.
+The reserved encoding window ranges from 128 KiB to 64 MiB according to
+the history capacity passed at preparation. A larger requested window
+fails. Preparation accepts `Max_Memory_Bytes` and raises `Storage_Error`
+if the requested reserve exceeds the budget.
+
+The overloads `Zstd_Compress_Stream (Space, Read, Write)` and
+`Zstd_Decompress_Stream (Space, Read, Consumer)` process a complete stream
+incrementally in the same workspace. These are serial calls. They reuse
+reserved heap buffers, use bounded block-local stack scratch and follow
+the callback exception rules above. For resumable processing use a filter.
+Short destination buffers in the array workspace API report `Insufficient_Memory` with zero produced.
+Discard the destination on failure. Calls before preparation raise
+`Status_Error`. Use one workspace per concurrent operation. `Zstd_Release`
+frees storage early, and scope exit releases it automatically.
+
+### Zstandard files
+
+`Zstd_File (Input_Path, Output_Path, Max_Input_Bytes, Status)` compresses in
+blocks and replaces the destination only on success.
+`Zstd_File_To_Consumer (Input_Path, Max_Input_Bytes, Consumer, Decoded_Size, Status)`
+uses the same block delivery rules with 8 MiB of match history. It reports
+the byte count delivered before a data error. A requested early stop returns
+`Ok` and includes the last delivered block in the count.
+
+Both file helpers report errors through `Status_Code`. `Max_Input_Bytes` limits
+plain input when encoding and compressed input when decoding. It does not cap
+decoded size. `Zstd_File_64` and `Zstd_File_To_Consumer_64` accept 64-bit input
+limits and dictionaries. The decoder also accepts `Max_Window_Bytes` and
+`Max_Output_Bytes`. See [the file example](../examples/zstd_stream.adb).
+
+### Parallel compression and seekable data
+
+`Zstd_Compress` and `Zstd_File_64` default to one frame. Set `Workers` to 2–16
+for parallel compression or `Seekable => True` to append a checksummed
+[seek table](https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md).
+By default either option divides input into independent frames of `Frame_Size` plain
+bytes (default 1 MiB). The last frame can be shorter. The writer emits frames
+in input order, retains one input and result per active worker and keeps
+12 bytes of index entries per seekable frame. Independent frames reset match
+history. Ordinary sequential decoders skip the index.
+
+For parallel compression into one frame pass `Workers => 2` and
+`Options => (Single_Frame => True, others => <>)`. Each worker compresses
+a 128 KiB block with up to 128 KiB of preceding input as match history.
+Set `Independent_Blocks => True` to disable preceding input overlap.
+Only the first block can use dictionary history. The workers use explicit
+offsets and local entropy tables, so they can run concurrently.
+The writer computes one optional checksum. Seekable output rejects
+`Single_Frame` and `Magicless` with `Unsupported_Method`.
+
+`Zstd_Decompress (Input, Status, Workers => 2)` scans frame boundaries,
+reuses workers across batches and returns bytes in order. For one multi-block
+frame without dictionaries or explicit cancellation, CPU or memory budgets,
+workers try isolated decoding. Dependencies on earlier offsets, entropy
+tables or history trigger serial decoding. Both paths verify frame checksums. Tight output limits can reduce concurrency. A positive
+CPU budget selects serial decoding to account for all decoder CPU time.
+
+Set `Options.Stream_Workers` to 2–16 for parallel file and callback
+decoding with ordered delivery. The reader allows 2 MiB of read-ahead
+and 8 MiB of decoded data per worker, up to 32 MiB and 128 MiB
+respectively with 16 workers. A smaller memory budget reduces the
+batch in steps of 2 MiB of input and 8 MiB of output down to 4 MiB
+and 16 MiB. A large frame or tight budget can switch
+the rest of the operation to serial decoding. An early stop skips remaining
+delivery. Use the default single worker to minimize read-ahead.
+
+`Zstd_Read_Range (Input, Offset, Length, Status)` reads an in-memory image.
+`Zstd_Read_File_Range (Input_Path, Offset, Length, Status)` reads the index
+and seeks to overlapping frames. Both use a zero-based 64-bit decoded offset,
+check the selected frames and their optional index checksums, and return
+exactly `Length` bytes on success. A zero-length range at EOF is valid.
+Other out-of-bounds requests report `Invalid_Header`. Each checked entry must
+cover exactly one frame. By default only overlapping frames are decoded.
+Set `Verify_Index => True` on a direct read or when opening a cached index
+to check every entry, including zero-output frames, sizes and checksums.
+Verified opening uses an 8 MiB history limit and accepts prepared dictionaries.
+Its memory check combines the decoder estimate (35 MiB) with the index
+estimate (1 MiB plus 128 bytes per entry). Opening without verification
+only charges the index. Subsequent reads budget their own decoder and output.
+A cached read checks selected frames only. For parallel range extraction
+set `Stream_Workers` above one. The calling task stages bounded frames and
+merges results in order. Entries over 1 MiB compressed or decoded use serial
+streaming, as do calls with cancellation, CPU or memory limits. All three range APIs accept `Options`.
+Frame, block and decoder CPU budgets accumulate across the selected frames
+of each request. Opening a cached index also accepts a maximum frame count,
+memory budget and cancellation function.
+
+For repeated reads declare a `Zstd_Seek_Index`. Call
+`Zstd_Open_Index (Index, Input_Path, Status)` once and then
+`Zstd_Read_Indexed (Index, Offset, Length, Status)` for each range. The handle
+keeps the file open and caches frame boundaries for binary search. Keep the
+file unchanged and use one caller at a time. `Zstd_Close_Index` or scope exit
+releases both file and index. Reading a closed index reports `Input_File_Error`.
 
 ## Streaming API
 
@@ -801,6 +1157,11 @@ Streaming inflate and compression keep `Default` as their zlib wrapper default.
 `Max_Output_Bytes`, returning an empty array with `Insufficient_Memory`. Use it
 for untrusted input whose decoded size must stay bounded. `Header => Default`
 auto-detects the wrapper; gzip input uses the multi-member policy.
+
+`LZ4` checks each decoded block against the frame’s declared block maximum.
+Only linked blocks can refer to earlier output. Empty raw blocks are legal
+and their checksums are verified when present. `Brotli` requires exactly one
+complete stream and reports `Invalid_Block_Type` for trailing bytes.
 
 Use a concrete `Inflate_With_Header` mode when a caller knows it has gzip or raw
 Deflate data and wants strict boundaries:

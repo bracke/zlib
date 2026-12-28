@@ -1,3 +1,6 @@
+with Zlib.Archive_Directory_Extraction;
+with Zlib.Heap_Objects;
+with Zlib.Heap_Bytes;
 with Ada.Containers.Vectors;
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
@@ -40,8 +43,9 @@ package body Zlib.Iso_Reader is
       return Byte_Array
    is
       File   : Ada.Streams.Stream_IO.File_Type;
-      Buffer : Ada.Streams.Stream_Element_Array
-        (1 .. Ada.Streams.Stream_Element_Offset (Count));
+      Buffer_Store : constant Heap_Bytes.Stream_Holder :=
+        Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Count));
+      Buffer : Ada.Streams.Stream_Element_Array renames Buffer_Store.Data.all;
       Last   : Ada.Streams.Stream_Element_Offset := 0;
    begin
       if Count = 0 then
@@ -60,7 +64,8 @@ package body Zlib.Iso_Reader is
 
       declare
          Length : constant Natural := Natural (Last - Buffer'First + 1);
-         Result : Byte_Array (0 .. Length - 1);
+         Result_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Length - 1);
+         Result : Byte_Array renames Result_Store.Data.all;
       begin
          for Index in Result'Range loop
             Result (Index) :=
@@ -177,9 +182,15 @@ package body Zlib.Iso_Reader is
                      declare
                         Name   : constant String :=
                           Read_Record_Name (Directory, Position, Name_Length);
-                        Full   : constant String :=
-                          (if Prefix'Length = 0 then Name
-                           else Prefix & "/" & Name);
+                        --  Avoid retaining a path-sized temporary in each recursive frame.
+                        function Member_Path return String with No_Inline is
+                        begin
+                           if Prefix'Length = 0 then
+                              return Name;
+                           end if;
+                           return Archive_Directory_Extraction.Joined (Prefix, Name);
+                        end Member_Path;
+                        Full : constant String := Member_Path;
                         Is_Dir : constant Boolean :=
                           (Natural (Flags) mod 4) >= 2;
                      begin
@@ -267,7 +278,10 @@ package body Zlib.Iso_Reader is
       end if;
 
       declare
-         Result : Archive_Entry_Array (1 .. Natural (Members.Length));
+         subtype Entries is Archive_Entry_Array (1 .. Natural (Members.Length));
+         package Entry_Storage is new Heap_Objects (Entries);
+         Store : Entry_Storage.Holder;
+         Result : Entries renames Store.Data.all;
          Index  : Positive := 1;
       begin
          for M of Members loop

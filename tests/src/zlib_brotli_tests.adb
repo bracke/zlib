@@ -93,6 +93,12 @@ package body Zlib_Brotli_Tests is
       S : Bit_Stream;
    begin
       Check ([16#06#], [], "an empty stream");
+      declare
+         Status : Zlib.Status_Code;
+      begin
+         Assert (Zlib.Brotli ([6, 255], Status)'Length = 0 and then Status = Zlib.Invalid_Block_Type,
+                 "trailing bytes after the last meta-block");
+      end;
 
       --  A metadata block that is skipped, an uncompressed block, then the end.
       Put (S, 1, 0);

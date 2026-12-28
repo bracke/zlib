@@ -31,8 +31,9 @@ for the raw and streaming examples and are intentionally not standalone mains.
 
 The same root package also exposes bounded native LZ4, Brotli and legacy
 LZMA-alone decoding through `LZ4`, `Brotli`, `LZMA_Alone`, and the
-file-to-consumer facades of LZ4 and LZMA-alone; the public fixture and Brotli
-suites cover these paths.
+file-to-consumer facades of LZ4 and LZMA-alone. Pass a complete LZ4 frame
+or a single Brotli stream without trailing bytes. The public fixture and
+Brotli suites cover these paths.
 
 ## One-shot compression examples
 
@@ -62,6 +63,18 @@ suites cover these paths.
 - `streaming_deflate_gzip.adb` — streaming gzip compression with small buffers.
 - `streaming_deflate_raw.adb` — streaming raw Deflate compression with small buffers.
 - `streaming_roundtrip_zlib.adb` — streaming zlib compression followed by inflate verification.
+- `zstd_buffers.adb` — uses lazy matching (automatic at levels 6–12), sends blocks through seven-byte buffers and checks every decoded byte.
+  The filters reserve codec scratch at initialization. See the [API](../docs/API.md#background-operations-and-caller-storage)
+  for caller-supplied compression scratch, decode history and background jobs.
+  The arena APIs accept input slices ending at `Natural'Last`.
+- `zstd_stream.adb` — `examples/obj/zstd_stream compress input.txt output.zst`
+  uses the 64-bit file helpers with two workers and default level 3 double-fast search
+  to compress and verify a new file. Use `verify` in place of
+  `compress` to compare an existing Zstandard stream with the original file.
+  See the [level guide](../docs/API.md#levels-dictionaries-and-limits) for
+  accelerated search and two-pass compression. For parallel file decoding,
+  budget up to 2 MiB of input and 8 MiB of decoded data per worker in
+  addition to decoder storage.
 - `streaming_roundtrip_gzip.adb` — streaming gzip compression followed by inflate verification.
 
 ## Streaming file examples

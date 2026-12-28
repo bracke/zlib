@@ -46,28 +46,24 @@ stock 7z hedges the same way.
 
 ## Memory needed to decode
 
-One-shot APIs that return a decoded `Byte_Array` build that result on the
-stack, so the practical limit for `Inflate` and friends is the calling task's
-stack size rather than the heap. Callers decoding large payloads should run the
-call in a task with a sufficient `Storage_Size`.
+One-shot decoding needs enough memory for the complete result and codec
+workspace. GNAT can use the secondary stack for unconstrained array results
+and allocate extra chunks on the heap. The fast zlib decoder keeps the
+growing output on the heap. A caller that declares a large local array can
+still exhaust its own task stack.
 
-`Extract_Archive_File_To_Directory` is the exception. For a ZIP whose members
-all use Stored or Deflate, it reads only the central directory and then streams
-each member from the archive file straight to its output file, so its working
-memory is a small fixed amount independent of both the archive size and the
-size of any member. Such an archive extracts in well under a megabyte of stack
-however large it is.
+For a fixed output budget use `Inflate_Limited`. For incremental consumption
+use a streaming filter with bounded caller buffers. See the [stack usage
+audit](STACK_USAGE.md) for measurements and platform assumptions.
 
-Members whose method is neither Stored nor Deflate are not streamed, but they
-no longer spoil the archive: such a member is rebuilt as a single-entry image
-holding only its own compressed bytes and decoded from that, so the cost is
-that one member rather than the whole archive. A mostly-Deflate archive with
-one BZip2 member therefore still extracts in memory proportional to its largest
-member.
+For ZIP files, `Extract_Archive_File_To_Directory` holds the central directory
+in heap storage and streams unencrypted Stored and Deflate members to files.
+The memory needed for the directory depends on the number of entries and
+their metadata. The streaming buffers are independent of member size.
 
-An encrypted member is rebuilt the same way, keeping its encryption flag so it
-can be decrypted with the caller's password, so it too costs one member rather
-than the archive.
+Other compression methods and encrypted members can require a single-entry
+archive image and the complete decoded member in memory. Budget for the
+largest such member in addition to the directory and codec workspace.
 
 `Extract_Archive_To_Directory` takes an image the caller already holds in
 memory and is unaffected.
@@ -81,6 +77,12 @@ chunk is written, so a member that declares 1 KB and inflates to gigabytes (a
 zip bomb) cannot fill the destination volume. A member decoded in memory is
 checked against its declared size before anything is written.
 
+An empty destination directory argument returns `Output_File_Error`.
+ZIP and 7z extraction reject unsafe member paths with `Unsupported_Method`
+before writing any member. A streamed ZIP Deflate member missing its final
+block returns `Unexpected_End_Of_Input`. Extra bytes inside the declared
+compressed extent return `Invalid_Header`.
+
 A streamed member whose data ends short of its declared size reports
 `Unexpected_End_Of_Input`; one whose CRC-32 does not match reports
 `Invalid_Checksum`. A member decoded in memory reports any size mismatch, short
@@ -89,9 +91,8 @@ or long, as `Invalid_Checksum`.
 A ZIP central directory that breaks off before the member count its end record
 declares -- a record cut short, a record with the wrong signature, or a name,
 extra field or comment running past the directory -- is reported as
-`Invalid_Header` rather than taken as the end of the archive, so a damaged
-archive is never extracted in part and called complete. Members extracted
-before the break stay. Extracting one member reports `Invalid_Header` for a
+`Invalid_Header`. Directory extraction checks the entire central directory
+before writing the first member. Extracting one member reports `Invalid_Header` for a
 member the directory breaks off before reaching (`Unsupported_Method` is kept
 for a member a sound directory does not hold), and listing reports it instead
 of a partial list. The in-memory one-member readers agree: `Extract_ZIP` and

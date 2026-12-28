@@ -9,6 +9,10 @@ with Zlib.BZip2_Encoder;
 with Zlib.LZMA_Decoder;
 with Zlib.LZMA_Encoder;
 with Zlib.LZMA_Properties;
+with Zlib.Seven_Zip_AES;
+with Zlib.Seven_Zip_Container;
+with Zlib.Seven_Zip_Header_Reading;
+with Zlib.Seven_Zip_Methods;
 with Zlib.Zstd_Decoder;
 with Zlib.Zstd_Encoder;
 
@@ -72,6 +76,147 @@ package body Zlib_Insufficient_Memory_Tests is
          return Encoded;
       end;
    end Compressed_Payload;
+
+   procedure Test_Encrypted_Header_Stack (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      package Container renames Zlib.Seven_Zip_Container;
+      package AES renames Zlib.Seven_Zip_AES;
+      --  Isolate the header reader from the LZMA codec. Use a non-block-sized
+      --  stream so that the callback also checks removal of AES padding.
+      Packed : constant Byte_Array (1 .. 2 * Runner_Stack + 3) := [others => 42];
+      Empty : constant Byte_Array (1 .. 0) := [others => 0];
+      IV : constant Byte_Array (1 .. 16) := [others => 1];
+      Key : constant Byte_Array := AES.Derive_Key ("test", Empty, 19);
+      Status : Status_Code := Ok;
+      Image : constant Byte_Array := Container.Encrypted_Header_Archive
+        (Empty, AES.Encrypt_CBC (Key, IV, AES.Pad_To_Block (Packed)), Packed'Length, 1, IV, 16#5D#, Status);
+      Info : Container.Start_Header_Info;
+      Passed : Boolean := False;
+      Fail : Boolean := False;
+
+      function Decode
+        (Input : Byte_Array;
+         Method : Zlib.Seven_Zip_Methods.Seven_Zip_Coder_Method;
+         Props : Byte_Array;
+         Size : Natural;
+         Distance : Positive;
+         Order : Natural;
+         Memory : Interfaces.Unsigned_32;
+         Result : out Status_Code) return Byte_Array
+      is
+         pragma Unreferenced (Method, Props, Size, Distance, Order, Memory);
+      begin
+         if Input /= Packed then
+            Result := Invalid_Header;
+            return Empty;
+         elsif Fail then
+            Result := Insufficient_Memory;
+            return Empty;
+         end if;
+         Result := Ok;
+         return [1 => 1];
+      end Decode;
+   begin
+      Assert (Status = Ok and then Container.Read_Start_Header (Image, Image'First, Info, Status),
+              "build encrypted header fixture");
+      declare
+         task Runner with Storage_Size => Runner_Stack;
+         task body Runner is
+            Offset : Natural;
+            function Read return Byte_Array is
+              (Zlib.Seven_Zip_Header_Reading.Decode_Encoded_Header
+                 (Image, "test", Info, Decode'Access, null, Offset, Status));
+         begin
+            if Read = [1 => 1] and then Status = Ok then
+               Fail := True;
+               Passed := Read'Length = 0 and then Status = Insufficient_Memory;
+            end if;
+         end Runner;
+      begin
+         null;
+      end;
+      Assert (Passed, "encrypted header slice and memory status on small stack, got " & Status'Image);
+   end Test_Encrypted_Header_Stack;
+
+   procedure Test_Deflate_Small_Stack (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Plain : Byte_Array_Access := new Byte_Array (17 .. Payload_Size + 16);
+      Passed : Boolean := False;
+   begin
+      for I in Plain'Range loop
+         Plain (I) := Byte ((I / 101 + I) mod 251);
+      end loop;
+      declare
+         task Runner with Storage_Size => Runner_Stack;
+         task body Runner is
+            Status : Status_Code;
+
+            function Matches (Encoded : Byte_Array) return Boolean is
+               Decoded : constant Byte_Array := Inflate (Encoded, Status);
+            begin
+               return Status = Ok and then Decoded'First = 1 and then Decoded = Plain.all;
+            end Matches;
+         begin
+            declare
+               Stored : constant Byte_Array := Deflate_Stored (Plain.all, Status);
+            begin
+               Passed := Status = Ok and then Matches (Stored);
+            end;
+            declare
+               Encoded : constant Byte_Array := Deflate (Plain.all, Status => Status);
+            begin
+               Passed := Passed and then Status = Ok and then Matches (Encoded);
+            end;
+         exception
+            when others =>
+               Passed := False;
+         end Runner;
+      begin
+         null;
+      end;
+      Free (Plain);
+      Assert (Passed, "stored and compressed 2 MiB zlib streams must round-trip on a 128 KiB task");
+   end Test_Deflate_Small_Stack;
+
+   procedure Test_Zip_And_Zstd_Small_Stack (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use type Interfaces.Unsigned_32;
+      Seed : Interfaces.Unsigned_32 := 1;
+      Plain : Byte_Array_Access := new Byte_Array (0 .. 524_287);
+      Passed : Boolean := False;
+   begin
+      --  Six-bit literals exercise Huffman coding in full-sized blocks.
+      for Value of Plain.all loop
+         Seed := Seed * 1_664_525 + 1_013_904_223;
+         Value := Byte (Interfaces.Shift_Right (Seed, 26));
+      end loop;
+      declare
+         task Runner with Storage_Size => 192 * 1024;
+         task body Runner is
+            Status : Status_Code;
+            function Check_Zip return Boolean is
+               Image : constant Byte_Array := ZIP (Plain.all, "data", Stored, Status);
+            begin
+               return Status = Ok and then Extract_ZIP (Image, "data", Status) = Plain.all and then Status = Ok;
+            end Check_Zip;
+
+            function Check_Zstd return Boolean is
+               Frame : constant Byte_Array := Zstd_Compress (Plain.all, Status);
+            begin
+               return Status = Ok and then Zstd_Decompress (Frame, Status) = Plain.all and then Status = Ok;
+            end Check_Zstd;
+         begin
+            Passed := Check_Zip and then Check_Zstd;
+         exception
+            when others =>
+               Passed := False;
+         end Runner;
+      begin
+         null;
+      end;
+      Free (Plain);
+      Assert (Passed, "stored ZIP and Huffman-coded Zstandard must round-trip on a 192 KiB task");
+   end Test_Zip_And_Zstd_Small_Stack;
 
    procedure Test_Inflate_Reports_Insufficient_Memory
      (T : in out AUnit.Test_Cases.Test_Case'Class)
@@ -1560,11 +1705,32 @@ package body Zlib_Insufficient_Memory_Tests is
          Assert (Status = Zlib.Insufficient_Memory and then Cut'Length = 0,
                  "the bound holds for zlib streams");
       end;
+      declare
+         Empty : constant Byte_Array := Deflate ([], Status => Status);
+         Broken : Byte_Array := Packed;
+      begin
+         Assert (Status = Ok, "empty zlib fixture");
+         Assert (Inflate_Limited (Empty, Default, 0, Status)'Length = 0 and then Status = Ok,
+                 "a zero limit accepts empty output");
+         Assert (Inflate_Limited (Packed, Default, 0, Status)'Length = 0 and then Status = Insufficient_Memory,
+                 "a zero limit rejects the first byte");
+         Broken (Broken'Last) := Broken (Broken'Last) xor 1;
+         --  On checksum failure the returned prefix may omit the last chunk.
+         Assert (Inflate_Limited (Broken, Default, Plain'Length, Status)'Length <= Plain'Length
+                 and then Status = Invalid_Checksum, "validate gzip trailer at exact output limit");
+      end;
    end Test_Inflate_Limited_Bounds_The_Output;
 
    overriding procedure Register_Tests
      (T : in out Test_Case) is
    begin
+      AUnit.Test_Cases.Registration.Register_Routine
+        (T, Test_Zip_And_Zstd_Small_Stack'Access, "ZIP and Zstandard fit a small task");
+      AUnit.Test_Cases.Registration.Register_Routine
+        (T, Test_Encrypted_Header_Stack'Access,
+         "encrypted 7z header exceeds the reader stack and preserves allocation errors");
+      AUnit.Test_Cases.Registration.Register_Routine
+        (T, Test_Deflate_Small_Stack'Access, "one-shot Deflate and Inflate fit a small task");
       AUnit.Test_Cases.Registration.Register_Routine
         (T, Test_Inflate_Limited_Bounds_The_Output'Access,
          "Inflate_Limited bounds the decoded bytes");

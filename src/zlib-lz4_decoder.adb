@@ -109,10 +109,15 @@ package body Zlib.LZ4_Decoder is
       Has_Block_Checksum : Boolean := False;
       Has_Content_Checksum : Boolean := False;
       Max_Block : Natural := 0;
+      Block_Base : Ada.Containers.Count_Type := 0;
+      Independent : Boolean;
 
       procedure Append (Value : Byte; Ok : in out Boolean) is
       begin
-         if Output.Length >= Ada.Containers.Count_Type (Max_Output_Bytes) then
+         if Output.Length - Block_Base >= Ada.Containers.Count_Type (Max_Block) then
+            Status := Invalid_Block_Type;
+            Ok := False;
+         elsif Output.Length >= Ada.Containers.Count_Type (Max_Output_Bytes) then
             Status := Insufficient_Memory;
             Ok := False;
          else
@@ -178,7 +183,8 @@ package body Zlib.LZ4_Decoder is
                begin
                   P := P + 2;
                   if Offset = 0
-                    or else Ada.Containers.Count_Type (Offset) > Output.Length
+                    or else Ada.Containers.Count_Type (Offset) >
+                      Output.Length - (if Independent then Block_Base else 0)
                   then
                      Status := Invalid_Distance;
                      Ok := False;
@@ -235,6 +241,7 @@ package body Zlib.LZ4_Decoder is
       then
          return Empty;
       end if;
+      Independent := (FLG and 16#20#) /= 0;
       Has_Block_Checksum := (FLG and 2#0001_0000#) /= 0;
       Has_Content_Size := (FLG and 2#0000_1000#) /= 0;
       Has_Content_Checksum := (FLG and 2#0000_0100#) /= 0;
@@ -281,8 +288,13 @@ package body Zlib.LZ4_Decoder is
             Block_Size : constant Natural := Natural (Header and 16#7FFF_FFFF#);
          begin
             Pos := Pos + 4;
-            exit when Block_Size = 0;
-            if Block_Size > Max_Block or else Block_Size > Input'Last - Pos + 1 then
+            --  An empty raw block still has a block checksum when enabled.
+            exit when Header = 0;
+            Block_Base := Output.Length;
+            if Block_Size > Max_Block then
+               Status := Invalid_Block_Type;
+               return Empty;
+            elsif Block_Size > Input'Last - Pos + 1 then
                Status := Unexpected_End_Of_Input;
                return Empty;
             end if;

@@ -33,6 +33,8 @@ executables = [
    "streaming_deflate_gzip",
    "streaming_roundtrip_zlib",
    "streaming_roundtrip_gzip",
+   "zstd_stream",
+   "zstd_buffers",
    "streaming_deflate_raw",
    "raw_roundtrip",
    "raw_vs_zlib_vs_gzip",

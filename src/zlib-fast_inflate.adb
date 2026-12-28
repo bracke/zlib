@@ -97,7 +97,7 @@ package body Zlib.Fast_Inflate is
    Length_Order : constant array (0 .. 18) of Natural :=
      [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
-   type Byte_Access is access Zlib.Byte_Array;
+   subtype Byte_Access is Heap_Bytes.Byte_Array_Access;
    procedure Free is new Ada.Unchecked_Deallocation (Zlib.Byte_Array, Byte_Access);
 
    --  The fixed codes, built as the package is elaborated: built on first
@@ -105,12 +105,13 @@ package body Zlib.Fast_Inflate is
    Fixed_Literal   : Code;
    Fixed_Distance  : Code;
 
-   function Decode_Zlib (Input : Zlib.Byte_Array; Done : out Boolean) return Zlib.Byte_Array is
+   procedure Decode_Zlib
+     (Input : Zlib.Byte_Array; Storage : in out Heap_Bytes.Holder; Length : out Natural; Done : out Boolean) is
       Pos   : Natural := Input'First;
       Buf   : Unsigned_64 := 0;
       Count : Natural := 0;
 
-      Output : Byte_Access := null;
+      Output : Byte_Access renames Storage.Data;
       Last   : Integer := -1;
 
       procedure Refill is
@@ -300,10 +301,12 @@ package body Zlib.Fast_Inflate is
       Final : Boolean := False;
    begin
       Done := False;
+      Length := 0;
+      Free (Output);
       --  The zlib header: Deflate, a window zlib knows, the check holding,
       --  and no preset dictionary.
       if Input'Length < 6 then
-         return [1 .. 0 => 0];
+         return;
       end if;
       declare
          CMF : constant Natural := Natural (Input (Input'First));
@@ -312,7 +315,7 @@ package body Zlib.Fast_Inflate is
          if CMF mod 16 /= 8 or else CMF / 16 > 7 or else (CMF * 256 + FLG) mod 31 /= 0
            or else (FLG / 32) mod 2 = 1
          then
-            return [1 .. 0 => 0];
+            return;
          end if;
       end;
       Pos := Input'First + 2;
@@ -396,19 +399,13 @@ package body Zlib.Fast_Inflate is
          end if;
       end;
 
-      declare
-         --  Numbered from one, as the streaming decoder numbers its own.
-         Result : constant Zlib.Byte_Array (1 .. Last + 1) := Output (0 .. Last);
-      begin
-         Free (Output);
-         Done := True;
-         return Result;
-      end;
+      Length := Last + 1;
+      Done := True;
    exception
       when Declined | Constraint_Error | Storage_Error =>
          Free (Output);
          Done := False;
-         return [1 .. 0 => 0];
+         return;
    end Decode_Zlib;
 
 begin

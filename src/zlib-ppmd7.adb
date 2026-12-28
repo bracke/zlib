@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 --  Faithful clean-room port of the LZMA SDK PPMd7 (PPMd variant H) model and
 --  the 7z range coder. See the package spec for scope. Layout mirrors the C:
 --  a flat byte pool addressed by 32-bit "refs" (byte offsets), a unit
@@ -1565,6 +1566,11 @@ package body Zlib.PPMd7 is
          Free_Pool (P.Base);
          Free_Pool (RE.Out_Buf);
       end return;
+   exception
+      when others =>
+         Free_Pool (P.Base);
+         Free_Pool (RE.Out_Buf);
+         raise;
    end Compress;
 
    function Decompress
@@ -1576,10 +1582,10 @@ package body Zlib.PPMd7 is
    is
       P       : CPpmd7;
       RD      : Range_Dec;
+      Out_Buf_Store : constant Heap_Bytes.Holder := Heap_Bytes.Filled (0, Natural'Max (Out_Size, 1) - 1, 0);
+      Out_Buf : Byte_Array renames Out_Buf_Store.Data.all;
       In_Copy : Byte_Array_Access :=
         new Byte_Array'(0 .. Natural'Max (Data'Length, 1) - 1 => 0);
-      Out_Buf : Byte_Array (0 .. Natural'Max (Out_Size, 1) - 1) :=
-        [others => 0];
    begin
       if Data'Length > 0 then
          In_Copy (0 .. Data'Length - 1) := Data;
@@ -1615,6 +1621,11 @@ package body Zlib.PPMd7 is
       Free_Pool (In_Copy);
       Status := Ok;
       return Out_Buf (0 .. Out_Size - 1);
+   exception
+      when others =>
+         Free_Pool (P.Base);
+         Free_Pool (In_Copy);
+         raise;
    end Decompress;
 
 end Zlib.PPMd7;

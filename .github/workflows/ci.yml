@@ -43,6 +43,7 @@ jobs:
       - name: Install workflow dependencies
         run: |
           sudo apt-get update
+          sudo apt-get install -y zstd perl
           sudo apt-get install -y libaunit-dev || sudo apt-get install -y libaunit22-dev || sudo apt-get install -y libaunit24-dev
       # config/zlib_config.gpr is Alire-generated and gitignored, so a fresh clone
       # has none. `alr build` generates it; gprbuild on its own does not, and
@@ -64,6 +65,14 @@ jobs:
       - name: Build aggregate release checker
         working-directory: zlib/tools
         run: alr --non-interactive build
+      - name: Check Zstandard compatibility and speed
+        working-directory: zlib
+        run: |
+          sh tools/check_zstd_interop.sh
+          perl tools/compare_zstd.pl
+      - name: Exercise Zstandard round trips and malformed frames
+        working-directory: zlib
+        run: sh tools/soak_zstd.sh 1000
       - name: Cache GNATprove proof results
         # check_all runs gnatprove with --memcached-server=file:obj/gnatprove-cache,
         # which keeps every proved result there. The key changes per commit so each
@@ -195,3 +204,14 @@ jobs:
         run: |
           alr --non-interactive build
           ./bin/tests
+
+      - name: Check Zstandard on Apple silicon
+        if: matrix.os == 'macos-latest'
+        working-directory: zlib
+        run: |
+          test "$(uname -m)" = arm64
+          command -v zstd || brew install zstd
+          (cd tools && alr --non-interactive build --profiles='*=release' -- zstd_file.adb)
+          file tools/bin/zstd_file | grep 'arm64'
+          sh tools/check_zstd_interop.sh
+          ZSTD_LEVELS=6,10,11,12 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl

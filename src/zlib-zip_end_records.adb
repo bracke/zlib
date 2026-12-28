@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 package body Zlib.ZIP_End_Records is
 
    package SIO renames Ada.Streams.Stream_IO;
@@ -57,8 +58,9 @@ package body Zlib.ZIP_End_Records is
       Into   : out Byte_Array;
       Ok     : out Boolean)
    is
-      Buffer : Ada.Streams.Stream_Element_Array
-        (1 .. Ada.Streams.Stream_Element_Offset (Into'Length));
+      Buffer_Store : constant Heap_Bytes.Stream_Holder :=
+        Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Into'Length));
+      Buffer : Ada.Streams.Stream_Element_Array renames Buffer_Store.Data.all;
       Last   : Ada.Streams.Stream_Element_Offset;
    begin
       Into := [others => 0];
@@ -95,7 +97,8 @@ package body Zlib.ZIP_End_Records is
         Interfaces.Unsigned_64'Min (File_Size, Tail_Window);
       --  File position of the window's first byte.
       Start  : constant Interfaces.Unsigned_64 := File_Size - Window_Length;
-      Window : Byte_Array (0 .. Natural (Window_Length) - 1);
+      Window_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Natural (Window_Length) - 1);
+      Window : Byte_Array renames Window_Store.Data.all;
       Ok     : Boolean;
 
       --  The ZIP64 record the locator before the end record at Window (At)

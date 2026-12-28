@@ -1,10 +1,8 @@
-with Ada.Unchecked_Deallocation;
+with Zlib.Heap_Objects;
 
 package body Zlib.BZip2_BWT is
 
    type Index_Array is array (Natural range <>) of Natural;
-   type Index_Access is access Index_Array;
-   procedure Free is new Ada.Unchecked_Deallocation (Index_Array, Index_Access);
 
    procedure Transform
      (Block    : Byte_Array;
@@ -15,10 +13,13 @@ package body Zlib.BZip2_BWT is
 
       --  Order holds the rotation starts in sorted order; Rank the equivalence
       --  class of each rotation under the prefix compared so far.
-      Order   : Index_Access := new Index_Array (0 .. N - 1);
-      Rank    : Index_Access := new Index_Array (0 .. N - 1);
-      Next    : Index_Access := new Index_Array (0 .. N - 1);
-      Shifted : Index_Access := new Index_Array (0 .. N - 1);
+      subtype Indices is Index_Array (0 .. N - 1);
+      package Tables is new Heap_Objects (Indices);
+      Sorted, Current_Ranks, New_Ranks, Starts : Tables.Holder;
+      Order : Indices renames Sorted.Data.all;
+      Rank : Indices renames Current_Ranks.Data.all;
+      Next : Indices renames New_Ranks.Data.all;
+      Shifted : Indices renames Starts.Data.all;
 
       Classes : Natural;
       Step    : Natural;
@@ -80,9 +81,11 @@ package body Zlib.BZip2_BWT is
 
          --  Stable counting sort by the first half's class.
          declare
-            Count : Index_Array (0 .. Classes - 1) := [others => 0];
+            --  Next is unused until the following reclassification.
+            Count : Index_Array renames Next (0 .. Classes - 1);
             Start : Natural := 0;
          begin
+            Count := [others => 0];
             for Index in 0 .. N - 1 loop
                Count (Rank (Shifted (Index))) :=
                  Count (Rank (Shifted (Index))) + 1;
@@ -125,7 +128,7 @@ package body Zlib.BZip2_BWT is
             end;
          end loop;
 
-         Rank.all := Next.all;
+         Rank := Next;
 
          exit when Step > N;
          Step := Step * 2;
@@ -141,19 +144,6 @@ package body Zlib.BZip2_BWT is
             Last (Last'First + Index) := At_Index (Order (Index) - 1);
          end if;
       end loop;
-
-      Free (Order);
-      Free (Rank);
-      Free (Next);
-      Free (Shifted);
-
-   exception
-      when others =>
-         Free (Order);
-         Free (Rank);
-         Free (Next);
-         Free (Shifted);
-         raise;
    end Transform;
 
 end Zlib.BZip2_BWT;

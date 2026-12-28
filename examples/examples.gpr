@@ -28,6 +28,8 @@ project Examples is
       "streaming_deflate_gzip.adb",
       "streaming_roundtrip_zlib.adb",
       "streaming_roundtrip_gzip.adb",
+      "zstd_stream.adb",
+      "zstd_buffers.adb",
       "streaming_deflate_raw.adb",
       "raw_roundtrip.adb",
       "raw_vs_zlib_vs_gzip.adb",

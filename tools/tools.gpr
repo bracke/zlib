@@ -24,6 +24,10 @@ project Tools is
       "zlib_bench_gzip.adb",
       "zlib_bench_raw.adb",
       "zlib_bench_matrix.adb",
+      "zstd_file.adb",
+      "zlib_bench_zstd.adb",
+      "fuzz_zstd_roundtrip.adb",
+      "fuzz_zstd_mutation.adb",
       "smoke_test.adb",
       "seven_zip_interop_check.adb",
       "check_all.adb",
@@ -50,6 +54,14 @@ project Tools is
    --  text that was already UTF-8 -- an accented path, an internationalized
    --  domain name, a translated message -- came out doubled. -Wb is the
    --  compiler default and leaves the bytes alone.
+   package Linker is
+      case Zlib_Tools_Config.Alire_Host_OS is
+         when "linux" =>
+            for Switches ("zstd_file.adb") use ("-Wl,--gc-sections");
+         when others => null;
+      end case;
+   end Linker;
+
    package Binder is
       for Switches ("Ada") use ("-Wb");
    end Binder;

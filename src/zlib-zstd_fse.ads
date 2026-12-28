@@ -14,6 +14,7 @@ package Zlib.Zstd_FSE is
 
    Max_Log    : constant Natural := 9;
    Max_Symbol : constant Natural := 255;
+   Max_Table  : constant Natural := 2 ** Max_Log;
 
    subtype Log_Range is Natural range 5 .. Max_Log;
 
@@ -41,14 +42,18 @@ package Zlib.Zstd_FSE is
    --  @param Status    Ok, Invalid_Huffman_Code for a malformed description, or
    --                   Unexpected_End_Of_Input
 
+   type Field_Kind is (Plain, Literal_Length, Match_Length, Offset_Code);
+
    procedure Build_Decode
      (Counts   : Zlib.Zstd_Tables.Count_Array;
       Log      : Natural;
       Table    : out Decode_Table;
-      Status   : out Status_Code);
+      Status   : out Status_Code;
+      Kind     : Field_Kind := Plain);
    --  Build a decode table from normalized counts.
    --  @param Counts the normalized counts
    --  @param Log    the accuracy log
+   --  @param Kind   field to expand in each state, or Plain for Huffman weights
    --  @param Table  the resulting table
    --  @param Status Ok, or Invalid_Huffman_Code when the counts are inconsistent
 
@@ -88,24 +93,44 @@ package Zlib.Zstd_FSE is
    --  @param State  the initial state
    --  @param Status Ok, or Unexpected_End_Of_Input
 
-   function Symbol (Table : Decode_Table; State : Natural) return Natural;
+   function Symbol (Table : Decode_Table; State : Natural) return Natural with Inline_Always;
    --  The symbol a state emits.
    --  @param Table the decode table
    --  @param State the current state
    --  @return the symbol
 
-   procedure Advance
-     (Table  : Decode_Table;
-      R      : in out Zlib.Zstd_Bits.Backward_Reader;
-      Data   : Byte_Array;
-      State  : in out Natural;
-      Status : out Status_Code);
-   --  Step the state on, reading the bits this state calls for.
-   --  @param Table  the decode table
-   --  @param R      the payload reader
-   --  @param Data   the payload
-   --  @param State  the state, updated
-   --  @param Status Ok, or Unexpected_End_Of_Input
+   --  A sequence lookup supplies both the value and the state transition.
+   type Entry_Record is record
+      Next_State : Natural range 0 .. Max_Table - 1 := 0;
+      Extra      : Natural range 0 .. 31 := 0;
+      Bits       : Natural range 0 .. Max_Log := 0;
+      Base       : Natural := 0;
+   end record;
+   for Entry_Record use record
+      Next_State at 0 range 0 .. 15;
+      Extra      at 2 range 0 .. 7;
+      Bits       at 3 range 0 .. 7;
+      Base       at 4 range 0 .. 31;
+   end record;
+
+   function State_Count (Table : Decode_Table) return Positive with Inline_Always;
+   function Transition (Table : Decode_Table; State : Natural) return Entry_Record with Inline_Always;
+
+   procedure Advance_Sequence
+     (Literal, Match, Offset : Decode_Table;
+      R : in out Zlib.Zstd_Bits.Backward_Reader; Data : Byte_Array;
+      Lit_State, Mat_State, Off_State : in out Natural; Status : out Status_Code) with Inline_Always;
+   --  Update the three sequence states in literal, match, offset order.
+   --  Leave all states unchanged on truncated input.
+   --  @param Literal   literal length table
+   --  @param Match     match length table
+   --  @param Offset    offset code table
+   --  @param R         backward sequence reader
+   --  @param Data      sequence bitstream
+   --  @param Lit_State current literal length state
+   --  @param Mat_State current match length state
+   --  @param Off_State current offset code state
+   --  @param Status    Ok or Unexpected_End_Of_Input
 
    --  Encoding. The caller drives the machine in reverse: it starts the state at
    --  the LAST symbol it will encode, walks backwards, and flushes at the end.
@@ -127,12 +152,20 @@ package Zlib.Zstd_FSE is
      (Table  : Encode_Table;
       Symbol : Natural;
       State  : in out Natural;
-      W      : in out Zlib.Zstd_Bits.Backward_Writer);
+      W      : in out Zlib.Zstd_Bits.Backward_Writer) with Inline;
    --  Encode one symbol, emitting the bits the transition needs.
    --  @param Table  the encode table
    --  @param Symbol the symbol to encode
    --  @param State  the state, updated
    --  @param W      the payload writer
+
+   procedure Encode_Sequence
+     (Offset, Match, Literal : Encode_Table;
+      Off_Code, Mat_Code, Lit_Code : Natural;
+      Off_State, Mat_State, Lit_State : in out Natural;
+      Value : out Interfaces.Unsigned_32; Width : out Natural) with Inline_Always;
+   --  Advance three states and pack their low bits in encoder order.
+   --  Each transition uses at most nine bits, so the three fields fit in 27 bits.
 
    procedure Flush_Encode
      (Table : Encode_Table;
@@ -181,18 +214,13 @@ package Zlib.Zstd_FSE is
 
 private
 
-   Max_Table : constant Natural := 2 ** Max_Log;
-
-   type Entry_Record is record
-      Symbol     : Natural := 0;
-      Bits       : Natural := 0;
-      Next_State : Natural := 0;
-   end record;
-
+   --  Keep the spread symbols for the checked reader and Huffman weights.
+   type Symbol_Array is array (0 .. Max_Table - 1) of Interfaces.Unsigned_8;
    type Entry_Array is array (0 .. Max_Table - 1) of Entry_Record;
 
    type Decode_Table is record
       Entries : Entry_Array;
+      Symbols : Symbol_Array := [others => 0];
       Log     : Natural := 0;
    end record;
 

@@ -88,7 +88,7 @@ package Zlib.Zstd_Tables is
    --  @return its code
 
    function Highest_Bit (Value : Natural) return Natural
-     with Pre => Value > 0;
+     with Inline_Always, Pre => Value > 0;
    --  Position of the most significant set bit, counting the low bit as zero.
    --  @param Value a positive value
    --  @return the bit position

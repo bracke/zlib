@@ -125,6 +125,38 @@ package body Zlib_Consumer_Fixture_Tests is
       end;
    end Test_LZ4_Public_Decoder;
 
+   procedure Test_LZ4_Block_Boundaries (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use type Zlib.Byte_Array;
+      Magic : constant Zlib.Byte_Array := [4, 34, 77, 24];
+      Independent : constant Zlib.Byte_Array := Magic & [96, 64, 130];
+      Linked : constant Zlib.Byte_Array := Magic & [64, 64, 192];
+      Checked : constant Zlib.Byte_Array := Magic & [112, 64, 173];
+      Tail : constant Zlib.Byte_Array := [0, 0, 0, 0];
+      Empty_Raw : constant Zlib.Byte_Array := [0, 0, 0, 128];
+      --  A single raw A followed by a distance-one match and five literals.
+      Pair : constant Zlib.Byte_Array := [1, 0, 0, 128, 65, 9, 0, 0, 0, 4, 1, 0, 80, 66, 67, 68, 69, 70];
+      Extensions : constant Zlib.Byte_Array (1 .. 256) := [others => 255];
+      Prefix : constant Zlib.Byte_Array := Independent & [11, 1, 0, 0, 31, 65, 1, 0] & Extensions;
+      Last_Literals : constant Zlib.Byte_Array := [80, 66, 67, 68, 69, 70];
+      Status : Zlib.Status_Code;
+   begin
+      Assert (Zlib.LZ4 (Independent & Pair & Tail, Status)'Length = 0
+              and then Status = Zlib.Invalid_Distance, "independent blocks cannot share history");
+      Assert (Zlib.LZ4 (Linked & Pair & Tail, Status) = [1 .. 9 => 65, 10 => 66, 11 => 67, 12 => 68, 13 => 69, 14 => 70]
+              and then Status = Zlib.Ok, "linked blocks share history");
+      Assert (Zlib.LZ4 (Prefix & [231] & Last_Literals & Tail, Status)'Length = 65_536
+              and then Status = Zlib.Ok, "decoded block exactly at the limit");
+      Assert (Zlib.LZ4 (Prefix & [232] & Last_Literals & Tail, Status)'Length = 0
+              and then Status = Zlib.Invalid_Block_Type, "decoded block exceeds its descriptor");
+      Assert (Zlib.LZ4 (Independent & Empty_Raw & Tail, Status)'Length = 0
+              and then Status = Zlib.Ok, "empty raw block before the end marker");
+      Assert (Zlib.LZ4 (Checked & Empty_Raw & [5, 93, 204, 2] & Tail, Status)'Length = 0
+              and then Status = Zlib.Ok, "empty raw block has an XXH32 checksum");
+      Assert (Zlib.LZ4 (Checked & Empty_Raw & Tail & Tail, Status)'Length = 0
+              and then Status = Zlib.Invalid_Checksum, "empty block checksum is verified");
+   end Test_LZ4_Block_Boundaries;
+
    procedure Test_LZMA_Alone_Public_Decoder
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
@@ -167,6 +199,8 @@ package body Zlib_Consumer_Fixture_Tests is
       Registration.Register_Routine
         (T, Test_LZ4_Public_Decoder'Access,
          "public LZ4 decoder validates frames and output limits");
+      Registration.Register_Routine
+        (T, Test_LZ4_Block_Boundaries'Access, "LZ4 block history, decoded size and empty blocks");
       Registration.Register_Routine
         (T, Test_LZMA_Alone_Public_Decoder'Access,
          "public LZMA-alone decoder handles end markers and limits");

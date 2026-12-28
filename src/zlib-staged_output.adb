@@ -1,3 +1,4 @@
+with Zlib.Join_Strings;
 with Ada.IO_Exceptions;
 with Zlib.Native_Files;
 
@@ -49,9 +50,9 @@ package body Zlib.Staged_Output is
       end loop;
 
       if Target'Last - Name_First + 1 <= Max_Name_Length then
-         return Target & Tail;
+         return Join_Strings (Target, Tail);
       end if;
-      return Target (Target'First .. Name_First - 1) & Tail;
+      return Join_Strings (Target (Target'First .. Name_First - 1), Tail);
    end Temp_Name;
 
    procedure Create (Output : in out Staged_File; Target : String) is
@@ -78,18 +79,18 @@ package body Zlib.Staged_Output is
                   --  Taken: try the next name. Anything else is a refusal no
                   --  other name would get past.
                   if Zlib.Native_Files.Kind (US.To_String (Temp)) = Zlib.Native_Files.Missing then
-                     raise Output_Failed with "cannot create a file beside " & Target;
+                     raise Output_Failed with Join_Strings ("cannot create a file beside ", Target);
                   end if;
             end;
          end;
       end loop;
 
-      raise Output_Failed with "no free temporary name beside " & Target;
+      raise Output_Failed with Join_Strings ("no free temporary name beside ", Target);
    exception
       when Output_Failed | Storage_Error =>
          raise;
       when others =>
-         raise Output_Failed with "cannot create a file beside " & Target;
+         raise Output_Failed with Join_Strings ("cannot create a file beside ", Target);
    end Create;
 
    procedure Write (Output : in out Staged_File; Data : Ada.Streams.Stream_Element_Array) is
@@ -107,19 +108,23 @@ package body Zlib.Staged_Output is
    end Write;
 
    procedure Write (Output : in out Staged_File; Data : Byte_Array) is
-      Buffer : Ada.Streams.Stream_Element_Array (1 .. Chunk_Size);
-      First  : Natural := Data'First;
+      use Ada.Streams;
+      pragma Compile_Time_Error
+        (Byte_Array'Component_Size /= Stream_Element_Array'Component_Size
+         or else Byte_Array'Alignment < Stream_Element_Array'Alignment,
+         "incompatible byte and stream element arrays");
+      --  The synchronous write borrows Data only for this call.
+      Buffer : constant Stream_Element_Array (1 .. Stream_Element_Offset (Data'Length))
+        with Import, Address => Data'Address;
+      First : Stream_Element_Offset := 1;
    begin
-      while First <= Data'Last loop
+      while First <= Buffer'Last loop
          declare
-            Count : constant Natural := Natural'Min (Chunk_Size, Data'Last - First + 1);
+            Count : constant Stream_Element_Offset :=
+              Stream_Element_Offset'Min (Stream_Element_Offset (Chunk_Size), Buffer'Last - First + 1);
          begin
-            for K in 0 .. Count - 1 loop
-               Buffer (Ada.Streams.Stream_Element_Offset (K + 1)) :=
-                 Ada.Streams.Stream_Element (Data (First + K));
-            end loop;
-            Write (Output, Buffer (1 .. Ada.Streams.Stream_Element_Offset (Count)));
-            exit when Data'Last - First < Count;
+            Write (Output, Buffer (First .. First + (Count - 1)));
+            exit when Buffer'Last - First < Count;
             First := First + Count;
          end;
       end loop;

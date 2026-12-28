@@ -49,6 +49,8 @@ acceptance policy.
 The tool project builds these fuzz drivers:
 
 ```text
+tools/fuzz/fuzz_zstd_roundtrip.adb
+tools/fuzz/fuzz_zstd_mutation.adb
 tools/fuzz/fuzz_inflate.adb
 tools/fuzz/fuzz_streaming_inflate.adb
 tools/fuzz/fuzz_compress_roundtrip.adb
@@ -77,6 +79,8 @@ Each driver accepts optional positional arguments:
 Example manual runs:
 
 ```sh
+./tools/bin/fuzz_zstd_roundtrip 500 74
+./tools/bin/fuzz_zstd_mutation 500 75
 ./tools/bin/fuzz_inflate 500 63
 ./tools/bin/fuzz_streaming_inflate 500 64
 ./tools/bin/fuzz_compress_roundtrip 500 630
@@ -94,6 +98,8 @@ Example manual runs:
 
 | Driver | Main coverage | Expected deterministic failures allowed |
 | --- | --- | --- |
+| `fuzz_zstd_roundtrip` | fast levels, magicless frames, checksums, SIMD, seek tables and tiny buffers | no |
+| `fuzz_zstd_mutation` | bounded decoding and range reads of mutated frames | yes |
 | `fuzz_inflate` | arbitrary one-shot zlib/gzip/raw inflate input | yes |
 | `fuzz_streaming_inflate` | arbitrary streaming inflate input and chunking | yes |
 | `fuzz_compress_roundtrip` | generated payloads, modes, wrappers, roundtrip verification | no |
@@ -109,8 +115,7 @@ Example manual runs:
 The summary line includes the target, seed, iteration count, deterministic
 success/failure counts, unexpected crash count, digest, last input length, and a
 hex snippet. A nonzero crash count is always a fuzz failure. Deterministic
-non-`Ok` results are allowed only for the negative-input targets that
-intentionally feed arbitrary or corrupted streams: `fuzz_inflate`,
+non-`Ok` results are allowed only for `fuzz_zstd_mutation`, `fuzz_inflate`,
 `fuzz_streaming_inflate`, and `fuzz_mutation`. Roundtrip, wrapper, dictionary,
 metadata, flush, lifecycle, level, and tiny-buffer targets fail when any
 deterministic failure is reported.
@@ -157,3 +162,23 @@ System zlib cross-checking is optional. The crate must not depend on an external
 zlib installation for normal builds, tests, or release validation. Any future
 system-zlib comparison tool must remain outside the required release path unless
 that dependency decision is explicitly revisited.
+
+### Extended Zstandard runs
+
+`fuzz_zstd_roundtrip` compresses each input twice with opposite `Use_SIMD`
+settings and checks that every encoded byte matches. A difference fails the
+case even if both encodings would decompress to the same input. It then
+checks the incremental decoder with short reads and small output buffers.
+
+`fuzz_zstd_mutation` tracks decoder state transitions, error exits, block
+types and table flags. The reported `edges` count refers to these instrumented
+events. Inputs reaching a new event enter a 32-slot corpus. Subsequent
+mutations draw from that corpus or newly generated frames. The corpus lasts
+one run and the seed reproduces the choices. This measures selected decoder
+branches and does not provide whole-program coverage.
+
+`sh tools/soak_zstd.sh` runs each Zstandard target with four fixed seeds
+and 12,500 iterations per seed for a total of 100,000 cases. An optional
+argument replaces the per-seed count. Linux CI uses 1,000 per seed on
+ordinary changes and runs the full campaign weekly. To replay a failure,
+use the printed seed and iteration count with the named target.

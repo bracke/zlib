@@ -7,6 +7,15 @@
 package Zlib.Archive_Directory_Extraction is
    pragma Elaborate_Body;
 
+   function Joined (Directory, Name : String) return String;
+   --  Build the path in return storage. Callers validate Name first.
+
+
+   function Valid_Paths
+     (Entries : Archive_Entry_Array;
+      Safe_Entry_Name : not null access function (Name : String) return Boolean) return Boolean;
+   --  Check the complete catalogue before creating directories or writing files.
+
    procedure Extract_File_To_Directory
      (Archive_Path    : String;
       Destination_Dir : String;

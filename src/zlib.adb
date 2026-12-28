@@ -1,6 +1,9 @@
+with Zlib.Heap_Objects;
+with Zlib.Zstd_Workspaces;
+with Zlib.Zstd_Arenas;
+with Zlib.Zstd_Jobs;
 with Ada.Containers.Vectors;
 with Ada.Exceptions;
-with Ada.Finalization;
 with Ada.Streams; use Ada.Streams;
 with Ada.Streams.Stream_IO; use Ada.Streams.Stream_IO;
 with Ada.Unchecked_Deallocation;
@@ -25,6 +28,9 @@ with Zlib.BZip2_Decoder;
 with Zlib.BZip2_Encoder;
 with Zlib.Zstd_Decoder;
 with Zlib.Zstd_Encoder;
+with Zlib.Zstd_Dictionaries;
+with Zlib.Zstd_Filters;
+with Zlib.Zstd_Frames;
 with Zlib.LZMA_Decoder;
 with Zlib.LZMA_Encoder;
 with Zlib.LZMA_Encoder_Selection;
@@ -388,7 +394,8 @@ package body Zlib is
 
    function Extra (Metadata : GZip_Metadata) return Byte_Array is
       Text   : constant String := US.To_String (Metadata.Extra);
-      Result : Byte_Array (0 .. Text'Length - 1);
+      Result_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Text'Length - 1);
+      Result : Byte_Array renames Result_Store.Data.all;
    begin
       for I in Text'Range loop
          Result (I - Text'First) := Byte (Character'Pos (Text (I)));
@@ -490,7 +497,8 @@ package body Zlib is
                return;
             end if;
             declare
-               Field : Byte_Array (0 .. XLEN - 1);
+               Field_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, XLEN - 1);
+               Field : Byte_Array renames Field_Store.Data.all;
             begin
                for I in 0 .. XLEN - 1 loop
                   Field (I) := At_Off (Pos + I);
@@ -698,6 +706,13 @@ package body Zlib is
       end case;
    end Require_Compression_Usable;
 
+   procedure Release_Scratch is new Ada.Unchecked_Deallocation (Compression_Scratch, Scratch_Access);
+
+   overriding procedure Finalize (Owner : in out Scratch_Owner) is
+   begin
+      Release_Scratch (Owner.Data);
+   end Finalize;
+
    procedure Reset_Compression_State (Filter : in out Compression_Filter_Type)
    is
    begin
@@ -708,7 +723,6 @@ package body Zlib is
       else
          Filter.Stored_Next := Need_Zlib_Header_0;
       end if;
-      Filter.Block := [Filter.Block'Range => 0];
       Filter.Block_Count := 0;
       Filter.Data_Index := 0;
       Filter.Current_Final := False;
@@ -728,7 +742,6 @@ package body Zlib is
       Filter.Pending_Bit_Valid := False;
       Filter.Symbol_Code := 0;
       Filter.Symbol_Bits_Left := 0;
-      Filter.Dynamic_Bits := [others => False];
       Filter.Dynamic_Bit_Count := 0;
       Filter.Dynamic_Bit_Index := 0;
    end Reset_Compression_State;
@@ -788,6 +801,9 @@ package body Zlib is
          raise Status_Error;
       end if;
 
+      if Filter.Scratch.Data = null then
+         Filter.Scratch.Data := new Compression_Scratch;
+      end if;
       Filter.State := Compression_Open;
       Filter.Header := Header;
       Filter.Mode := Mode;
@@ -1006,7 +1022,7 @@ package body Zlib is
          raise Zlib_Error;
       end if;
 
-      Filter.Dynamic_Bits (Filter.Dynamic_Bit_Count) := (Bit mod 2) = 1;
+      Filter.Scratch.Data.Dynamic_Bits (Filter.Dynamic_Bit_Count) := (Bit mod 2) = 1;
       Filter.Dynamic_Bit_Count := Filter.Dynamic_Bit_Count + 1;
    end Append_Dynamic_Bit;
 
@@ -1164,32 +1180,10 @@ package body Zlib is
       end case;
    end Append_Fixed_Token;
 
-   function Compression_Block_As_Bytes
-     (Filter : Compression_Filter_Type) return Byte_Array is
-   begin
-      if Filter.Block_Count = 0 then
-         declare
-            Empty : constant Byte_Array (1 .. 0) := [others => 0];
-         begin
-            return Empty;
-         end;
-      end if;
-
-      declare
-         Result : Byte_Array (1 .. Filter.Block_Count);
-      begin
-         for I in 0 .. Filter.Block_Count - 1 loop
-            Result (I + 1) := Byte (Filter.Block (Ada.Streams.Stream_Element_Offset (I)));
-         end loop;
-
-         return Result;
-      end;
-   end Compression_Block_As_Bytes;
-
    procedure Build_Fixed_Pending_Bits
      (Filter : in out Compression_Filter_Type; Final : Boolean) is
    begin
-      Filter.Dynamic_Bits := [others => False];
+      Filter.Scratch.Data.Dynamic_Bits := [others => False];
       Filter.Dynamic_Bit_Count := 0;
       Filter.Dynamic_Bit_Index := 0;
 
@@ -1197,13 +1191,12 @@ package body Zlib is
       Append_Dynamic_Bits (Filter, (if Final then 2#011# else 2#010#), 3);
 
       declare
-         Block_Data : constant Byte_Array :=
-           Compression_Block_As_Bytes (Filter);
-         Tokens     : constant Zlib.LZ77_Matcher.Token_Array :=
-           Zlib.LZ77_Matcher.Tokenize
+         Block_Data : Byte_Array renames Filter.Scratch.Data.Block (1 .. Filter.Block_Count);
+         Fixed : constant Zlib.LZ77_Matcher.Token_Buffer :=
+           Zlib.LZ77_Matcher.Collect
              (Block_Data, Zlib.LZ77_Matcher.Chain_Limit_For_Level (1));
       begin
-         for T of Tokens loop
+         for T of Fixed.Data (Fixed.Data'First .. Fixed.Data'First + Fixed.Count - 1) loop
             Append_Fixed_Token (Filter, T);
          end loop;
       end;
@@ -1250,7 +1243,7 @@ package body Zlib is
       D_Last  : Natural := 0;
       CL_Last : Natural := 3;
    begin
-      Filter.Dynamic_Bits := [others => False];
+      Filter.Scratch.Data.Dynamic_Bits := [others => False];
       Filter.Dynamic_Bit_Count := 0;
       Filter.Dynamic_Bit_Index := 0;
 
@@ -1370,9 +1363,13 @@ package body Zlib is
       Filter.Data_Index := 0;
       Filter.Symbol_Code := 0;
       Filter.Symbol_Bits_Left := 0;
-      Build_Dynamic_Pending_Bits
-        (Filter, Final,
-         Zlib.Block_Chooser.Dynamic_Tokens (Compression_Block_As_Bytes (Filter), Filter.Level));
+      declare
+         Parsed : constant Zlib.LZ77_Matcher.Token_Buffer :=
+           Zlib.Block_Chooser.Collect_Dynamic (Filter.Scratch.Data.Block (1 .. Filter.Block_Count), Filter.Level);
+      begin
+         Build_Dynamic_Pending_Bits
+           (Filter, Final, Parsed.Data (Parsed.Data'First .. Parsed.Data'First + Parsed.Count - 1));
+      end;
       Filter.Stored_Next := Dynamic_Emit_Pending_Bits;
    exception
       when Zlib_Error =>
@@ -1398,7 +1395,7 @@ package body Zlib is
          --  Auto fallback is only legal before block emission begins.  Dynamic
          --  block construction happens entirely in this pending-bit buffer, so
          --  no compressed byte from the current block has been exposed yet.
-         Filter.Dynamic_Bits := [others => False];
+         Filter.Scratch.Data.Dynamic_Bits := [others => False];
          Filter.Dynamic_Bit_Count := 0;
          Filter.Dynamic_Bit_Index := 0;
          Filter.Data_Index := 0;
@@ -1423,7 +1420,7 @@ package body Zlib is
          --  Fixed block construction also happens entirely before emission,
          --  so Auto may still fall back to Stored without exposing bytes from
          --  the failed block attempt.
-         Filter.Dynamic_Bits := [others => False];
+         Filter.Scratch.Data.Dynamic_Bits := [others => False];
          Filter.Dynamic_Bit_Count := 0;
          Filter.Dynamic_Bit_Index := 0;
          Filter.Data_Index := 0;
@@ -1435,16 +1432,15 @@ package body Zlib is
    procedure Start_Auto_Block_Emission
      (Filter : in out Compression_Filter_Type; Final : Boolean)
    is
-      Block_Data     : constant Byte_Array :=
-        Compression_Block_As_Bytes (Filter);
+      Block_Data : Byte_Array renames Filter.Scratch.Data.Block (1 .. Filter.Block_Count);
       Stored_Allowed : constant Boolean :=
         Filter.Bit_Index = 0 and then not Filter.Pending_Bit_Valid;
 
-      --  The block's dynamic tokens, built once: scored here and emitted by Try_Start_Dynamic_Block_Emission.
-      Tokens : constant Zlib.LZ77_Matcher.Token_Array :=
-        (if Filter.Level >= 2
-         then Zlib.Block_Chooser.Dynamic_Tokens (Block_Data, Filter.Level)
-         else Zlib.LZ77_Matcher.Token_Array'(1 .. 0 => <>));
+      Parsed : constant Zlib.LZ77_Matcher.Token_Buffer :=
+        Zlib.Block_Chooser.Collect_Dynamic
+          (Block_Data (1 .. (if Filter.Level >= 2 then Filter.Block_Count else 0)), Filter.Level);
+      Tokens : Zlib.LZ77_Matcher.Token_Array renames
+        Parsed.Data (Parsed.Data'First .. Parsed.Data'First + Parsed.Count - 1);
 
       Choice : constant Zlib.Block_Chooser.Candidate_Score :=
         Zlib.Block_Chooser.Choose
@@ -2095,7 +2091,7 @@ package body Zlib is
 
             when Emit_Block_Data           =>
                Put_Compressed_Byte
-                 (Out_Data, Out_Last, Filter.Block (Ada.Streams.Stream_Element_Offset (Filter.Data_Index)));
+                 (Out_Data, Out_Last, Stream_Element (Filter.Scratch.Data.Block (Filter.Data_Index + 1)));
                Filter.Data_Index := Filter.Data_Index + 1;
                if Filter.Data_Index = Filter.Block_Count then
                   Filter.Block_Count := 0;
@@ -2122,7 +2118,7 @@ package body Zlib is
                while Filter.Dynamic_Bit_Index < Filter.Dynamic_Bit_Count loop
                   if not Write_Fixed_Bit
                            (Filter,
-                            (if Filter.Dynamic_Bits (Filter.Dynamic_Bit_Index)
+                            (if Filter.Scratch.Data.Dynamic_Bits (Filter.Dynamic_Bit_Index)
                              then 1
                              else 0),
                             Out_Data,
@@ -2176,7 +2172,7 @@ package body Zlib is
                while Filter.Data_Index < Filter.Block_Count loop
                   if Filter.Symbol_Bits_Left = 0 then
                      Start_Fixed_Symbol
-                       (Filter, Natural (Filter.Block (Ada.Streams.Stream_Element_Offset (Filter.Data_Index))));
+                       (Filter, Natural (Filter.Scratch.Data.Block (Filter.Data_Index + 1)));
                   end if;
 
                   if not Emit_Current_Fixed_Code (Filter, Out_Data, Out_Last)
@@ -2352,7 +2348,7 @@ package body Zlib is
            or else Filter.Stored_Next = Dynamic_Collecting_Block)
         and then not Filter.Finish_Requested
       loop
-         Filter.Block (Ada.Streams.Stream_Element_Offset (Filter.Block_Count)) := In_Data (Next_Input);
+         Filter.Scratch.Data.Block (Filter.Block_Count + 1) := Byte (In_Data (Next_Input));
          Update_Compression_Checksum (Filter, In_Data (Next_Input));
          Filter.Block_Count := Filter.Block_Count + 1;
          In_Last := Next_Input;
@@ -2531,6 +2527,7 @@ package body Zlib is
             Filter.Dictionary_Set := False;
             Filter.Dictionary_ID := 0;
             Reset_Compression_State (Filter);
+            Release_Scratch (Filter.Scratch.Data);
 
             if not Complete and then not Ignore_Error then
                raise Zlib_Error;
@@ -2538,20 +2535,11 @@ package body Zlib is
       end case;
    end Compress_Close;
 
-   function To_Stream_Array
-     (Input : Byte_Array) return Ada.Streams.Stream_Element_Array
-   is
-      Result :
-        Ada.Streams.Stream_Element_Array
-          (1 .. Ada.Streams.Stream_Element_Offset (Input'Length));
-   begin
-      for I in Input'Range loop
-         Result (Ada.Streams.Stream_Element_Offset (I - Input'First + 1)) :=
-           Ada.Streams.Stream_Element (Input (I));
-      end loop;
-
-      return Result;
-   end To_Stream_Array;
+   --  Read the caller's contiguous bytes directly through the stream API.
+   pragma Compile_Time_Error
+     (Byte_Array'Component_Size /= Ada.Streams.Stream_Element_Array'Component_Size
+      or else Byte_Array'Alignment < Ada.Streams.Stream_Element_Array'Alignment,
+      "incompatible byte and stream element representations");
 
    package Byte_Vectors is new
      Ada.Containers.Vectors (Index_Type => Natural, Element_Type => Byte);
@@ -2583,8 +2571,8 @@ package body Zlib is
    is
       Filter     : Compression_Filter_Type;
       Output     : Byte_Vectors.Vector;
-      In_Buffer  : constant Ada.Streams.Stream_Element_Array :=
-        To_Stream_Array (Input);
+      In_Buffer : constant Ada.Streams.Stream_Element_Array (1 .. Stream_Element_Offset (Input'Length))
+        with Import, Address => Input'Address;
       Next_Input : Ada.Streams.Stream_Element_Offset := In_Buffer'First;
       Out_Buffer : Ada.Streams.Stream_Element_Array (1 .. 8192);
       In_Last    : Ada.Streams.Stream_Element_Offset;
@@ -2711,6 +2699,8 @@ package body Zlib is
       end case;
    end Require_Usable;
 
+   procedure Release_State (Filter : in out Filter_Type);
+
    procedure Inflate_Init
      (Filter : in out Filter_Type; Header : Header_Type := Default) is
       Mode : constant GZip_Member_Mode :=
@@ -2732,6 +2722,11 @@ package body Zlib is
       Filter.Header := Header;
       Filter.GZip_Mode := GZip_Mode;
       Filter.Last_Status := Ok;
+   exception
+      when others =>
+         --  Close cannot see a partially opened filter.
+         Release_State (Filter);
+         raise;
    end Inflate_Init;
 
    procedure Inflate_Set_Dictionary
@@ -2754,16 +2749,9 @@ package body Zlib is
       end if;
 
       declare
-         Stream_Dictionary :
-           Ada.Streams.Stream_Element_Array
-             (1 .. Ada.Streams.Stream_Element_Offset (Dictionary'Length));
+         Stream_Dictionary : constant Stream_Element_Array (1 .. Stream_Element_Offset (Dictionary'Length))
+           with Import, Address => Dictionary'Address;
       begin
-         for I in Dictionary'Range loop
-            Stream_Dictionary
-              (Ada.Streams.Stream_Element_Offset (I - Dictionary'First + 1)) :=
-              Ada.Streams.Stream_Element (Dictionary (I));
-         end loop;
-
          Zlib.Sliding_Window.Seed
            (Output_Window (Filter).all, Stream_Dictionary);
       end;
@@ -3283,14 +3271,23 @@ package body Zlib is
    is
       Filter        : Filter_Type;
       Output        : Byte_Vectors.Vector;
-      In_Buffer     : constant Ada.Streams.Stream_Element_Array :=
-        To_Stream_Array (Input);
+      In_Buffer : constant Ada.Streams.Stream_Element_Array (1 .. Stream_Element_Offset (Input'Length))
+        with Import, Address => Input'Address;
       Next_Input    : Ada.Streams.Stream_Element_Offset := In_Buffer'First;
       Out_Buffer    : Ada.Streams.Stream_Element_Array (1 .. 32_768);
       In_Last       : Ada.Streams.Stream_Element_Offset;
       Out_Last      : Ada.Streams.Stream_Element_Offset;
       Finished      : Boolean := False;
       Made_Progress : Boolean;
+      Output_Exceeded : exception;
+
+      --  Request one detection byte beyond the remaining allowance. Even
+      --  at the exact limit, the decoder must still verify the trailer.
+      function Chunk_Last return Stream_Element_Offset is
+         Left : constant Natural := Max_Output_Bytes - Natural (Output.Length);
+      begin
+         return (if Left >= Out_Buffer'Length then Out_Buffer'Last else Stream_Element_Offset (Left + 1));
+      end Chunk_Last;
 
       procedure Append_Output
         (Buffer : Ada.Streams.Stream_Element_Array;
@@ -3298,7 +3295,9 @@ package body Zlib is
       is
          Count : constant Natural := Produced (Buffer, Last);
       begin
-         if Count = 0 then
+         if Count > Max_Output_Bytes - Natural (Output.Length) then
+            raise Output_Exceeded;
+         elsif Count = 0 then
             return;
          end if;
 
@@ -3338,7 +3337,7 @@ package body Zlib is
                  (Filter   => Filter,
                   In_Data  => In_Buffer (Next_Input .. In_Buffer'Last),
                   In_Last  => In_Last,
-                  Out_Data => Out_Buffer,
+                  Out_Data => Out_Buffer (1 .. Chunk_Last),
                   Out_Last => Out_Last,
                   Flush    => No_Flush);
 
@@ -3360,7 +3359,7 @@ package body Zlib is
             begin
                Flush
                  (Filter   => Filter,
-                  Out_Data => Out_Buffer,
+                  Out_Data => Out_Buffer (1 .. Chunk_Last),
                   Out_Last => Out_Last,
                   Flush    => Finish);
 
@@ -3370,12 +3369,6 @@ package body Zlib is
                   Made_Progress := True;
                end if;
             end;
-         end if;
-
-         if Output.Length > Ada.Containers.Count_Type (Max_Output_Bytes) then
-            Close (Filter, Ignore_Error => True);
-            Status := Insufficient_Memory;
-            return Empty_Result;
          end if;
 
          Finished := Stream_End (Filter);
@@ -3433,7 +3426,7 @@ package body Zlib is
       --  input, so it must not be reported as a truncated stream. Empty_Result
       --  is returned rather than To_Byte_Array (Output) because materializing
       --  Output is exactly what failed.
-      when Storage_Error =>
+      when Output_Exceeded | Storage_Error =>
          Status := Insufficient_Memory;
          if Is_Open (Filter) then
             Close (Filter, Ignore_Error => True);
@@ -3501,12 +3494,16 @@ package body Zlib is
          --  streaming decoder, which says what.
          begin
             declare
-               Done   : Boolean;
-               Result : constant Byte_Array := Zlib.Fast_Inflate.Decode_Zlib (Input, Done);
+               Done : Boolean;
+               Buffer : Heap_Bytes.Holder;
+               Length : Natural;
             begin
+               Zlib.Fast_Inflate.Decode_Zlib (Input, Buffer, Length, Done);
                if Done then
                   Status := Ok;
-                  return Result;
+                  return Result : Byte_Array (1 .. Length) do
+                     Result := Buffer.Data (0 .. Length - 1);
+                  end return;
                end if;
             end;
          exception
@@ -3622,8 +3619,10 @@ package body Zlib is
          --  which is what this used to do, doubled the memory every whole-file
          --  helper needs.
          declare
-            Result : Byte_Array (1 .. Size);
-            Chunk  : Ada.Streams.Stream_Element_Array (1 .. 64 * 1024);
+            Result_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Size);
+            Result : Byte_Array renames Result_Store.Data.all;
+            Window : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (64 * 1024);
+            Chunk : Ada.Streams.Stream_Element_Array renames Window.Data.all;
             Last   : Ada.Streams.Stream_Element_Offset;
             Filled : Natural := 0;
          begin
@@ -4005,6 +4004,398 @@ package body Zlib is
          Status          => Status);
    end BZip2_File_To_Consumer;
 
+   overriding procedure Adjust (Dictionaries : in out Zstd_Dictionary_Set) is
+   begin
+      Zstd_Dictionaries.Retain (Dictionaries);
+   end Adjust;
+
+   overriding procedure Finalize (Dictionaries : in out Zstd_Dictionary_Set) is
+   begin
+      Zstd_Dictionaries.Release (Dictionaries);
+   end Finalize;
+
+   procedure Zstd_Add_Dictionary
+     (Dictionaries : in out Zstd_Dictionary_Set; Dictionary : Byte_Array; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last)
+     renames Zstd_Dictionaries.Add;
+
+   procedure Zstd_Inspect
+     (Input : Byte_Array;
+      Info : out Zstd_Frame_Info;
+      Status : out Status_Code;
+      Magicless : Boolean := False;
+      Header_Only : Boolean := False)
+     renames Zstd_Decoder.Inspect;
+
+   function Zstd_Compress_Bound
+     (Input_Size : Interfaces.Unsigned_64;
+      Workers : Zstd_Workers := 1;
+      Frame_Size : Positive := 1_048_576;
+      Seekable : Boolean := False;
+      Single_Frame : Boolean := False) return Interfaces.Unsigned_64
+   is
+      subtype U64 is Interfaces.Unsigned_64;
+      Frames : constant U64 :=
+        (if (Workers = 1 and then not Seekable) or else Single_Frame or else Input_Size = 0 then 1
+         else 1 + (Input_Size - 1) / U64 (Frame_Size));
+      --  Per frame allow eighteen header bytes, four checksum bytes and an
+      --  additional block header for a partial or empty final block.
+      Fixed : constant U64 := (if Seekable then 17 else 0);
+      Each : constant U64 := (if Seekable then 37 elsif Single_Frame then 28 else 25);
+      Headers : constant U64 := 3 * (Input_Size / 131_072);
+   begin
+      if Input_Size > U64'Last - Fixed - Headers
+        or else Frames > (U64'Last - Fixed - Headers - Input_Size) / Each
+      then
+         return U64'Last;
+      end if;
+      return Input_Size + Fixed + Headers + Frames * Each;
+   end Zstd_Compress_Bound;
+
+   function Zstd_Compress
+     (Input : Byte_Array;
+      Status : out Status_Code;
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Workers : Zstd_Workers := 1;
+      Frame_Size : Positive := 1_048_576;
+      Seekable : Boolean := False;
+      Options : Zstd_Options := (others => <>)) return Byte_Array
+     renames Zstd_Frames.Zstd_Compress;
+
+   function Zstd_Decompress
+     (Input : Byte_Array;
+      Status : out Status_Code;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Workers : Zstd_Workers := 1;
+      Options : Zstd_Options := (others => <>)) return Byte_Array is
+   begin
+      if Workers > 1 and then Options.Max_CPU_Time <= 0.0 then
+         return Zstd_Frames.Parallel_Decode (Input, Status, Max_Output_Bytes, Max_Window_Bytes,
+                                             Dictionary, Workers, Options);
+      end if;
+      return Zstd_Decoder.Decode (Input, Status, Max_Output_Bytes, Max_Window_Bytes, Dictionary, Options);
+   end Zstd_Decompress;
+
+   function Zstd_Read_Range
+     (Input : Byte_Array;
+      Offset : Interfaces.Unsigned_64;
+      Length : Natural;
+      Status : out Status_Code;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>)) return Byte_Array
+     renames Zstd_Frames.Zstd_Read_Range;
+
+   function Zstd_Read_File_Range
+     (Input_Path : String;
+      Offset : Interfaces.Unsigned_64;
+      Length : Natural;
+      Status : out Status_Code;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>)) return Byte_Array
+     renames Zstd_Frames.Zstd_Read_File_Range;
+
+   procedure Zstd_Open_Index
+     (Index : in out Zstd_Seek_Index; Input_Path : String; Status : out Status_Code;
+      Options : Zstd_Options := (others => <>))
+     renames Zstd_Frames.Zstd_Open_Index;
+
+   function Zstd_Read_Indexed
+     (Index : in out Zstd_Seek_Index;
+      Offset : Interfaces.Unsigned_64;
+      Length : Natural;
+      Status : out Status_Code;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>)) return Byte_Array
+     renames Zstd_Frames.Zstd_Read_Indexed;
+
+   procedure Zstd_Close_Index (Index : in out Zstd_Seek_Index)
+     renames Zstd_Frames.Zstd_Close_Index;
+
+   overriding procedure Finalize (Index : in out Zstd_Seek_Index) is
+   begin
+      Zstd_Close_Index (Index);
+   end Finalize;
+
+   procedure Zstd_Prepare
+     (Workspace : in out Zstd_Workspace; Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last)
+     renames Zstd_Workspaces.Zstd_Prepare;
+
+   procedure Zstd_Compress_Stream
+     (Workspace : in out Zstd_Workspace;
+      Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Bytes : Byte_Array);
+      Level : Zstd_Level := 3;
+      Options : Zstd_Options := (others => <>))
+     renames Zstd_Workspaces.Zstd_Compress_Stream;
+
+   procedure Zstd_Decompress_Stream
+     (Workspace : in out Zstd_Workspace;
+      Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Options : Zstd_Options := (others => <>))
+     renames Zstd_Workspaces.Zstd_Decompress_Stream;
+
+   procedure Zstd_Compress_Into
+     (Workspace : in out Zstd_Workspace;
+      Input : Byte_Array;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Status : out Status_Code;
+      Checksum : Boolean := True;
+      Magicless : Boolean := False;
+      Level : Zstd_Level := 3;
+      Options : Zstd_Options := (others => <>))
+     renames Zstd_Workspaces.Zstd_Compress_Into;
+
+   procedure Zstd_Decompress_Into
+     (Workspace : in out Zstd_Workspace;
+      Input : Byte_Array;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Status : out Status_Code;
+      Options : Zstd_Options := (others => <>))
+     renames Zstd_Workspaces.Zstd_Decompress_Into;
+
+   procedure Zstd_Compress_Arena
+     (Input : Byte_Array; Output : out Byte_Array; Arena : in out Byte_Array;
+      Produced : out Natural; Status : out Status_Code)
+     renames Zstd_Arenas.Zstd_Compress_Arena;
+
+   procedure Zstd_Decompress_Arena
+     (Input : Byte_Array; Output : out Byte_Array; Arena : aliased in out Byte_Array;
+      Produced : out Natural; Status : out Status_Code; Options : Zstd_Options := (others => <>))
+     renames Zstd_Decoder.Zstd_Decompress_Arena;
+
+   procedure Zstd_Release (Workspace : in out Zstd_Workspace)
+     renames Zstd_Workspaces.Zstd_Release;
+
+   overriding procedure Finalize (Workspace : in out Zstd_Workspace) is
+   begin
+      Zstd_Release (Workspace);
+   end Finalize;
+
+   function Zstd_Train_Dictionary
+     (Samples : Byte_Array;
+      Content_Size : Positive;
+      Status : out Status_Code;
+      Sample_Sizes : Zstd_Sample_Sizes := [];
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last) return Byte_Array
+   is
+   begin
+      return Zstd_Dictionaries.Train (Samples, Content_Size, Status, Sample_Sizes, Max_Memory_Bytes);
+   end Zstd_Train_Dictionary;
+
+   function Zstd_Optimize_Dictionary
+     (Samples, Validation : Byte_Array; Content_Size : Positive; Report : out Zstd_Training_Report;
+      Status : out Status_Code; Sample_Sizes : Zstd_Sample_Sizes := []) return Byte_Array
+   is
+      Best : Heap_Bytes.Holder;
+      Sizes : constant array (1 .. 4) of Positive := [64, 128, 256, 512];
+   begin
+      Report := (others => <>);
+      if Validation'Length = 0 then
+         Status := Invalid_Header;
+         return [];
+      end if;
+      Report.Baseline_Bytes := Zstd_Compress (Validation, Status)'Length;
+      if Status /= Ok then
+         return [];
+      end if;
+      for Size of Sizes loop
+         declare
+            Dict : constant Byte_Array :=
+              Zstd_Dictionaries.Train (Samples, Content_Size, Status, Sample_Sizes, Segment_Size => Size);
+         begin
+            if Status /= Ok then
+               return [];
+            end if;
+            for Policy in Zstd_Greedy .. Zstd_Optimal loop
+               declare
+                  N : constant Natural := Zstd_Compress
+                    (Validation, Status, Dictionary => Dict, Options => (Strategy => Policy, others => <>))'Length;
+               begin
+                  if Status /= Ok then
+                     return [];
+                  end if;
+                  if Report.Encoded_Bytes = 0 or else N < Report.Encoded_Bytes then
+                     Report.Encoded_Bytes := N;
+                     Report.Strategy := Policy;
+                     Report.Segment_Bytes := Size;
+                     Heap_Bytes.Allocate (Best, Dict'Length);
+                     Best.Data.all := Dict;
+                  end if;
+               end;
+            end loop;
+         end;
+      end loop;
+      return Best.Data.all;
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+         return [];
+   end Zstd_Optimize_Dictionary;
+
+   procedure Zstd_Submit
+     (Job : in out Zstd_Async; Mode : Zstd_Mode; Input : Byte_Array;
+      Level : Zstd_Level := 3; Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Options : Zstd_Options := (others => <>))
+     renames Zstd_Jobs.Zstd_Submit;
+   function Zstd_Ready (Job : Zstd_Async) return Boolean
+     renames Zstd_Jobs.Zstd_Ready;
+   function Zstd_Wait (Job : in out Zstd_Async; Status : out Status_Code) return Byte_Array
+     renames Zstd_Jobs.Zstd_Wait;
+
+   overriding procedure Finalize (Job : in out Zstd_Async) is
+   begin
+      Zstd_Jobs.Close (Job);
+   end Finalize;
+
+   procedure Zstd_Init
+     (Filter : in out Zstd_Filter;
+      Mode : Zstd_Mode;
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Options : Zstd_Options := (others => <>))
+     renames Zstd_Filters.Zstd_Init;
+
+   procedure Zstd_Translate
+     (Filter : in out Zstd_Filter;
+      Input : Byte_Array;
+      Consumed : out Natural;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Flush : Flush_Mode := No_Flush)
+   is
+      From : constant Natural := Filter.Next;
+   begin
+      --  Only a partial drain can skip the session. The last bytes
+      --  may complete a frame or leave room for the next input field.
+      if Filter.Stop - From > Output'Length then
+         Consumed := 0;
+         Produced := Output'Length;
+         if Produced > 0 then
+            declare
+               --  From .. Last - 1 is inside the committed history
+               --  slice. Each copy is also bounded by the output length.
+               pragma Suppress (Index_Check);
+               pragma Suppress (Overflow_Check);
+               pragma Suppress (Range_Check);
+               pragma Suppress (Length_Check);
+               Last : constant Natural := From + Produced;
+            begin
+               if Produced = 1 then
+                  Output (Output'First) := Filter.History (From);
+               elsif Produced in 4 .. 8 then
+                  --  Overlapping moves write the same bytes twice.
+                  Output (Output'First .. Output'First + 3) := Filter.History (From .. From + 3);
+                  Output (Output'Last - 3 .. Output'Last) := Filter.History (Last - 4 .. Last - 1);
+               else
+                  Output := Filter.History (From .. Last - 1);
+               end if;
+               Filter.Next := Last;
+            end;
+         end if;
+      else
+         Zstd_Filters.Zstd_Translate (Filter, Input, Consumed, Output, Produced, Flush);
+      end if;
+   end Zstd_Translate;
+
+   procedure Zstd_Flush
+     (Filter : in out Zstd_Filter;
+      Output : out Byte_Array;
+      Produced : out Natural;
+      Flush : Flush_Mode := Finish)
+   is
+      Consumed : Natural;
+   begin
+      Zstd_Translate (Filter, [1 .. 0 => 0], Consumed, Output, Produced, Flush);
+   end Zstd_Flush;
+
+   procedure Zstd_Close
+     (Filter : in out Zstd_Filter;
+      Ignore_Error : Boolean := False)
+     renames Zstd_Filters.Zstd_Close;
+
+   overriding procedure Finalize (Filter : in out Zstd_Filter) is
+   begin
+      Zstd_Close (Filter, Ignore_Error => True);
+   end Finalize;
+
+   procedure Zstd_Compress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Bytes : Byte_Array);
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>))
+   is
+      Status : Status_Code;
+   begin
+      Zstd_Encoder.Encode_Stream (Read, Write, Status, Level, Dictionary, Options);
+      if Status /= Ok then
+         raise Zlib_Error with Status'Image;
+      end if;
+   end Zstd_Compress_Stream;
+
+   procedure Zstd_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>))
+   is
+      Status : Status_Code;
+   begin
+      Zstd_Frames.Decode_Stream (Read, Consumer, Max_Window_Bytes, Status, Max_Output_Bytes, Dictionary, Options);
+      if Status /= Ok then
+         raise Zlib_Error with Status'Image;
+      end if;
+   end Zstd_Decompress_Stream;
+
+   type Zstd_Input is limited record
+      File : SIO.File_Type;
+      Remaining : Interfaces.Unsigned_64;
+   end record;
+
+   procedure Open_Zstd_Input (Input : in out Zstd_Input; Path : String; Limit : Interfaces.Unsigned_64) is
+   begin
+      Zlib.Native_Files.Open (Input.File, SIO.In_File, Path);
+      if Interfaces.Unsigned_64 (SIO.Size (Input.File)) > Limit then
+         raise SIO.Data_Error;
+      end if;
+      Input.Remaining := Limit;
+   end Open_Zstd_Input;
+
+   procedure Read_Zstd_Input
+     (Input : in out Zstd_Input; Bytes : out Byte_Array; Count : out Natural; Read_Limit : Positive := 32_768)
+   is
+      --  Read directly into the caller's chunk, keeping the per-read cap.
+      pragma Compile_Time_Error
+        (Byte_Array'Component_Size /= Stream_Element_Array'Component_Size
+         or else Byte_Array'Alignment < Stream_Element_Array'Alignment,
+         "incompatible byte and stream element arrays");
+      Data : Stream_Element_Array (1 .. Stream_Element_Offset (Natural'Min (Bytes'Length, Read_Limit)))
+        with Import, Address => Bytes'Address;
+      Last : Stream_Element_Offset;
+   begin
+      SIO.Read (Input.File, Data, Last);
+      Count := Natural (Last);
+      if Interfaces.Unsigned_64 (Count) > Input.Remaining then
+         raise SIO.Data_Error;
+      end if;
+      Input.Remaining := Input.Remaining - Interfaces.Unsigned_64 (Count);
+   end Read_Zstd_Input;
+
    procedure Zstd_File_To_Consumer
      (Input_Path      : String;
       Max_Input_Bytes : Natural;
@@ -4012,16 +4403,49 @@ package body Zlib is
         (Bytes    : Byte_Array;
          Continue : in out Boolean);
       Decoded_Size    : out Interfaces.Unsigned_64;
-      Status          : out Status_Code) is
+      Status          : out Status_Code)
+   is
    begin
-      Decode_File_To_Consumer
-        (Input_Path      => Input_Path,
-         Max_Input_Bytes => Max_Input_Bytes,
-         Decoder         => Zlib.Zstd_Decoder.Decode'Access,
-         Consumer        => Consumer,
-         Decoded_Size    => Decoded_Size,
-         Status          => Status);
+      Zstd_File_To_Consumer_64
+        (Input_Path, Interfaces.Unsigned_64 (Max_Input_Bytes), Consumer, Decoded_Size, Status);
    end Zstd_File_To_Consumer;
+
+   procedure Zstd_File_To_Consumer_64
+     (Input_Path : String;
+      Max_Input_Bytes : Interfaces.Unsigned_64;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Decoded_Size : out Interfaces.Unsigned_64;
+      Status : out Status_Code;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Window_Bytes : Positive := 8 * 1_024 * 1_024;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Options : Zstd_Options := (others => <>))
+   is
+      Input : Zstd_Input;
+
+      procedure Read (Bytes : out Byte_Array; Count : out Natural) is
+      begin
+         --  A complete compressed block can include four checksum bytes.
+         Read_Zstd_Input (Input, Bytes, Count, Read_Limit => 131_072 + 4);
+      end Read;
+
+      procedure Deliver (Bytes : Byte_Array; Continue : in out Boolean) is
+      begin
+         Consumer (Bytes, Continue);
+         Decoded_Size := Decoded_Size + Interfaces.Unsigned_64 (Bytes'Length);
+      end Deliver;
+   begin
+      Decoded_Size := 0;
+      Open_Zstd_Input (Input, Input_Path, Max_Input_Bytes);
+      Zlib.Zstd_Frames.Decode_Stream (Read'Access, Deliver'Access, Max_Window_Bytes, Status,
+                                       Max_Output_Bytes, Dictionary, Options);
+      SIO.Close (Input.File);
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+      when others =>
+         Status := Input_File_Error;
+   end Zstd_File_To_Consumer_64;
 
    procedure XZ_File_To_Consumer
      (Input_Path      : String;
@@ -4087,12 +4511,6 @@ package body Zlib is
       return Zlib.BZip2_Encoder.Encode (Input, Status => Status);
    end Encode_BZip2;
 
-   function Encode_Zstd
-     (Input : Byte_Array; Status : out Status_Code) return Byte_Array is
-   begin
-      return Zlib.Zstd_Encoder.Encode (Input, Status);
-   end Encode_Zstd;
-
    function Encode_XZ_LZMA2
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array is
    begin
@@ -4157,15 +4575,63 @@ package body Zlib is
      (Input_Path      : String;
       Output_Path     : String;
       Max_Input_Bytes : Natural;
-      Status          : out Status_Code) is
+      Status          : out Status_Code)
+   is
    begin
-      Encode_File
-        (Input_Path      => Input_Path,
-         Output_Path     => Output_Path,
-         Max_Input_Bytes => Max_Input_Bytes,
-         Encoder         => Encode_Zstd'Access,
-         Status          => Status);
+      Zstd_File_64 (Input_Path, Output_Path, Interfaces.Unsigned_64 (Max_Input_Bytes), Status);
    end Zstd_File;
+
+   procedure Zstd_File_64
+     (Input_Path : String;
+      Output_Path : String;
+      Max_Input_Bytes : Interfaces.Unsigned_64;
+      Status : out Status_Code;
+      Level : Zstd_Level := 3;
+      Dictionary : Byte_Array := [1 .. 0 => 0];
+      Workers : Zstd_Workers := 1;
+      Frame_Size : Positive := 1_048_576;
+      Seekable : Boolean := False;
+      Options : Zstd_Options := (others => <>))
+   is
+      Input : Zstd_Input;
+      Output : Zlib.Staged_Output.Staged_File;
+
+      procedure Read (Bytes : out Byte_Array; Count : out Natural) is
+      begin
+         Read_Zstd_Input (Input, Bytes, Count);
+      end Read;
+
+      procedure Write (Bytes : Byte_Array) is
+      begin
+         Zlib.Staged_Output.Write (Output, Bytes);
+      end Write;
+   begin
+      Open_Zstd_Input (Input, Input_Path, Max_Input_Bytes);
+      Zlib.Staged_Output.Create (Output, Output_Path);
+      if Workers = 1 and then not Seekable then
+         Zlib.Zstd_Encoder.Encode_Stream
+           (Read'Access, Write'Access, Status, Level, Dictionary, Options,
+            Interfaces.Unsigned_64 (SIO.Size (Input.File)));
+      else
+         Zstd_Frames.Encode_Frames
+           (Interfaces.Unsigned_64 (SIO.Size (Input.File)), Read'Access, Write'Access, Status,
+            Level, Dictionary, Workers, Frame_Size, Seekable, Options);
+         if Status = Ok and then not SIO.End_Of_File (Input.File) then
+            Status := Input_File_Error;
+         end if;
+      end if;
+      SIO.Close (Input.File);
+      if Status = Ok then
+         Zlib.Staged_Output.Commit (Output);
+      end if;
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+      when Zlib.Staged_Output.Output_Failed =>
+         Status := Output_File_Error;
+      when others =>
+         Status := Input_File_Error;
+   end Zstd_File_64;
 
    procedure XZ_LZMA2_File
      (Input_Path      : String;
@@ -4687,7 +5153,8 @@ package body Zlib is
                            end if;
 
                            declare
-                              Plain : Byte_Array (1 .. Plain_Len);
+                              Plain_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Plain_Len);
+                              Plain : Byte_Array renames Plain_Store.Data.all;
                            begin
                               for I in Plain'Range loop
                                  Plain (I) := Output (Output'First + I - 1);
@@ -4874,7 +5341,8 @@ package body Zlib is
                            end if;
 
                            declare
-                              Plain : Byte_Array (1 .. Plain_Len);
+                              Plain_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Plain_Len);
+                              Plain : Byte_Array renames Plain_Store.Data.all;
                            begin
                               for I in Plain'Range loop
                                  Plain (I) := Output (Output'First + I - 1);
@@ -5063,7 +5531,8 @@ package body Zlib is
                            end if;
 
                            declare
-                              Plain : Byte_Array (1 .. Plain_Len);
+                              Plain_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Plain_Len);
+                              Plain : Byte_Array renames Plain_Store.Data.all;
                            begin
                               for I in Plain'Range loop
                                  Plain (I) := Output (Output'First + I - 1);
@@ -5249,7 +5718,8 @@ package body Zlib is
                         end if;
 
                         declare
-                           Payload : Byte_Array (1 .. Payload_Len);
+                           Payload_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Payload_Len);
+                           Payload : Byte_Array renames Payload_Store.Data.all;
                         begin
                            for I in Payload'Range loop
                               Payload (I) := Archive_Image (Payload_First + I - 1);
@@ -5465,7 +5935,8 @@ package body Zlib is
                         end if;
 
                         declare
-                           Decrypted : Byte_Array (1 .. Encrypted_Len);
+                           Decrypted_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Encrypted_Len);
+                           Decrypted : Byte_Array renames Decrypted_Store.Data.all;
                            Crypto    : ZIP_Crypto_State :=
                              ZIP_Initialized_Crypto (Password);
                         begin
@@ -5525,8 +5996,8 @@ package body Zlib is
                                 Central_Offset + Central_Size;
                               Total          : constant Natural :=
                                 EOCD_Offset + 22;
-                              Synthetic      : Byte_Array (1 .. Total) :=
-                                [others => 0];
+                              Synthetic_Store : constant Heap_Bytes.Holder := Heap_Bytes.Filled (1, Total, 0);
+                              Synthetic : Byte_Array renames Synthetic_Store.Data.all;
                            begin
                               ZIP_Put_U32 (Synthetic, 1, 16#0403_4B50#);
                               ZIP_Put_U16 (Synthetic, 5, 20);
@@ -5764,7 +6235,8 @@ package body Zlib is
                            end if;
 
                            declare
-                              Wire : Byte_Array (1 .. Wire_Len);
+                              Wire_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Wire_Len);
+                              Wire : Byte_Array renames Wire_Store.Data.all;
                               Decrypt_Status : Status_Code := Invalid_Header;
                            begin
                               for I in Wire'Range loop
@@ -5794,8 +6266,8 @@ package body Zlib is
                                       Central_Offset + Central_Size;
                                     Total          : constant Natural :=
                                       EOCD_Offset + 22;
-                                    Synthetic      : Byte_Array (1 .. Total) :=
-                                      [others => 0];
+                                    Synthetic_Store : constant Heap_Bytes.Holder := Heap_Bytes.Filled (1, Total, 0);
+                                    Synthetic : Byte_Array renames Synthetic_Store.Data.all;
                                  begin
                                     ZIP_Put_U32 (Synthetic, 1, 16#0403_4B50#);
                                     ZIP_Put_U16 (Synthetic, 5, 20);
@@ -6140,7 +6612,10 @@ package body Zlib is
       end if;
 
       declare
-         Result : Archive_Entry_Array (1 .. CD_Count);
+         subtype Entries is Archive_Entry_Array (1 .. CD_Count);
+         package Entry_Storage is new Heap_Objects (Entries);
+         Store : Entry_Storage.Holder;
+         Result : Entries renames Store.Data.all;
          Pos    : Natural := CD_First;
       begin
          for I in 1 .. CD_Count loop
@@ -6183,7 +6658,10 @@ package body Zlib is
                   Unc  := Interfaces.Unsigned_64 (Unc_32);
                end if;
                declare
-                  Name_Str : String (1 .. Name_Len);
+                  subtype Name_Buffer is String (1 .. Name_Len);
+                  package Name_Storage is new Heap_Objects (Name_Buffer);
+                  Text : Name_Storage.Holder;
+                  Name_Str : Name_Buffer renames Text.Data.all;
                begin
                   for J in 1 .. Name_Len loop
                      Name_Str (J) :=
@@ -6340,28 +6818,28 @@ package body Zlib is
                            return Empty;
                         end if;
                         declare
-                           Payload : constant Byte_Array :=
-                             (if Comp_Len = 0 then Empty
-                              else Archive_Image
-                                     (Data_First ..
-                                      Data_First + Comp_Len - 1));
+                           Payload : Byte_Array renames Archive_Image (Data_First .. Data_First + Comp_Len - 1);
                            Dec_Status : Status_Code := Ok;
-                           Plain : constant Byte_Array :=
-                             (if Method = 0 then Payload
-                              else Inflate_Raw (Payload, Dec_Status));
+                           function Checked (Plain : Byte_Array) return Byte_Array is
+                           begin
+                              if Dec_Status /= Ok then
+                                 Status := Dec_Status;
+                                 return Empty;
+                              elsif Plain'Length /= Unc_Len or else Compute_CRC32 (Plain) /= Crc then
+                                 Status := Invalid_Checksum;
+                                 return Empty;
+                              end if;
+                              Status := Ok;
+                              return Plain;
+                           end Checked;
                         begin
-                           if Method = 8 and then Dec_Status /= Ok then
-                              Status := Dec_Status;
-                              return Empty;
+                           if Method = 0 then
+                              if Comp_Len = 0 then
+                                 return Checked (Empty);
+                              end if;
+                              return Checked (Payload);
                            end if;
-                           if Plain'Length /= Unc_Len
-                             or else Compute_CRC32 (Plain) /= Crc
-                           then
-                              Status := Invalid_Checksum;
-                              return Empty;
-                           end if;
-                           Status := Ok;
-                           return Plain;
+                           return Checked (Inflate_Raw (Payload, Dec_Status));
                         end;
                      end;
                   end;
@@ -6631,7 +7109,8 @@ package body Zlib is
                           and 16#FF#),
                5 => Byte (Interfaces.Shift_Right (LZMA_Default_Dict, 24)
                           and 16#FF#)];
-            Payload : Byte_Array (1 .. Raw_Output'Length + 9);
+            Payload_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Raw_Output'Length + 9);
+            Payload : Byte_Array renames Payload_Store.Data.all;
          begin
             Payload (1) := 9;
             Payload (2) := 4;
@@ -6771,7 +7250,8 @@ package body Zlib is
       Payload : constant Byte_Array :=
         Compress_ZIP_External_File
           (Input_Path, Method_Name, Method, Crc32, Uncompressed_Size, Status);
-      Data : Stream_Element_Array (1 .. Stream_Element_Offset (Payload'Length));
+      Data_Store : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Stream_Element_Offset (Payload'Length));
+      Data : Stream_Element_Array renames Data_Store.Data.all;
    begin
       Compressed_Size := 0;
       if Status /= Ok then
@@ -6919,7 +7399,8 @@ package body Zlib is
       end if;
 
       declare
-         Result : Byte_Array (1 .. Count);
+         Result_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Count);
+         Result : Byte_Array renames Result_Store.Data.all;
       begin
          for Offset in 0 .. Count - 1 loop
             Result (Offset + 1) := Input (First + Offset);
@@ -7271,17 +7752,17 @@ package body Zlib is
    end XZ_LZMA2;
 
    function Entry_Path_Name (Name : String) return String is
-      Path : String := Name;
    begin
       if (for some C of Name => C = '/') then
          return Name;
       end if;
-      for C of Path loop
-         if C = '\' then
-            C := '/';
-         end if;
-      end loop;
-      return Path;
+      return Path : String := Name do
+         for C of Path loop
+            if C = '\' then
+               C := '/';
+            end if;
+         end loop;
+      end return;
    end Entry_Path_Name;
 
    function Safe_Entry_Path (Path : String) return Boolean is
@@ -7377,8 +7858,10 @@ package body Zlib is
 
       declare
          Payload_Status : Status_Code := Ok;
-         Payload        : constant Byte_Array :=
-           (if Mode = Stored then Input else Deflate_Raw (Input, Mode, Payload_Status));
+         Store_Raw : constant Boolean := Mode = Stored;
+         Payload : constant Byte_Array :=
+           (if Store_Raw then Empty else Deflate_Raw (Input, Mode, Payload_Status));
+         Payload_Size : constant Natural := (if Store_Raw then Input'Length else Payload'Length);
       begin
          if Payload_Status /= Ok then
             Status := Payload_Status;
@@ -7392,7 +7875,7 @@ package body Zlib is
               Interfaces.Unsigned_16 (Entry_Name'Length);
             CRC            : constant Interfaces.Unsigned_32 := Compute_CRC32 (Input);
             Compressed     : constant Interfaces.Unsigned_32 :=
-              Interfaces.Unsigned_32 (Payload'Length);
+              Interfaces.Unsigned_32 (Payload_Size);
             Uncompressed   : constant Interfaces.Unsigned_32 :=
               Interfaces.Unsigned_32 (Input'Length);
             Local_Offset   : constant Interfaces.Unsigned_32 := 0;
@@ -7412,7 +7895,11 @@ package body Zlib is
             Append_U16_LE (Output, Name_Length);
             Append_U16_LE (Output, 0);
             Append_ASCII (Output, Entry_Name);
-            Append_Bytes (Output, Payload);
+            if Store_Raw then
+               Append_Bytes (Output, Input);
+            else
+               Append_Bytes (Output, Payload);
+            end if;
 
             Central_Offset := Interfaces.Unsigned_32 (Output.Length);
 
@@ -7601,7 +8088,10 @@ package body Zlib is
       end loop;
 
       declare
-         Infos : ZIP_Entry_Info_Array (1 .. Count) := [others => <>];
+         subtype Info_Table is ZIP_Entry_Info_Array (1 .. Count);
+         package Info_Storage is new Heap_Objects (Info_Table);
+         Store : Info_Storage.Holder;
+         Infos : Info_Table renames Store.Data.all;
       begin
          for Offset in 0 .. Count - 1 loop
             declare
@@ -7623,10 +8113,10 @@ package body Zlib is
 
                declare
                   Payload_Status : Status_Code := Ok;
-                  Payload        : constant Byte_Array :=
-                    (if Mode = Stored or else Offset >= File_Count
-                     then Input_Data
-                     else Deflate_Raw (Input_Data, Mode, Payload_Status));
+                  Store_Raw : constant Boolean := Mode = Stored or else Offset >= File_Count;
+                  Payload : constant Byte_Array :=
+                    (if Store_Raw then No_Bytes else Deflate_Raw (Input_Data, Mode, Payload_Status));
+                  Payload_Size : constant Natural := (if Store_Raw then Input_Data'Length else Payload'Length);
                begin
                   if Payload_Status /= Ok then
                      Status := Payload_Status;
@@ -7636,7 +8126,7 @@ package body Zlib is
                   Infos (Index) :=
                     (Method       => (if Mode = Stored or else Offset >= File_Count then 0 else 8),
                      CRC          => (if Offset < File_Count then Compute_CRC32 (Input_Data) else 0),
-                     Compressed   => Interfaces.Unsigned_64 (Payload'Length),
+                     Compressed   => Interfaces.Unsigned_64 (Payload_Size),
                      Uncompressed => Interfaces.Unsigned_64 (Input_Data'Length),
                      Local_Offset => Interfaces.Unsigned_64 (Output.Length));
 
@@ -7660,7 +8150,11 @@ package body Zlib is
                         Infos (Index).Uncompressed,
                         Infos (Index).Compressed);
                   end if;
-                  Append_Bytes (Output, Payload);
+                  if Store_Raw then
+                     Append_Bytes (Output, Input_Data);
+                  else
+                     Append_Bytes (Output, Payload);
+                  end if;
                end;
             end;
          end loop;
@@ -7872,6 +8366,9 @@ package body Zlib is
            Zlib.BZip2_Encoder.Encode (Plain, 9, Result);
       begin
          if Result /= Ok then
+            if Result = Insufficient_Memory then
+               Status := Result;
+            end if;
             return Empty;
          end if;
 
@@ -8811,11 +9308,15 @@ package body Zlib is
                         end if;
 
                         declare
-                           Normalized_Header : constant Byte_Array :=
-                             (if Decoded_Header (Decoded_Header'First) = 16#01#
-                              then Decoded_Header
-                              else [16#01#] & Decoded_Header);
+                           Add_Tag : constant Boolean := Decoded_Header (Decoded_Header'First) /= 16#01#;
+                           Storage : constant Heap_Bytes.Holder :=
+                             Heap_Bytes.Create (1, Decoded_Header'Length + Boolean'Pos (Add_Tag));
+                           Normalized_Header : Byte_Array renames Storage.Data.all;
                         begin
+                           if Add_Tag then
+                              Normalized_Header (1) := 16#01#;
+                           end if;
+                           Normalized_Header (1 + Boolean'Pos (Add_Tag) .. Normalized_Header'Last) := Decoded_Header;
                            --  A caller reading from a file recurses on the
                            --  decoded header while keeping the archive's own
                            --  packed area. Rebuilding an image instead would
@@ -8963,90 +9464,142 @@ package body Zlib is
                        array (Positive range <>, Positive range <>)
                          of Seven_Zip_AES_Block;
                      Stream_Count : constant Natural := Natural (Value);
-                     Pack_Sizes   : Seven_Zip_U64_Array (1 .. Stream_Count);
-                     Pack_CRCs    : Seven_Zip_U32_Array (1 .. Stream_Count);
-                     Pack_CRC_Defined : array (1 .. Stream_Count) of Boolean :=
-                       [others => False];
-                     Methods      : Seven_Zip_Coder_Method_Array (1 .. Stream_Count);
-                     Folder_Coder_Count : array (1 .. Stream_Count) of Natural :=
-                       [others => 1];
-                     Folder_Packed_Coder : array (1 .. Stream_Count) of Natural :=
-                       [others => 1];
-                     Folder_Terminal_Coder : array (1 .. Stream_Count) of Natural :=
-                       [others => 1];
-                     Folder_Next_Coder : Seven_Zip_Folder_Natural_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 0]];
-                     Folder_Reverse_Chain : array (1 .. Stream_Count) of Boolean :=
-                       [others => False];
-                     Folder_Methods : Seven_Zip_Folder_Method_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => Seven_Zip_Copy]];
-                     Folder_LZMA_Props : Seven_Zip_Folder_LZMA_Props_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others =>
+                     type Pack_CRC_Defined_Array is array (1 .. Stream_Count) of Boolean;
+                     type Folder_Coder_Count_Array is array (1 .. Stream_Count) of Natural;
+                     type Folder_Packed_Coder_Array is array (1 .. Stream_Count) of Natural;
+                     type Folder_Terminal_Coder_Array is array (1 .. Stream_Count) of Natural;
+                     type Folder_Reverse_Chain_Array is array (1 .. Stream_Count) of Boolean;
+                     type Folder_Pack_First_Array is array (1 .. Stream_Count) of Natural;
+                     type Folder_Pack_Count_Array is array (1 .. Stream_Count) of Natural;
+                     type Folder_Pack_Indices_Read_Array is array (1 .. Stream_Count) of Boolean;
+                     type Delta_Distances_Array is array (1 .. Stream_Count) of Natural;
+                     type PPMd_Orders_Array is array (1 .. Stream_Count) of Natural;
+                     type Unpack_CRC_Defined_Array is array (1 .. Stream_Count) of Boolean;
+                     type Substream_Folders_Array is array (1 .. Header_Count) of Natural;
+                     type Substream_CRC_Defined_Array is array (1 .. Header_Count) of Boolean;
+                     type Tables_Record is record
+                        Pack_Sizes : Seven_Zip_U64_Array (1 .. Stream_Count);
+                        Pack_CRCs : Seven_Zip_U32_Array (1 .. Stream_Count);
+                        Pack_CRC_Defined : Pack_CRC_Defined_Array :=
+                          [others => False];
+                        Methods : Seven_Zip_Coder_Method_Array (1 .. Stream_Count);
+                        Folder_Coder_Count : Folder_Coder_Count_Array :=
+                          [others => 1];
+                        Folder_Packed_Coder : Folder_Packed_Coder_Array :=
+                          [others => 1];
+                        Folder_Terminal_Coder : Folder_Terminal_Coder_Array :=
+                          [others => 1];
+                        Folder_Next_Coder : Seven_Zip_Folder_Natural_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 0]];
+                        Folder_Reverse_Chain : Folder_Reverse_Chain_Array :=
+                          [others => False];
+                        Folder_Methods : Seven_Zip_Folder_Method_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => Seven_Zip_Copy]];
+                        Folder_LZMA_Props : Seven_Zip_Folder_LZMA_Props_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
                             [others =>
-                               Seven_Zip_LZMA_Props
-                                 (Zlib.LZMA_Properties.Default_Dict_Properties
-                                    (LZMA_Default_Props))]];
-                     Folder_Delta_Distances : Seven_Zip_Folder_Natural_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 1]];
-                     Folder_PPMd_Orders : Seven_Zip_Folder_Natural_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 0]];
-                     Folder_AES_Cycles : Seven_Zip_Folder_Natural_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 0]];
-                     Folder_AES_Salt_Len : Seven_Zip_Folder_Natural_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 0]];
-                     Folder_AES_IV_Len : Seven_Zip_Folder_Natural_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 0]];
-                     Folder_AES_Salt : Seven_Zip_Folder_AES_Block_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => [others => 0]]];
-                     Folder_AES_IV : Seven_Zip_Folder_AES_Block_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => [others => 0]]];
-                     Folder_PPMd_Memories : Seven_Zip_Folder_U32_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 0]];
-                     Folder_Unpack_Sizes : Seven_Zip_Folder_U64_Table
-                       (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
-                         [others => [others => 0]];
+                               [others =>
+                                  Seven_Zip_LZMA_Props
+                                    (Zlib.LZMA_Properties.Default_Dict_Properties
+                                       (LZMA_Default_Props))]];
+                        Folder_Delta_Distances : Seven_Zip_Folder_Natural_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 1]];
+                        Folder_PPMd_Orders : Seven_Zip_Folder_Natural_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 0]];
+                        Folder_AES_Cycles : Seven_Zip_Folder_Natural_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 0]];
+                        Folder_AES_Salt_Len : Seven_Zip_Folder_Natural_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 0]];
+                        Folder_AES_IV_Len : Seven_Zip_Folder_Natural_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 0]];
+                        Folder_AES_Salt : Seven_Zip_Folder_AES_Block_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => [others => 0]]];
+                        Folder_AES_IV : Seven_Zip_Folder_AES_Block_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => [others => 0]]];
+                        Folder_PPMd_Memories : Seven_Zip_Folder_U32_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 0]];
+                        Folder_Unpack_Sizes : Seven_Zip_Folder_U64_Table
+                          (1 .. Stream_Count, 1 .. Max_Folder_Coders) :=
+                            [others => [others => 0]];
+                        Folder_Pack_First : Folder_Pack_First_Array :=
+                          [others => 0];
+                        Folder_Pack_Count : Folder_Pack_Count_Array :=
+                          [others => 1];
+                        Folder_Pack_Indices_Read : Folder_Pack_Indices_Read_Array :=
+                          [others => False];
+                        Delta_Distances : Delta_Distances_Array :=
+                          [others => 1];
+                        PPMd_Orders : PPMd_Orders_Array :=
+                          [others => 0];
+                        PPMd_Memories : Seven_Zip_U32_Array (1 .. Stream_Count) :=
+                          [others => 0];
+                        LZMA_Props : Seven_Zip_LZMA_Props_Array (1 .. Stream_Count) :=
+                          [others =>
+                             Seven_Zip_LZMA_Props
+                               (Zlib.LZMA_Properties.Default_Dict_Properties
+                                  (LZMA_Default_Props))];
+                        Unpack_Sizes : Seven_Zip_U64_Array (1 .. Stream_Count);
+                        Unpack_CRCs : Seven_Zip_U32_Array (1 .. Stream_Count);
+                        Unpack_CRC_Defined : Unpack_CRC_Defined_Array :=
+                          [others => False];
+                        Substream_Sizes : Seven_Zip_U64_Array (1 .. Header_Count) :=
+                          [others => 0];
+                        Substream_Folders : Substream_Folders_Array :=
+                          [others => 0];
+                        Substream_CRCs : Seven_Zip_U32_Array (1 .. Header_Count) :=
+                          [others => 0];
+                        Substream_CRC_Defined : Substream_CRC_Defined_Array :=
+                          [others => False];
+                     end record;
+                     package Tables_Storage is new Heap_Objects (Tables_Record);
+                     Tables : Tables_Storage.Holder;
+                     Pack_Sizes : Seven_Zip_U64_Array renames Tables.Data.Pack_Sizes;
+                     Pack_CRCs : Seven_Zip_U32_Array renames Tables.Data.Pack_CRCs;
+                     Pack_CRC_Defined : Pack_CRC_Defined_Array renames Tables.Data.Pack_CRC_Defined;
+                     Methods : Seven_Zip_Coder_Method_Array renames Tables.Data.Methods;
+                     Folder_Coder_Count : Folder_Coder_Count_Array renames Tables.Data.Folder_Coder_Count;
+                     Folder_Packed_Coder : Folder_Packed_Coder_Array renames Tables.Data.Folder_Packed_Coder;
+                     Folder_Terminal_Coder : Folder_Terminal_Coder_Array renames Tables.Data.Folder_Terminal_Coder;
+                     Folder_Next_Coder : Seven_Zip_Folder_Natural_Table renames Tables.Data.Folder_Next_Coder;
+                     Folder_Reverse_Chain : Folder_Reverse_Chain_Array renames Tables.Data.Folder_Reverse_Chain;
+                     Folder_Methods : Seven_Zip_Folder_Method_Table renames Tables.Data.Folder_Methods;
+                     Folder_LZMA_Props : Seven_Zip_Folder_LZMA_Props_Table renames Tables.Data.Folder_LZMA_Props;
+                     Folder_Delta_Distances : Seven_Zip_Folder_Natural_Table renames Tables.Data.Folder_Delta_Distances;
+                     Folder_PPMd_Orders : Seven_Zip_Folder_Natural_Table renames Tables.Data.Folder_PPMd_Orders;
+                     Folder_AES_Cycles : Seven_Zip_Folder_Natural_Table renames Tables.Data.Folder_AES_Cycles;
+                     Folder_AES_Salt_Len : Seven_Zip_Folder_Natural_Table renames Tables.Data.Folder_AES_Salt_Len;
+                     Folder_AES_IV_Len : Seven_Zip_Folder_Natural_Table renames Tables.Data.Folder_AES_IV_Len;
+                     Folder_AES_Salt : Seven_Zip_Folder_AES_Block_Table renames Tables.Data.Folder_AES_Salt;
+                     Folder_AES_IV : Seven_Zip_Folder_AES_Block_Table renames Tables.Data.Folder_AES_IV;
+                     Folder_PPMd_Memories : Seven_Zip_Folder_U32_Table renames Tables.Data.Folder_PPMd_Memories;
+                     Folder_Unpack_Sizes : Seven_Zip_Folder_U64_Table renames Tables.Data.Folder_Unpack_Sizes;
+                     Folder_Pack_First : Folder_Pack_First_Array renames Tables.Data.Folder_Pack_First;
+                     Folder_Pack_Count : Folder_Pack_Count_Array renames Tables.Data.Folder_Pack_Count;
+                     Folder_Pack_Indices_Read : Folder_Pack_Indices_Read_Array renames
+                       Tables.Data.Folder_Pack_Indices_Read;
+                     Delta_Distances : Delta_Distances_Array renames Tables.Data.Delta_Distances;
+                     PPMd_Orders : PPMd_Orders_Array renames Tables.Data.PPMd_Orders;
+                     PPMd_Memories : Seven_Zip_U32_Array renames Tables.Data.PPMd_Memories;
+                     LZMA_Props : Seven_Zip_LZMA_Props_Array renames Tables.Data.LZMA_Props;
+                     Unpack_Sizes : Seven_Zip_U64_Array renames Tables.Data.Unpack_Sizes;
+                     Unpack_CRCs : Seven_Zip_U32_Array renames Tables.Data.Unpack_CRCs;
+                     Unpack_CRC_Defined : Unpack_CRC_Defined_Array renames Tables.Data.Unpack_CRC_Defined;
+                     Substream_Sizes : Seven_Zip_U64_Array renames Tables.Data.Substream_Sizes;
+                     Substream_Folders : Substream_Folders_Array renames Tables.Data.Substream_Folders;
+                     Substream_CRCs : Seven_Zip_U32_Array renames Tables.Data.Substream_CRCs;
+                     Substream_CRC_Defined : Substream_CRC_Defined_Array renames Tables.Data.Substream_CRC_Defined;
                      Folder_Count : Natural := Stream_Count;
-                     Folder_Pack_First : array (1 .. Stream_Count) of Natural :=
-                       [others => 0];
-                     Folder_Pack_Count : array (1 .. Stream_Count) of Natural :=
-                       [others => 1];
-                     Folder_Pack_Indices_Read : array (1 .. Stream_Count) of Boolean :=
-                       [others => False];
-                     Delta_Distances : array (1 .. Stream_Count) of Natural :=
-                       [others => 1];
-                     PPMd_Orders : array (1 .. Stream_Count) of Natural :=
-                       [others => 0];
-                     PPMd_Memories : Seven_Zip_U32_Array (1 .. Stream_Count) :=
-                       [others => 0];
-                     LZMA_Props   : Seven_Zip_LZMA_Props_Array (1 .. Stream_Count) :=
-                       [others =>
-                          Seven_Zip_LZMA_Props
-                            (Zlib.LZMA_Properties.Default_Dict_Properties
-                               (LZMA_Default_Props))];
-                     Unpack_Sizes : Seven_Zip_U64_Array (1 .. Stream_Count);
-                     Unpack_CRCs  : Seven_Zip_U32_Array (1 .. Stream_Count);
-                     Unpack_CRC_Defined : array (1 .. Stream_Count) of Boolean :=
-                       [others => False];
                      Substream_Count : Natural := Stream_Count;
-                     Substream_Sizes : Seven_Zip_U64_Array (1 .. Header_Count) :=
-                       [others => 0];
-                     Substream_Folders : array (1 .. Header_Count) of Natural :=
-                       [others => 0];
-                     Substream_CRCs : Seven_Zip_U32_Array (1 .. Header_Count) :=
-                       [others => 0];
-                     Substream_CRC_Defined : array (1 .. Header_Count) of Boolean :=
-                       [others => False];
                      Total_Size   : Interfaces.Unsigned_64 := 0;
                      Target_Index : Natural := 0;
                   begin
@@ -9300,8 +9853,9 @@ package body Zlib is
                                           end if;
 
                                           declare
-                                             PB : Byte_Array
-                                               (1 .. Natural (Prop_Size));
+                                             Storage : constant Heap_Bytes.Holder :=
+                                               Heap_Bytes.Create (1, Natural (Prop_Size));
+                                             PB : Byte_Array renames Storage.Data.all;
                                              B0, B1 : Natural := 0;
                                              Salt_Sz : Natural := 0;
                                              IV_Sz   : Natural := 0;
@@ -9528,8 +10082,14 @@ package body Zlib is
                         Pos := Pos + 1;
 
                         declare
-                           Streams_Per_Folder : array (1 .. Stream_Count) of Natural :=
-                             [others => 1];
+                           type Streams_Per_Folder_Array is array (1 .. Stream_Count) of Natural;
+                           type Counts_Record is record
+                              Streams_Per_Folder : Streams_Per_Folder_Array :=
+                                [others => 1];
+                           end record;
+                           package Counts_Storage is new Heap_Objects (Counts_Record);
+                           Counts : Counts_Storage.Holder;
+                           Streams_Per_Folder : Streams_Per_Folder_Array renames Counts.Data.Streams_Per_Folder;
                            Need_Size_Property : Boolean := False;
                            Seen_Size_Property : Boolean := False;
 
@@ -9630,8 +10190,14 @@ package body Zlib is
                                  when 16#0A# =>
                                     declare
                                        All_Defined : Byte := 0;
-                                       Defined : array (1 .. Header_Count) of Boolean :=
-                                         [others => False];
+                                       type Defined_Array is array (1 .. Header_Count) of Boolean;
+                                       type Flags_Record is record
+                                          Defined : Defined_Array :=
+                                            [others => False];
+                                       end record;
+                                       package Flags_Storage is new Heap_Objects (Flags_Record);
+                                       Flags : Flags_Storage.Holder;
+                                       Defined : Defined_Array renames Flags.Data.Defined;
                                     begin
                                        if not Seven_Zip_Read_Byte
                                          (Archive_Image, Pos, Header_Last,
@@ -10827,8 +11393,10 @@ package body Zlib is
          end if;
 
          declare
-            Buffer : Ada.Streams.Stream_Element_Array (1 .. 64 * 1024);
-            Result : Byte_Array (First .. Last) := [others => 0];
+            Window : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (64 * 1024);
+            Buffer : Ada.Streams.Stream_Element_Array renames Window.Data.all;
+            Storage : constant Heap_Bytes.Holder := Heap_Bytes.Create (First, Last);
+            Result : Byte_Array renames Storage.Data.all;
             Filled : Natural := 0;
             Wanted : constant Natural := Last - First + 1;
             Final  : Ada.Streams.Stream_Element_Offset;
@@ -11025,10 +11593,12 @@ package body Zlib is
          end if;
 
          declare
-            Buffer : Ada.Streams.Stream_Element_Array
-              (1 .. Ada.Streams.Stream_Element_Offset (Last - First + 1));
+            Buffer_Store : constant Heap_Bytes.Stream_Holder :=
+              Heap_Bytes.Stream (Ada.Streams.Stream_Element_Offset (Last - First + 1));
+            Buffer : Ada.Streams.Stream_Element_Array renames Buffer_Store.Data.all;
             Final  : Ada.Streams.Stream_Element_Offset;
-            Result : Byte_Array (First .. Last) := [others => 0];
+            Storage : constant Heap_Bytes.Holder := Heap_Bytes.Create (First, Last);
+            Result : Byte_Array renames Storage.Data.all;
          begin
             SIO.Set_Index (File, SIO.Positive_Count (First + 1));
             SIO.Read (File, Buffer, Final);
@@ -11299,6 +11869,11 @@ package body Zlib is
            (Image, Entry_Name, Password, Status);
       end Extract_ZIP_With_Password;
    begin
+      if Destination_Dir'Length = 0 then
+         Status := Output_File_Error;
+         return;
+      end if;
+
       Zlib.Archive_Directory_Extraction.Extract_To_Directory
         (Archive_Image       => Archive_Image,
          Destination_Dir     => Destination_Dir,
@@ -11349,6 +11924,11 @@ package body Zlib is
    is
       Handled : Boolean := False;
    begin
+      if Destination_Dir'Length = 0 then
+         Status := Output_File_Error;
+         return;
+      end if;
+
       --  Prefer the seek-based ZIP reader: it streams each member from the
       --  archive file straight to its output file, so a large archive no
       --  longer has to fit in memory. It declines archives it cannot stream
@@ -11383,6 +11963,10 @@ package body Zlib is
          All_Handled  : Boolean := True;
       begin
          if List_Handled and then List_Status = Ok then
+            if not Archive_Directory_Extraction.Valid_Paths (Entries, Safe_Entry_Path'Access) then
+               Status := Unsupported_Method;
+               return;
+            end if;
             for E of Entries loop
                if Cancel.all then
                   Status := Cancelled;
@@ -11394,19 +11978,12 @@ package body Zlib is
                     Ada.Strings.Unbounded.To_String (E.Name);
                   --  The path it goes to; the member is read by its name.
                   Path : constant String := Entry_Path_Name (Name);
-                  Rel  : constant String :=
-                    (if Path'Length > 0 and then Path (Path'Last) = '/'
-                     then Path (Path'First .. Path'Last - 1) else Path);
+                  Rel : String renames Path
+                    (Path'First .. Path'Last - Boolean'Pos (Path'Length > 0 and then Path (Path'Last) = '/'));
                begin
-                  if Rel'Length = 0 or else not Safe_Entry_Path (Rel)
-                  then
-                     Status := Unsupported_Method;
-                     return;
-                  end if;
-
                   declare
                      Target : constant String :=
-                       Destination_Dir & "/" & Rel;
+                       Archive_Directory_Extraction.Joined (Destination_Dir, Rel);
                      Folder : constant Boolean :=
                        E.Is_Directory or else Path (Path'Last) = '/';
                   begin
@@ -11619,8 +12196,7 @@ package body Zlib is
       Output_Length : constant Natural :=
         2 + Block_Count * 5 + Input'Length + 4;
 
-      Output : Byte_Array (1 .. Output_Length);
-      Out_I  : Natural := Output'First;
+      Out_I  : Natural := 1;
       In_I   : Natural := Input'First;
       Adler  : constant Interfaces.Unsigned_32 := Compute_Adler32 (Input);
 
@@ -11630,61 +12206,66 @@ package body Zlib is
       Len       : Natural;
       NLen      : Natural;
    begin
-      Output (Out_I) := 16#78#;
-      Out_I := Out_I + 1;
-
-      Output (Out_I) := 16#01#;
-      Out_I := Out_I + 1;
-
-      for Block in 1 .. Block_Count loop
-         if Remaining > Max_Block_Size then
-            This_Len := Max_Block_Size;
-         else
-            This_Len := Remaining;
-         end if;
-
-         Final := Block = Block_Count;
-
-         Output (Out_I) := (if Final then 16#01# else 16#00#);
+      return Output : Byte_Array (1 .. Output_Length) do
+         Output (Out_I) := 16#78#;
          Out_I := Out_I + 1;
 
-         Len := This_Len;
-         NLen := 16#FFFF# - Len;
-
-         Output (Out_I) := Byte (Len mod 256);
+         Output (Out_I) := 16#01#;
          Out_I := Out_I + 1;
 
-         Output (Out_I) := Byte (Len / 256);
-         Out_I := Out_I + 1;
+         for Block in 1 .. Block_Count loop
+            if Remaining > Max_Block_Size then
+               This_Len := Max_Block_Size;
+            else
+               This_Len := Remaining;
+            end if;
 
-         Output (Out_I) := Byte (NLen mod 256);
-         Out_I := Out_I + 1;
+            Final := Block = Block_Count;
 
-         Output (Out_I) := Byte (NLen / 256);
-         Out_I := Out_I + 1;
-
-         for J in 1 .. This_Len loop
-            Output (Out_I) := Input (In_I);
+            Output (Out_I) := (if Final then 16#01# else 16#00#);
             Out_I := Out_I + 1;
-            In_I := In_I + 1;
+
+            Len := This_Len;
+            NLen := 16#FFFF# - Len;
+
+            Output (Out_I) := Byte (Len mod 256);
+            Out_I := Out_I + 1;
+
+            Output (Out_I) := Byte (Len / 256);
+            Out_I := Out_I + 1;
+
+            Output (Out_I) := Byte (NLen mod 256);
+            Out_I := Out_I + 1;
+
+            Output (Out_I) := Byte (NLen / 256);
+            Out_I := Out_I + 1;
+
+            for J in 1 .. This_Len loop
+               Output (Out_I) := Input (In_I);
+               Out_I := Out_I + 1;
+               In_I := In_I + 1;
+            end loop;
+
+            Remaining := Remaining - This_Len;
          end loop;
 
-         Remaining := Remaining - This_Len;
-      end loop;
+         Output (Out_I) := U32_To_Byte (Adler, 24);
+         Out_I := Out_I + 1;
 
-      Output (Out_I) := U32_To_Byte (Adler, 24);
-      Out_I := Out_I + 1;
+         Output (Out_I) := U32_To_Byte (Adler, 16);
+         Out_I := Out_I + 1;
 
-      Output (Out_I) := U32_To_Byte (Adler, 16);
-      Out_I := Out_I + 1;
+         Output (Out_I) := U32_To_Byte (Adler, 8);
+         Out_I := Out_I + 1;
 
-      Output (Out_I) := U32_To_Byte (Adler, 8);
-      Out_I := Out_I + 1;
+         Output (Out_I) := U32_To_Byte (Adler, 0);
 
-      Output (Out_I) := U32_To_Byte (Adler, 0);
-
-      Status := Ok;
-      return Output;
+         Status := Ok;
+      end return;
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+         return [1 .. 0 => 0];
    end Deflate_Stored;
 
    function Deflate_Fixed

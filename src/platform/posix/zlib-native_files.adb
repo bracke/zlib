@@ -1,3 +1,4 @@
+with Zlib.Join_Strings;
 with Ada.Containers.Vectors;
 with Ada.IO_Exceptions;
 with Ada.Streams.Stream_IO.C_Streams;
@@ -44,7 +45,7 @@ package body Zlib.Native_Files is
       type Time_Pair is array (1 .. 2) of Time_Value with Convention => C;
       function C_Utimes (Name : System.Address; Times : System.Address) return Interfaces.C.int
         with Import => True, Convention => C, External_Name => "utimes";
-      C_Name : aliased constant String := Path & ASCII.NUL;
+      C_Name : constant String := Join_Strings (Path, [1 => ASCII.NUL]);
       Times  : aliased constant Time_Pair := [others => (Seconds => Unix_Seconds, Microseconds => 0)];
       Status : constant Interfaces.C.int := C_Utimes (C_Name'Address, Times'Address);
       pragma Unreferenced (Status);
@@ -93,13 +94,13 @@ package body Zlib.Native_Files is
       --  GNAT's open_new is open(2) with O_WRONLY | O_CREAT | O_EXCL.
       FD := GNAT.OS_Lib.Create_New_File (Name, GNAT.OS_Lib.Binary);
       if FD = GNAT.OS_Lib.Invalid_FD then
-         raise Ada.IO_Exceptions.Use_Error with "cannot create " & Name;
+         raise Ada.IO_Exceptions.Use_Error with Join_Strings ("cannot create ", Name);
       end if;
 
       Stream := Interfaces.C_Streams.fdopen (Interfaces.C_Streams.int (FD), C_Mode'Address);
       if Stream = Interfaces.C_Streams.NULL_Stream then
          GNAT.OS_Lib.Close (FD);
-         raise Ada.IO_Exceptions.Use_Error with "cannot open " & Name;
+         raise Ada.IO_Exceptions.Use_Error with Join_Strings ("cannot open ", Name);
       end if;
 
       begin
@@ -152,14 +153,15 @@ package body Zlib.Native_Files is
       use type Interfaces.C.int;
       function C_Rename (Old_Name : System.Address; New_Name : System.Address) return Interfaces.C.int
         with Import => True, Convention => C, External_Name => "rename";
-      Old_Name : aliased constant String := Old_Path & ASCII.NUL;
-      New_Name : aliased constant String := New_Path & ASCII.NUL;
+      Old_Name : constant String := Join_Strings (Old_Path, [1 => ASCII.NUL]);
+      New_Name : constant String := Join_Strings (New_Path, [1 => ASCII.NUL]);
    begin
       if Kind (Old_Path) = Missing then
-         raise Ada.IO_Exceptions.Name_Error with "no such file or directory: " & Old_Path;
+         raise Ada.IO_Exceptions.Name_Error with Join_Strings ("no such file or directory: ", Old_Path);
       end if;
       if C_Rename (Old_Name'Address, New_Name'Address) /= 0 then
-         raise Ada.IO_Exceptions.Use_Error with "cannot rename " & Old_Path & " to " & New_Path;
+         raise Ada.IO_Exceptions.Use_Error with
+           Join_Strings (Join_Strings ("cannot rename ", Old_Path), Join_Strings (" to ", New_Path));
       end if;
    end Replace;
 
@@ -181,7 +183,7 @@ package body Zlib.Native_Files is
       Entries : Entry_Vectors.Vector;
    begin
       if Kind (Path) /= Directory then
-         raise Ada.IO_Exceptions.Name_Error with "not a directory: " & Path;
+         raise Ada.IO_Exceptions.Name_Error with Join_Strings ("not a directory: ", Path);
       end if;
       Ada.Directories.Start_Search (Search, Path, "");
       while Ada.Directories.More_Entries (Search) loop

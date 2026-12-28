@@ -1,3 +1,5 @@
+with Ada.Finalization;
+
 package Zlib.LZ77_Matcher is
    --  Support level: private internal implementation.
    --  Internal bounded LZ77 match finder for Deflate compression.
@@ -28,6 +30,16 @@ package Zlib.LZ77_Matcher is
    end record;
 
    type Token_Array is array (Natural range <>) of Token;
+
+   --  Keep the matcher allocation alive through scoring and emission.
+   type Token_Access is access Token_Array;
+   type Token_Buffer is new Ada.Finalization.Limited_Controlled with record
+      Data : Token_Access;
+      Count : Natural := 0;
+   end record;
+   overriding procedure Finalize (Item : in out Token_Buffer);
+   function Collect
+     (Input : Byte_Array; Chain_Limit : Natural; Strategy : Match_Strategy := Greedy) return Token_Buffer;
 
    function Chain_Limit_For_Level
      (Level : Compression_Level)

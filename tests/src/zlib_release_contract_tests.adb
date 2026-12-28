@@ -1295,6 +1295,23 @@ package body Zlib_Release_Contract_Tests is
       declare
          Valid : constant Zlib.Byte_Array := Read_File (Zip_Path);
       begin
+         declare
+            Image : Zlib.Byte_Array := Valid;
+            First : constant Natural := Find_ZIP_Signature (Image, 16#0201_4B50#, Image'First);
+            Second : constant Natural := Find_ZIP_Signature (Image, 16#0201_4B50#, First + 46);
+         begin
+            --  A repeated separator makes the second path invalid.
+            Image (Second + 47 .. Second + 48) := [47, 47];
+            Write_File (Zip_Path, Image);
+            Fresh_Output;
+            Write_File (Out_Dir & "/a.txt", [42]);
+            Zlib.Extract_Archive_File_To_Directory (Zip_Path, Out_Dir, "", Status);
+            Assert (Status = Zlib.Unsupported_Method and then Read_File (Out_Dir & "/a.txt") = [42],
+                    "streamed ZIP checks every path before replacing the first file");
+            Zlib.Extract_Archive_To_Directory (Image, Out_Dir, "", Status);
+            Assert (Status = Zlib.Unsupported_Method and then Read_File (Out_Dir & "/a.txt") = [42],
+                    "in-memory ZIP checks every path before replacing the first file");
+         end;
          Check (Valid, Overrun => True, Label => "name length overrun");
          Check (Valid, Overrun => False, Label => "bad record signature");
 
@@ -1350,6 +1367,48 @@ package body Zlib_Release_Contract_Tests is
       Ada.Directories.End_Search (Search);
       return Found;
    end Has_Partial;
+
+   procedure Test_Zip_Final_Block (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Root : constant String := Temp_Root & "/zlib-release-contract-final-block";
+      Path : constant String := Root & "/archive.zip";
+      Target : constant String := Root & "/item";
+      Status : Zlib.Status_Code;
+      Plain : constant Zlib.Byte_Array (1 .. 128) := [others => 65];
+      Image : Zlib.Byte_Array := Zlib.ZIP (Plain, "item", Zlib.Fixed, Status);
+      Start : constant Natural := Image'First + 30 + 4;
+      Central : constant Natural := Find_ZIP_Signature (Image, 16#0201_4B50#, Start);
+   begin
+      Assert (Status = Zlib.Ok and then Image (Image'First + 8) = 8 and then Image (Start) mod 2 = 1,
+              "single final Deflate block");
+      Delete_If_Exists (Root);
+      Ada.Directories.Create_Path (Root);
+      Write_File (Target, [42]);
+      --  Clear BFINAL without changing the decoded bytes or the ZIP CRC.
+      Image (Start) := Image (Start) - 1;
+      Write_File (Path, Image);
+      Zlib.Extract_Archive_File_To_Directory (Path, Root, "", Status);
+      Assert (Status = Zlib.Unexpected_End_Of_Input and then Read_File (Target) = [42] and then not Has_Partial (Root),
+              "missing final block must leave the original target intact");
+
+      --  Count one extra byte in the compressed member, past its end marker.
+      Image (Start) := Image (Start) + 1;
+      Image (Central + 20) := Image (Central + 20) + 1;
+      Write_File (Path, Image);
+      Zlib.Extract_Archive_File_To_Directory (Path, Root, "", Status);
+      Assert (Status = Zlib.Invalid_Header and then Read_File (Target) = [42] and then not Has_Partial (Root),
+              "reject unconsumed member bytes");
+
+      Zlib.Extract_Archive_To_Directory ([], "", "", Status);
+      Assert (Status = Zlib.Output_File_Error, "reject empty destination before reading the image");
+      Zlib.Extract_Archive_File_To_Directory (Root & "/missing", "", "", Status);
+      Assert (Status = Zlib.Output_File_Error, "reject empty destination before opening the archive");
+      Delete_If_Exists (Root);
+   exception
+      when others =>
+         Delete_If_Exists (Root);
+         raise;
+   end Test_Zip_Final_Block;
 
    function Bytes (Text : String) return Zlib.Byte_Array is
      ([for C of Text => Zlib.Byte (Character'Pos (C))]);
@@ -1706,6 +1765,8 @@ package body Zlib_Release_Contract_Tests is
                                      "an extracted member's name is its path below the folder, and only there");
       Registration.Register_Routine (T, Test_Extraction_Bounded_By_Declared_Size'Access,
                                      "a member larger than it declares is refused before the excess is written");
+      Registration.Register_Routine (T, Test_Zip_Final_Block'Access,
+                                     "streamed ZIP requires exact Deflate completion and a destination");
       Registration.Register_Routine (T, Test_Damaged_Central_Directory'Access,
                                      "a central directory that breaks off early is reported, not half extracted");
       Registration.Register_Routine (T, Test_Extraction_Cancel'Access,

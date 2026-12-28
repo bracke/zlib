@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Strings.Unbounded;
 with Zlib.Seven_Zip_Paths;
@@ -212,11 +213,16 @@ package body Zlib.Seven_Zip_File_Extraction is
          end if;
 
          declare
-            Payloads : Payload_Vector_Array (1 .. Entry_Names'Length);
-            Is_Directory : Boolean_Array (1 .. Entry_Names'Length) :=
-              [others => False];
-            Entry_Metadata : Metadata_Array (1 .. Entry_Names'Length) :=
-              [others => No_Seven_Zip_Entry_Metadata];
+            type File_Tables is record
+               Payloads : Payload_Vector_Array (1 .. Entry_Names'Length);
+               Is_Directory : Boolean_Array (1 .. Entry_Names'Length) := [others => False];
+               Metadata : Metadata_Array (1 .. Entry_Names'Length) := [others => No_Seven_Zip_Entry_Metadata];
+            end record;
+            package File_Storage is new Heap_Objects (File_Tables);
+            Files : File_Storage.Holder;
+            Payloads : Payload_Vector_Array renames Files.Data.Payloads;
+            Is_Directory : Boolean_Array renames Files.Data.Is_Directory;
+            Entry_Metadata : Metadata_Array renames Files.Data.Metadata;
          begin
             for Offset in 0 .. Entry_Names'Length - 1 loop
                declare
