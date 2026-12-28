@@ -10,7 +10,6 @@ package Zlib.Archive_Directory_Extraction is
    function Joined (Directory, Name : String) return String;
    --  Build the path in return storage. Callers validate Name first.
 
-
    function Valid_Paths
      (Entries : Archive_Entry_Array;
       Safe_Entry_Name : not null access function (Name : String) return Boolean) return Boolean;

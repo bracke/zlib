@@ -6,11 +6,15 @@ project Zlib is
 
    --  Zlib.Native_Files reaches the file system through the Win32 wide API on
    --  Windows (paths past MAX_PATH) and through the Ada libraries elsewhere.
+   --  Zlib.Thread_Clock asks macOS itself, as GNAT's runtime for Apple silicon
+   --  has no Ada.Execution_Time.
    case Zlib_Config.Alire_Host_OS is
       when "windows" =>
-         for Source_Dirs use ("src/", "config/", "src/platform/windows");
+         for Source_Dirs use ("src/", "config/", "src/platform/windows", "src/platform/clock");
+      when "macos" =>
+         for Source_Dirs use ("src/", "config/", "src/platform/posix", "src/platform/clock_macos");
       when others =>
-         for Source_Dirs use ("src/", "config/", "src/platform/posix");
+         for Source_Dirs use ("src/", "config/", "src/platform/posix", "src/platform/clock");
    end case;
    for Object_Dir use "obj/" & Zlib_Config.Build_Profile;
    for Create_Missing_Dirs use "True";
@@ -39,7 +43,7 @@ project Zlib is
          case Zlib_Config.Alire_Host_Arch is
             when "x86_64" =>
                case Portable is
-                  when "false" => Vector_Flags := ("-gnateDZSTD_X86");
+                  when "false" => Vector_Flags := ("-gnateDZSTD_X86", "-gnaty-u");
                   when "true" => null;
                end case;
             when others => null;

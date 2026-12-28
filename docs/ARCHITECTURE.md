@@ -199,6 +199,10 @@ src/platform/windows/zlib-native_files.adb  wide Win32/CRT calls (_wfopen + Stre
 src/platform/posix/zlib-native_files.adb    the Ada and GNAT libraries, plus open O_EXCL and rename(2)
 ```
 
+`Zlib.Thread_Clock`, the CPU time a `Max_CPU_Time` budget is taken from, is
+selected the same way: `src/platform/clock` uses `Ada.Execution_Time`, and
+`src/platform/clock_macos` asks macOS, as GNAT's Apple silicon runtime lacks it.
+
 Output files are never written in place. `Zlib.Staged_Output` creates a
 temporary beside the target exclusively (`Native_Files.Create_New`), writes it,
 and only once it is complete renames it over the target in one step

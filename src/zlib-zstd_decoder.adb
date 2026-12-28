@@ -2,8 +2,7 @@ with Zlib.Zstd_Output;
 with Zlib.Zstd_Bounds;
 with Zlib.Zstd_Limits;
 with System;
-with Ada.Execution_Time;
-with Ada.Real_Time;
+with Zlib.Thread_Clock;
 
 with Zlib.Zstd_Bits;
 with Zlib.Zstd_FSE;
@@ -835,11 +834,10 @@ package body Zlib.Zstd_Decoder is
       Used : out Natural; Status : out Status_Code; Defer_Checksum : Boolean := False)
    is
       use type Heap_Bytes.Byte_Array_Access;
-      use Ada.Execution_Time;
-      Started : constant CPU_Time := (if D.Options.Max_CPU_Time > 0.0 then Clock else CPU_Time_First);
+      Started : constant Duration := (if D.Options.Max_CPU_Time > 0.0 then Thread_Clock.CPU_Time else 0.0);
       function Stop_Now return Boolean is
         ((D.Options.Cancel /= null and then D.Options.Cancel.all)
-         or else (D.Options.Max_CPU_Time > 0.0 and then Ada.Real_Time.To_Duration (Clock - Started) >= D.CPU_Left));
+         or else (D.Options.Max_CPU_Time > 0.0 and then Thread_Clock.CPU_Time - Started >= D.CPU_Left));
       Window renames D.Window;
       Next renames D.Next;
       Repeat_1 renames D.Repeats (1);
@@ -1885,15 +1883,14 @@ package body Zlib.Zstd_Decoder is
      (D : in out State; Data : Byte_Array; Output : out Byte_Array;
       Used : out Natural; Status : out Status_Code)
    is
-      use Ada.Execution_Time;
-      Started : CPU_Time;
+      Started : Duration := 0.0;
    begin
       if D.Options.Max_CPU_Time > 0.0 then
-         Started := Clock;
+         Started := Thread_Clock.CPU_Time;
       end if;
       Process_Field (D, Data, Output, Used, Status);
       if D.Options.Max_CPU_Time > 0.0 then
-         D.CPU_Left := D.CPU_Left - Ada.Real_Time.To_Duration (Clock - Started);
+         D.CPU_Left := D.CPU_Left - (Thread_Clock.CPU_Time - Started);
          if D.CPU_Left <= 0.0 then
             Status := Cancelled;
          end if;
