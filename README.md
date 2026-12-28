@@ -541,7 +541,7 @@ the default path:
   members in one-shot or streaming gzip input;
 - streaming inflate `Default` auto-detects zlib, gzip, or raw Deflate input;
 - streaming compression keeps `Default` as `Zlib_Header`;
-- all `Deflate_*` and `Deflate` outputs are zlib-wrapped;
+- `Deflate`, `Deflate_Stored`, `Deflate_Fixed`, and `Deflate_Dynamic` emit zlib-wrapped streams;
 - `GZip` and `GZip_File` outputs are gzip-wrapped; defaults use a deterministic minimal header;
 - optional gzip metadata is emitted only through explicit metadata overloads;
 - `Raw_Deflate` input/output is Deflate payload only and has no checksum trailer;
@@ -635,7 +635,7 @@ Examples and tools for raw output are included in `examples/streaming_deflate_ra
 
 Raw Deflate compression is release-hardened by `zlib_raw_release_tests`,
 `zlib_raw_cross_wrapper_conformance_tests`, the raw examples, and the raw tools.
-The contract remains unchanged for output: `Deflate_*` APIs emit zlib-wrapped streams, `GZip*` APIs emit
+`Deflate` and `Deflate_File` emit zlib-wrapped streams, `GZip` and `GZip_File` emit
 gzip-wrapped streams, and `Deflate_Raw*` APIs emit raw Deflate blocks only.
 One-shot `Inflate`, `Inflate_With_Header (..., Default, ...)`, and
 `Inflate_Auto` auto-detect zlib/gzip/raw input; gzip input accepts

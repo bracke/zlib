@@ -253,10 +253,13 @@ wrapper/trailer bytes. `Header => Zlib_Header` emits zlib wrapper/trailer bytes.
 
 | API family | Emits/accepts zlib | Emits/accepts gzip | Emits/accepts raw Deflate |
 | --- | --- | --- | --- |
-| `Inflate` | yes | no | no |
-| `Inflate_With_Header` | explicit | explicit | explicit |
+| `Inflate`, `Inflate_Auto` | auto | auto | auto |
+| `Inflate_With_Header`, `Inflate_Limited`, `Inflate_Init` | `Zlib_Header`/auto | `GZip`/auto | `Raw_Deflate`/auto |
 | `Inflate_Raw` | no | no | yes |
-| `Deflate_*`, `Deflate` | yes | no | no |
+| `Deflate`, `Deflate_Stored`, `Deflate_Fixed`, `Deflate_Dynamic` | yes | no | no |
 | `GZip` | no | yes | no |
 | `Deflate_Raw` | no | no | yes |
-| streaming inflate/compression | selected by `Header_Type` | selected by `Header_Type` | selected by `Header_Type` |
+| `Deflate_Init` | `Zlib_Header` or `Default` | `GZip` | `Raw_Deflate` |
+
+For input, **auto** means wrapper detection. Use `Header => Default` where
+the API takes a header. For output, `Default` selects zlib.

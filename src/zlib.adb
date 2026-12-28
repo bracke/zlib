@@ -706,12 +706,28 @@ package body Zlib is
       end case;
    end Require_Compression_Usable;
 
-   procedure Release_Scratch is new Ada.Unchecked_Deallocation (Compression_Scratch, Scratch_Access);
+   package body Scratch_Storage with SPARK_Mode => Off is
+      procedure Free is new Ada.Unchecked_Deallocation (Compression_Scratch, Scratch_Access);
 
-   overriding procedure Finalize (Owner : in out Scratch_Owner) is
-   begin
-      Release_Scratch (Owner.Data);
-   end Finalize;
+      function Data (Owner : Scratch_Owner) return Scratch_Access is (Owner.Buffer);
+
+      procedure Ensure_Allocated (Owner : in out Scratch_Owner) is
+      begin
+         if Owner.Buffer = null then
+            Owner.Buffer := new Compression_Scratch;
+         end if;
+      end Ensure_Allocated;
+
+      procedure Release (Owner : in out Scratch_Owner) is
+      begin
+         Free (Owner.Buffer);
+      end Release;
+
+      overriding procedure Finalize (Owner : in out Scratch_Owner) is
+      begin
+         Release (Owner);
+      end Finalize;
+   end Scratch_Storage;
 
    procedure Reset_Compression_State (Filter : in out Compression_Filter_Type)
    is
@@ -801,9 +817,7 @@ package body Zlib is
          raise Status_Error;
       end if;
 
-      if Filter.Scratch.Data = null then
-         Filter.Scratch.Data := new Compression_Scratch;
-      end if;
+      Filter.Scratch.Ensure_Allocated;
       Filter.State := Compression_Open;
       Filter.Header := Header;
       Filter.Mode := Mode;
@@ -2527,7 +2541,7 @@ package body Zlib is
             Filter.Dictionary_Set := False;
             Filter.Dictionary_ID := 0;
             Reset_Compression_State (Filter);
-            Release_Scratch (Filter.Scratch.Data);
+            Filter.Scratch.Release;
 
             if not Complete and then not Ignore_Error then
                raise Zlib_Error;

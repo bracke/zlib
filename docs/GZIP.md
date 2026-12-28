@@ -87,7 +87,7 @@ The crate also emits deterministic minimal gzip streams through `GZip`,
 Generated gzip members use the fixed ten-byte header
 `1F 8B 08 00 00 00 00 00 00 FF`, emit a raw Deflate payload, and finish with
 little-endian CRC32 and ISIZE trailer fields. Stored, fixed-Huffman,
-dynamic-Huffman, and `Auto` modes are supported. The existing `Deflate_*` APIs
+dynamic-Huffman, and `Auto` modes are supported. `Deflate` and `Deflate_File`
 remain zlib-wrapper-only.
 
 Default gzip output does not include FEXTRA, FNAME, FCOMMENT, FHCRC, or any

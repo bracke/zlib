@@ -260,7 +260,9 @@ begin
    Require_Text ("src/zlib.ads", "Deflate_Raw_File_Size");
    Require_Text ("docs/API.md", "Raw_Deflate");
    Require_Text ("docs/API.md", "GZip_Metadata");
-   Require_Text ("docs/API.md", "Header => Default` perform lightweight wrapper auto-detection");
+   Require_Text ("docs/API.md", "`Inflate` and `Inflate_Auto` detect zlib, gzip, or raw Deflate input");
+   Require_Text ("docs/API.md", "`Inflate_Init` with `Header => Default` auto-detect zlib/gzip/raw input");
+   Require_Text ("docs/API.md", "`Deflate_Init` uses `Zlib_Header`");
    Require_Text ("docs/API.md", "implementation units and may change without a public API bump");
 
    Require_Text ("docs/TESTING.md", "check_zlib");

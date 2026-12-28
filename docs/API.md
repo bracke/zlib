@@ -430,12 +430,18 @@ has a default before the output status parameter, callers that want default
 
 `Deflate_File` is a thin file wrapper around `Deflate`: read input file, compress
 using `Mode`, then write output file. `GZip` and `GZip_File` produce
-deterministic minimal gzip output using the same block modes. The `Deflate_*`
-APIs remain zlib-wrapped. Missing input is reported as
+deterministic minimal gzip output using the same block modes. `Deflate` and
+`Deflate_File` emit zlib-wrapped streams. Missing input is reported as
 `Input_File_Error`; output write failure is reported as `Output_File_Error`;
 compression failure preserves the compression `Status_Code`.
 
-`Deflate_Raw` is the explicit raw Deflate compression entry point. `Mode => Stored` emits raw Deflate stored blocks, `Mode => Fixed` emits fixed-Huffman Deflate blocks, `Mode => Dynamic` emits dynamic-Huffman Deflate blocks, and `Mode => Auto` uses the same deterministic block-local Stored/Fixed/Dynamic size-scoring policy as wrapped streaming compression. Raw output has no zlib CMF/FLG header, no Adler-32 footer, no gzip header, no gzip CRC32 trailer, and no gzip ISIZE trailer. `Deflate_Raw_File` provides the same Stored/Fixed/Dynamic/Auto behavior for files. The existing `Deflate_*` APIs remain
+`Deflate_Raw` is the explicit raw Deflate compression entry point. `Mode => Stored` emits raw
+Deflate stored blocks, `Mode => Fixed` emits fixed-Huffman Deflate blocks, `Mode => Dynamic`
+emits dynamic-Huffman Deflate blocks, and `Mode => Auto` uses the same deterministic block-local
+Stored/Fixed/Dynamic size-scoring policy as wrapped streaming compression. Raw output has no zlib
+CMF/FLG header, no Adler-32 footer, no gzip header, no gzip CRC32 trailer, and no gzip ISIZE
+trailer. `Deflate_Raw_File` provides the same Stored/Fixed/Dynamic/Auto behavior for files.
+`Deflate` and `Deflate_File` remain
 zlib-wrapped, and `GZip`/`GZip_File` remain gzip-wrapped.
 
 `ZIP` and `ZIP_File` emit deterministic single-entry ZIP archives with Stored
@@ -1039,11 +1045,11 @@ truncated, unsupported, or validation-failed compressed data. See
 
 ## Streaming compression API
 
-The frozen compression-side streaming output contract covers zlib-wrapped and
-gzip-wrapped stored Deflate blocks, fixed-Huffman Deflate blocks,
-dynamic-Huffman Deflate blocks, and Auto-selected blocks. Supported headers are
-`Header => Default`, `Header => Zlib_Header`, and `Header => GZip` with
-`Mode => Stored`, `Mode => Fixed`, `Mode => Dynamic`, or `Mode => Auto`.
+`Deflate_Init` supports zlib, gzip, and raw Deflate output. Each format
+supports `Mode => Stored`, `Fixed`, `Dynamic`, or `Auto`. Choose
+`Header => Zlib_Header` or `Default` for zlib, `GZip` for gzip, or
+`Raw_Deflate` for Deflate blocks without a wrapper or trailer.
+
 `Mode => Auto` is deterministic and block-local: each buffered block is scored
 as Stored, Fixed, and, for levels 2 through 9, Dynamic before any bytes for that
 block are emitted. The smallest valid candidate is emitted, with equal scores
@@ -1144,13 +1150,14 @@ package.
 
 ## Wrapper contract
 
-One-shot `Inflate`, `Inflate_Auto`, and `Inflate_With_Header` with
-`Header => Default` perform lightweight wrapper auto-detection. Concrete
-headers remain wrapper-strict: `Zlib_Header` accepts only zlib-wrapped input,
-`GZip` accepts only gzip input, and `Raw_Deflate` accepts only raw Deflate
-input. Gzip input accepts concatenated members unless the caller passes
-`GZip_Mode => Single_Member`.
-Streaming inflate and compression keep `Default` as their zlib wrapper default.
+`Inflate` and `Inflate_Auto` detect zlib, gzip, or raw Deflate input.
+`Inflate_With_Header` and streaming `Inflate_Init` use the same detection
+with `Header => Default`. A concrete header (`Zlib_Header`, `GZip`, or
+`Raw_Deflate`) accepts only the selected format. Gzip decoding accepts
+concatenated members unless you select `GZip_Mode => Single_Member`.
+
+For streaming compression, `Deflate_Init` uses `Zlib_Header` when you omit
+`Header` or pass `Header => Default`.
 
 `Inflate_Limited (Input, Header, Max_Output_Bytes, Status)` decodes like
 `Inflate_With_Header` but stops once the decoded bytes would exceed
@@ -1171,9 +1178,14 @@ Decoded := Zlib.Inflate_With_Header (Input, Zlib.GZip, Status);
 Decoded := Zlib.Inflate_With_Header (Input, Zlib.Raw_Deflate, Status);
 ```
 
-The `Deflate_*`, `Deflate`, and matching `Deflate_*_File` APIs produce
-zlib-wrapped streams. `GZip` and `GZip_File` produce gzip-wrapped streams. No
-one-shot API produces raw Deflate output.
+| Output format | One-shot compression | File compression | Streaming `Header` |
+| --- | --- | --- | --- |
+| zlib | `Deflate` | `Deflate_File` | `Zlib_Header` or `Default` |
+| gzip | `GZip` | `GZip_File` | `GZip` |
+| raw Deflate | `Deflate_Raw` | `Deflate_Raw_File` | `Raw_Deflate` |
+
+`Deflate_Stored`, `Deflate_Fixed`, `Deflate_Dynamic`, and their file helpers
+also emit zlib-wrapped streams.
 
 ## Streaming compression public API
 
@@ -1187,10 +1199,9 @@ Streaming compression is exposed only through the root `Zlib` package:
 - `Compress_Stream_End`
 - `Compress_Close`
 
-`Deflate_Init` opens or resets a compression filter. It accepts a
-`Header_Type` and `Compression_Mode`. Supported zlib/gzip compression wrappers
-are `Default`, `Zlib_Header`, and `GZip`. `Default` means exactly
-`Zlib_Header`. `Raw_Deflate` supports `Mode => Stored`, `Mode => Fixed`, `Mode => Dynamic`, and `Mode => Auto`.
+`Deflate_Init` opens or resets a compression filter. Select the output
+format with `Header` as shown in the [wrapper table](#wrapper-contract).
+Use `Mode` to choose a block strategy or `Level` to set compression effort.
 
 `Compress` feeds uncompressed input and emits compressed output. `In_Last` is
 the last consumed input index. `Out_Last` is the last produced output index.
@@ -1212,7 +1223,9 @@ compression consumers.
 
 ## Raw dynamic compression note
 
-Raw_Deflate compression now supports `Stored`, `Fixed`, `Dynamic`, and `Auto`. Raw output is Deflate block data only: it has no zlib header, no Adler-32 footer, no gzip header, no CRC32 trailer, and no ISIZE trailer. Raw `Auto` uses the same deterministic block-local policy as zlib/gzip Auto. `Deflate_*` APIs remain zlib-wrapped, and `GZip*` APIs remain gzip-wrapped.
+`Raw_Deflate` supports `Stored`, `Fixed`, `Dynamic`, and `Auto`. Raw output contains only Deflate
+blocks. `Auto` uses the same block-local policy for all three formats. `Deflate` and
+`Deflate_File` emit zlib streams. `GZip` and `GZip_File` emit gzip streams.
 
 ## Raw one-shot bridge
 
@@ -1247,7 +1260,30 @@ same one-shot lightweight wrapper discrimination.
 
 ## Raw Deflate release hardening
 
-Raw Deflate compression is release-hardened by `zlib_raw_release_tests`, `zlib_raw_cross_wrapper_conformance_tests`, the raw examples, and the raw tools. Raw Deflate inflate convenience APIs are covered by `zlib_inflate_raw_api_tests`. The contract remains unchanged: `Deflate_*` APIs emit zlib-wrapped streams, `GZip*` APIs emit gzip-wrapped streams, `Deflate_Raw*` APIs emit raw Deflate blocks only, `Inflate_Raw*` APIs consume raw Deflate payloads only, `Seven_Zip_Stored*` APIs emit Copy-coder `.7z` archives including header-only directory entries and solid stored file-list archives with no-stream directory entries, `Seven_Zip_Deflate*` APIs emit Deflate `.7z` archives, `Seven_Zip_BZip2*` APIs emit BZip2 `.7z` archives, `Seven_Zip_LZMA*` APIs emit LZMA `.7z` archives, `Seven_Zip_LZMA2*` APIs emit LZMA2 `.7z` archives with valid compressed or uncompressed chunks, `Seven_Zip_Filtered` emits single-entry compressed filtered `.7z` archives, `Seven_Zip_Method_Graph` emits low-level single-entry non-encrypted method-graph `.7z` containers from caller-supplied packed stream bytes, `Extract_Seven_Zip*` APIs extract those supported native 7z layouts including LZMA2 reset/properties, state-reset, state-continuing chunks, native PPMd empty/repeated-symbol/root-symbol/periodic-prefix, stock-7z multi-block streams with LZMA encoded headers, stock-7z no-stream empty-file entries, stock-7z BCJ+PPMd filter chains, and BCJ2 graphs with Copy, PPMd, or supported main pre-coders, `Seven_Zip_PPMd`, `Seven_Zip_PPMd_File`, and `Seven_Zip_PPMd_Files` emit native PPMd 7z archives for this crate's extractor without calling local `7z`, ZIP BZip2, ZIP-LZMA streams, and Zstandard creation and unencrypted extraction for classic and ZIP64 metadata are in-process, `ZIP`/`ZIP_File`/`ZIP_Files` emit ZIP archives, `Inflate`, `Inflate_Auto`, `Inflate_With_Header` with `Header => Default`, and streaming `Inflate_Init` with `Header => Default` auto-detect zlib/gzip/raw input, gzip input accepts concatenated members unless `GZip_Mode => Single_Member` is requested, and concrete inflate modes remain wrapper-strict. `Auto` remains deterministic and block-local.
+Raw Deflate compression is release-hardened by `zlib_raw_release_tests`,
+`zlib_raw_cross_wrapper_conformance_tests`, the raw examples, and the raw tools. Raw Deflate
+inflate convenience APIs are covered by `zlib_inflate_raw_api_tests`. The contract remains
+unchanged: `Deflate` and `Deflate_File` emit zlib-wrapped streams, `GZip*` APIs emit gzip-wrapped
+streams, `Deflate_Raw*` APIs emit raw Deflate blocks only, `Inflate_Raw*` APIs consume raw
+Deflate payloads only, `Seven_Zip_Stored*` APIs emit Copy-coder `.7z` archives including
+header-only directory entries and solid stored file-list archives with no-stream directory
+entries, `Seven_Zip_Deflate*` APIs emit Deflate `.7z` archives, `Seven_Zip_BZip2*` APIs emit
+BZip2 `.7z` archives, `Seven_Zip_LZMA*` APIs emit LZMA `.7z` archives, `Seven_Zip_LZMA2*` APIs
+emit LZMA2 `.7z` archives with valid compressed or uncompressed chunks, `Seven_Zip_Filtered`
+emits single-entry compressed filtered `.7z` archives, `Seven_Zip_Method_Graph` emits low-level
+single-entry non-encrypted method-graph `.7z` containers from caller-supplied packed stream
+bytes, `Extract_Seven_Zip*` APIs extract those supported native 7z layouts including LZMA2
+reset/properties, state-reset, state-continuing chunks, native PPMd
+empty/repeated-symbol/root-symbol/periodic-prefix, stock-7z multi-block streams with LZMA encoded
+headers, stock-7z no-stream empty-file entries, stock-7z BCJ+PPMd filter chains, and BCJ2 graphs
+with Copy, PPMd, or supported main pre-coders, `Seven_Zip_PPMd`, `Seven_Zip_PPMd_File`, and
+`Seven_Zip_PPMd_Files` emit native PPMd 7z archives for this crate's extractor without calling
+local `7z`, ZIP BZip2, ZIP-LZMA streams, and Zstandard creation and unencrypted extraction for
+classic and ZIP64 metadata are in-process, `ZIP`/`ZIP_File`/`ZIP_Files` emit ZIP archives,
+`Inflate`, `Inflate_Auto`, `Inflate_With_Header` with `Header => Default`, and streaming
+`Inflate_Init` with `Header => Default` auto-detect zlib/gzip/raw input, gzip input accepts
+concatenated members unless `GZip_Mode => Single_Member` is requested, and concrete inflate modes
+remain wrapper-strict. `Auto` remains deterministic and block-local.
 
 ## Gzip metadata API
 

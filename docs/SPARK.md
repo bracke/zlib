@@ -85,6 +85,11 @@ Additional internal packages in the proof boundary:
 - `Zlib.Fuzzing`, covering deterministic fuzz-result acceptance/equality predicates and the bounded internal
   hexadecimal nibble formatter used by fuzz summaries.
 
+`Compression_Filter_Type` exposes its scalar state to the SPARK helpers above.
+The private `Scratch_Storage` package hides the controlled buffer owner behind a
+limited private type. Allocation, buffer access, explicit release on close and
+automatic finalization remain outside SPARK.
+
 The compression, decompression, file, stream, gzip metadata parsing, fixed-Huffman emission, full token scoring,
 full Huffman table construction, full 7z FilesInfo property parsing, branch/Delta filter transforms, and fuzz input
 generation/execution internals remain ordinary Ada for now.

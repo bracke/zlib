@@ -132,7 +132,7 @@ For complete runnable versions, see:
 Raw Deflate compression is release-hardened by `zlib_raw_release_tests`,
 `zlib_raw_cross_wrapper_conformance_tests`, the raw examples, and the raw tools.
 Raw Deflate inflate convenience APIs are covered by `zlib_inflate_raw_api_tests`.
-The contract remains unchanged: `Deflate_*` APIs emit zlib-wrapped streams, `GZip*`
+The contract remains unchanged: `Deflate` and `Deflate_File` emit zlib-wrapped streams, `GZip*`
 APIs emit gzip-wrapped streams, `Deflate_Raw*` APIs emit raw Deflate blocks only,
 `Inflate_Raw*` APIs consume raw Deflate payloads only, native `Seven_Zip_*` APIs
 emit/extract supported Copy and Deflate 7z layouts, `ZIP`/`ZIP_File`/`ZIP_Files`

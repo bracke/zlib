@@ -36,7 +36,7 @@ discriminate zlib, gzip, and raw Deflate. Gzip input accepts concatenated
 members unless `GZip_Mode => Single_Member` is requested. `Inflate_Raw` is
 raw-only, concrete `Inflate_With_Header` and `Inflate_Init` modes remain
 wrapper-strict, and streaming compression `Default` means `Zlib_Header`.
-`Deflate_*` APIs emit zlib-wrapped streams, `GZip*` APIs emit gzip-wrapped
+`Deflate` and `Deflate_File` emit zlib-wrapped streams, `GZip*` APIs emit gzip-wrapped
 streams, and `Deflate_Raw*` APIs emit raw Deflate bytes only.
 
 ## Maintenance policy

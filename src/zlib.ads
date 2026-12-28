@@ -3503,10 +3503,21 @@ private
       Dynamic_Bits : Dynamic_Bit_Buffer;
    end record;
    type Scratch_Access is access Compression_Scratch;
-   type Scratch_Owner is new Ada.Finalization.Limited_Controlled with record
-      Data : Scratch_Access;
-   end record;
-   overriding procedure Finalize (Owner : in out Scratch_Owner);
+
+   --  SPARK helpers inspect the filter's scalar state only. Hide controlled
+   --  storage behind a limited view so they can still use the full filter.
+   package Scratch_Storage with SPARK_Mode => On is
+      type Scratch_Owner is tagged limited private;
+      function Data (Owner : Scratch_Owner) return Scratch_Access with SPARK_Mode => Off, Inline;
+      procedure Ensure_Allocated (Owner : in out Scratch_Owner) with SPARK_Mode => Off;
+      procedure Release (Owner : in out Scratch_Owner) with SPARK_Mode => Off;
+   private
+      pragma SPARK_Mode (Off);
+      type Scratch_Owner is new Ada.Finalization.Limited_Controlled with record
+         Buffer : Scratch_Access;
+      end record;
+      overriding procedure Finalize (Owner : in out Scratch_Owner);
+   end Scratch_Storage;
 
    type Stored_Compress_State is
      (Need_Zlib_Header_0,
@@ -3570,7 +3581,7 @@ private
       Mode                 : Compression_Mode := Auto;
       Level                : Compression_Level := Default_Level;
       Stored_Next          : Stored_Compress_State := Need_Zlib_Header_0;
-      Scratch              : Scratch_Owner;
+      Scratch              : Scratch_Storage.Scratch_Owner;
       Block_Count          : Natural := 0;
       Data_Index           : Natural := 0;
       Current_Final        : Boolean := False;

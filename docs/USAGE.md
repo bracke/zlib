@@ -51,7 +51,7 @@ that require the safest compatibility path may continue using `Deflate_Stored`.
 `GZip` writes a deterministic minimal gzip member using stored, fixed-Huffman,
 dynamic-Huffman, or `Auto` mode. The default gzip header is fixed and minimal; optional metadata fields are
 emitted only through explicit metadata overloads. The trailer contains CRC32 and ISIZE for the uncompressed input.
-`Deflate_*` APIs remain zlib-wrapped.
+`Deflate` and `Deflate_File` remain zlib-wrapped.
 
 ## File helpers
 
@@ -71,7 +71,7 @@ Deflate payloads that have no zlib/gzip wrapper and no trailer checksum.
 One-shot `Inflate` and `Inflate_With_Header` with `Header => Default` use the
 same wrapper discrimination for complete zlib, gzip, or raw Deflate buffers.
 Gzip input accepts concatenated members by default; concrete one-shot and
-streaming headers remain wrapper-strict. `Deflate_*` APIs continue
+streaming headers remain wrapper-strict. `Deflate` and `Deflate_File` continue
 to produce zlib-wrapped output, while `GZip`/`GZip_File` produce gzip-wrapped
 output.
 
