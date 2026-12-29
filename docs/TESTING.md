@@ -28,18 +28,20 @@ Validation must use the Alire GNAT 15 toolchain. The crate manifests require
 system `gnat*`, `gnatprove`, or `gprbuild` for validation; they may resolve to
 an older compiler outside Alire.
 
+Build each crate to generate its Alire configuration, then run the aggregate checklist.
+
 ```sh
+set -e
 alr build
 alr exec -- gnatls --version
-alr exec -- gnatprove -P zlib.gpr --level=4
-alr test
-alr exec -- gprbuild -P zlib.gpr
-(cd tests && alr build && ./bin/tests)
+(cd tests && alr build)
 (cd examples && alr build)
 (cd tools && alr build)
-./tools/bin/smoke_test
 ./tools/bin/check_all
 ```
+
+For a focused proof run, use `alr exec -- gnatprove -P zlib.gpr --level=4`.
+For the development tests alone, use `(cd tests && alr build && ./bin/tests)`.
 
 The Ada smoke test must exercise `Deflate_Stored_File`, `Deflate_Fixed_File`,
 and `Deflate_Dynamic_File` through `Inflate_File` so the command-line wrappers remain
@@ -259,8 +261,7 @@ The public examples and tools must compile, and the smoke test must exercise bot
 ```sh
 (cd examples && alr build)
 (cd tools && alr build)
-./tools/bin/smoke_test
-tools/bin/check_all
+./tools/bin/check_all
 ```
 
 ## Raw cross-wrapper conformance tests
@@ -388,8 +389,7 @@ Release verification also builds examples and tools and runs the smoke tests:
 ```sh
 (cd examples && alr build)
 (cd tools && alr build)
-./tools/bin/smoke_test
-tools/bin/check_all
+./tools/bin/check_all
 ```
 
 ## Gzip metadata coverage
@@ -837,9 +837,9 @@ It runs the packaged tests and a fresh consumer with temporary local pins.
 The root release manifest stays unchanged. After publication, also run the
 index-only consumer check below.
 
-The [release workflow](../.github/workflows/release.yml) accepts manual runs
-and tags matching `v*`. A tag must match the manifest version exactly, for
-example `v0.1.0`. After verification the workflow uploads the archive and
+The [release workflow][yml] accepts manual runs and tags matching `v*`.
+A tag must match the manifest version exactly, for example `v0.1.0`.
+After verification the workflow uploads the archive and
 checksum together as a GitHub Actions artifact named `zlib-source-<commit>`.
 Creating a GitHub release and submitting to Alire remain manual steps.
 
@@ -870,3 +870,5 @@ Worker ceilings are 128 KiB caller stack, 1 MiB caller secondary stack,
 64 KiB child stack, 256 KiB child secondary stack (192 KiB for XZ) and 64 MiB tracked heap.
 The checker rejects missing scenarios, changed statuses and retained allocations.
 These thresholds apply only to the measured fixtures.
+
+[yml]: https://github.com/bracke/zlib/blob/af6365e343f87bf10601ba719c89fd11c171e6e5/.github/workflows/release.yml

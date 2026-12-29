@@ -33,8 +33,9 @@ the [resource inventory](CODEC_RESOURCES.md).
 
 ### 2. Run external compatibility and compressed TAR checks in CI
 
-- [x] Extend the Linux [workflow](../.github/workflows/ci.yml) with the
-  reference tools used by the codec scripts, including 7-Zip, XZ Utils,
+- [x] Extend the Linux
+  [workflow](https://github.com/bracke/zlib/blob/af6365e343f87bf10601ba719c89fd11c171e6e5/.github/workflows/ci.yml)
+  with the reference tools used by the codec scripts, including 7-Zip, XZ Utils,
   LZ4, Brotli and bsdtar. Print versions and fail if a required tool is
   missing. Run the following after building the tools, with out-of-scope
   cases excluded from the CI selection.
@@ -176,18 +177,17 @@ a later major version deliberately changes the contract.
 
 Internal implementation changes should prefer behavioral tests over byte-exact
 fixture rewrites. Byte identity should only be asserted where the public API or a
-fixture explicitly promises it. The ordinary validation gate is:
+fixture explicitly promises it. Follow the [validation commands](TESTING.md#main-commands)
+to build the crates and run the aggregate checklist. It includes the smoke test
+and the `check_zlib` contract checks.
 
 ```sh
 set -e
 alr build
 alr exec -- gnatls --version
-alr exec -- gprbuild -P zlib.gpr
-(cd tests && alr build && ./bin/tests)
+(cd tests && alr build)
 (cd examples && alr build)
 (cd tools && alr build)
-./tools/bin/smoke_test
-(cd check_zlib && alr build && ./bin/check_zlib)
 ./tools/bin/check_all
 ```
 

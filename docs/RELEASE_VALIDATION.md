@@ -4,7 +4,20 @@ This record covers local Linux x86-64 runs for the [six roadmap milestones](ROAD
 The working version remains 0.1.0-dev. The candidate uses Alire 2.1.0 and GNAT 15.2.
 RISC-V is excluded from the release criteria. Public Alire publication remains pending.
 
-## Review of the candidate after c114624
+## Validated candidate at af6365e
+
+All six jobs in [GitHub Actions run 52598640014](https://github.com/bracke/zlib/actions/runs/52598640014)
+passed for [commit af6365e](https://github.com/bracke/zlib/commit/af6365e343f87bf10601ba719c89fd11c171e6e5)
+on `release/0.1.0-candidate`. The run covered the Linux release checklist, Linux
+resource checks, compressed TAR adapters, Windows, Intel macOS and Apple silicon macOS.
+
+The local source archive rebuilt from that clean commit matched the tested package
+byte for byte. Its SHA-256 applies only to that build. Documentation changes also
+change the archive digest. Verify each rebuild against its own `SHA256SUMS`.
+
+```text
+4754843b91fcf698e4f3bddce4f7649f442663021849b40090f0a8fb7b41c42c  zlib-0.1.0.tar.gz
+```
 
 The [Linux checklist for c114624](https://github.com/bracke/zlib/actions/runs/52591918799)
 failed because the local package test used a parent traversal forbidden by `check_zlib`.
@@ -28,9 +41,8 @@ confirmed that XZ index and checkpoint writes rejected a hard link, a symbolic
 link and a parent-directory alias of the source. The [paired benchmark](BENCHMARKS.md#candidate-review-after-c114624)
 passed the performance checks.
 
-For the exact release revision use the CI run for its commit. The
-[package workflow](../.github/workflows/release.yml) records the source commit
-and SHA-256 together. Reproduce the archive and consumer tests using the
+The [package workflow][yml] records the source commit and SHA-256 together.
+Reproduce the archive and consumer tests using the
 [release package instructions](TESTING.md#release-source-archive).
 
 ## Earlier validated candidate at 565952a
@@ -52,7 +64,7 @@ identifies that exact archive, including its release manifest. Regenerate the ch
 Verify the local copy from the repository root with
 `(cd obj/release-candidate && sha256sum -c SHA256SUMS)`.
 
-## Build and public API
+### Build and public API
 
 The clean build used a source snapshot including new sources, tests, examples, adapters and audit
 scripts, with separate sibling checkouts for CryptoLib and Project Tools. Generated object files,
@@ -86,7 +98,7 @@ from `/dev/zero` with the input capped at that length. Brotli used quality 1
 and XZ used preset 0 with 4 MiB blocks. Each run checked every byte,
 the exact 64-bit output limit, the delivered count and the final status.
 
-## External comparisons
+### External comparisons
 
 The Linux checks used 7-Zip 23.01, Info-ZIP zip 3.0 and unzip 6.00, gzip 1.12, bzip2 1.0.8,
 XZ Utils 5.4.5, Zstandard 1.5.5, Brotli 1.1.0, LZ4 1.9.4 and bsdtar 3.7.2.
@@ -101,7 +113,7 @@ XZ Utils 5.4.5, Zstandard 1.5.5, Brotli 1.1.0, LZ4 1.9.4 and bsdtar 3.7.2.
 - The compressed TAR adapter suite passed with Tarlib 0.1.0 and Hostkit 0.2.0-dev. All four
   wrappers recovered the same 131,584-byte TAR stream, also checked with GNU tar.
 
-## Resources and throughput
+### Resources and throughput
 
 The [heap sweep](HEAP_USAGE.md) finished 84 successful cases and 1,053 allocation refusals
 with zero tracked live bytes. The [worker matrix](worker_usage.csv) covered 52 scenarios,
@@ -150,3 +162,5 @@ after the XZ change passed the paired performance checks. After two noisy runs, 
 averaged 85% idle during the final run. Median paired throughput ratios were 0.991
 for encoding and 1.018 for decoding. Encoding was faster in 23 of 52 cases and
 decoding in 30 of 52.
+
+[yml]: https://github.com/bracke/zlib/blob/af6365e343f87bf10601ba719c89fd11c171e6e5/.github/workflows/release.yml

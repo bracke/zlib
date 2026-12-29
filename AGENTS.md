@@ -32,8 +32,9 @@ reading and writing, and other archive readers.
   [the Zstandard API](docs/API.md#zstandard-streaming).
 - Keep XZ history across LZMA2 chunks within each independent block. Preserve
   ordered callbacks and the combined memory limits for parallel decoding.
-  Indexed reads verify stream metadata and selected blocks. Default v3/v4
-  sidecar loading and saved checkpoint range reads fingerprint the full source.
+  Indexed reads verify stream metadata and selected blocks. Default loading of
+  v3–v5 sidecars and saved checkpoint range reads fingerprint the full source.
+  Version 5 also checks each accessed page of block records on demand.
   Keep trusted loading restricted to immutable sources. Version 2 checkpoints contain private
   decoder state. Preserve their wire format across builds. Version 3 checkpoint
   directories store sparse snapshots and source fingerprints. Keep unchecked

@@ -238,8 +238,9 @@ independent LZ4, all 15 Brotli windows and transformed dictionary references. Th
   versions and skipped interoperability cases separately from passing cases.
   Keep runtime codecs pure Ada and external tools optional for consumers.
 - [x] Update public GNATdoc, API and format guides, examples and discovery
-  documents following [AGENTS.md](../AGENTS.md). Mark support only after tests pass.
-- [x] Run the [validation sequence](../AGENTS.md#build-and-validation) with
+  documents following the [documentation checks](TESTING.md#documentation-completeness-checks).
+  Mark support only after tests pass.
+- [x] Run the [validation sequence](TESTING.md#main-commands) with
   GNAT 15, including level-4 GNATprove and the release suite with stack checks.
   Follow [stack](STACK_USAGE.md) and [heap](HEAP_USAGE.md) checks for memory
   changes. Record the results and remaining restrictions before closing a phase.
