@@ -2,7 +2,6 @@ with Ada.Directories;
 with Ada.Streams; use Ada.Streams;
 with Ada.Streams.Stream_IO; use Ada.Streams.Stream_IO;
 with AUnit.Assertions; use AUnit.Assertions;
-with Project_Tools.Files;
 with Zlib;
 
 package body Zlib_Inflate_Raw_Api_Tests is
@@ -80,13 +79,13 @@ package body Zlib_Inflate_Raw_Api_Tests is
      (Path : String;
       Data : Zlib.Byte_Array)
    is
-      Content : String (1 .. Data'Length);
+      File : SIO.File_Type;
+      Content : constant Stream_Element_Array (1 .. Stream_Element_Offset (Data'Length))
+        with Import, Address => Data'Address;
    begin
-      for I in Data'Range loop
-         Content (Content'First + (I - Data'First)) :=
-           Character'Val (Data (I));
-      end loop;
-      Project_Tools.Files.Write_Raw_File (Path, Content);
+      SIO.Create (File, SIO.Out_File, Path);
+      SIO.Write (File, Content);
+      SIO.Close (File);
    end Write_File;
 
    function Read_File (Path : String) return Zlib.Byte_Array is

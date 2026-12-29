@@ -1,3 +1,4 @@
+with Ada.Environment_Variables;
 with Ada.Command_Line;
 with Ada.Directories;
 with Ada.Exceptions;
@@ -962,9 +963,10 @@ begin
    Ensure_Clean_Directory (Work_Root);
 
    declare
-      RISCV_Supported : constant Boolean := Seven_Zip_Supports_RISCV;
+      Include_RISCV : constant Boolean := Ada.Environment_Variables.Value ("ZLIB_CHECK_RISCV", "1") /= "0";
+      RISCV_Supported : constant Boolean := Include_RISCV and then Seven_Zip_Supports_RISCV;
    begin
-      if not RISCV_Supported then
+      if Include_RISCV and then not RISCV_Supported then
          Skip ("7z RISCV method not available; RISC-V stock interop not run");
       end if;
 
@@ -983,13 +985,13 @@ begin
          if Corpus /= Empty_Corpus then
             declare
                Data : constant Zlib.Byte_Array :=
-                 (if Corpus = Code_Corpus then RISCV_Payload else Payload (Corpus));
+                 (if Include_RISCV and then Corpus = Code_Corpus then RISCV_Payload else Payload (Corpus));
             begin
                for Case_Name in Filter_Case loop
                   if Case_Name /= RISCV_LZMA or else RISCV_Supported then
                      Check_Filter_Our_To_7z (Case_Name, Corpus, Data);
                      Check_Filter_7z_To_Our (Case_Name, Corpus, Data);
-                  else
+                  elsif Include_RISCV then
                      Skips := Skips + 2;
                   end if;
                end loop;

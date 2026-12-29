@@ -4,7 +4,7 @@ set -eu
 probe=obj/audit/stack_audit/measure_stack
 echo operation,pattern,plain_bytes,zstd_level,task_stack_bytes,secondary_stack_bytes
 for size in 65536 1048576; do
-    for op in idle deflate_one deflate_store inflate_one gzip_one gunzip_one raw_one \
+    for op in idle alone_encode alone_decode deflate_one deflate_store inflate_one gzip_one gunzip_one raw_one \
               deflate_filter inflate_filter deflate_chunked inflate_chunked \
               zstd_one unzstd_one zstd_callback unzstd_callback zstd_resumable unzstd_resumable \
               zstd_into unzstd_into zstd_arena unzstd_arena; do

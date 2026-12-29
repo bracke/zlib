@@ -428,6 +428,9 @@ package body Zlib_Seven_Zip_Filter_Tests is
       end Check_Unknown;
    begin
       Check ("Copy", [1 => 16#00#], 1, 1, Seven_Zip_Copy);
+      Check ("Swap2", [2, 3, 2], 3, 19, Seven_Zip_Swap2_Method);
+      Check ("Swap4", [2, 3, 4], 3, 20, Seven_Zip_Swap4_Method);
+      Check ("Deflate64", [16#04#, 16#01#, 16#09#], 3, 18, Seven_Zip_Deflate64_Method);
       Check ("Deflate", [16#04#, 16#01#, 16#08#], 3, 2, Seven_Zip_Deflate_Method);
       Check ("BZip2", [16#04#, 16#02#, 16#02#], 3, 3, Seven_Zip_BZip2_Method);
       Check ("LZMA", [16#03#, 16#01#, 16#01#], 3, 4, Seven_Zip_LZMA_Method);

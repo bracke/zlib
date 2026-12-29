@@ -2,7 +2,6 @@ with Ada.Unchecked_Deallocation;
 
 with Interfaces;
 
-with Zlib.BZip2_Bit_Writer;
 with Zlib.BZip2_BWT;
 with Zlib.BZip2_CRC;
 with Zlib.BZip2_Lengths;
@@ -462,33 +461,20 @@ package body Zlib.BZip2_Encoder is
          Status := Invalid_Block_Type;
    end Encode_Block;
 
-   function Encode
-     (Plain  : Byte_Array;
-      Level  : Level_Range := 9;
-      Status : out Status_Code) return Byte_Array
+   procedure Write_Blocks
+     (W : in out BZip2_Bit_Writer.Writer; Plain : Byte_Array; Level : Level_Range;
+      Combined : in out Interfaces.Unsigned_32; Status : out Status_Code)
    is
-      W : Writer.Writer;
-
       --  bzip2 keeps a small margin below the nominal block size, because the
       --  run-length coder may emit up to five bytes for one input run.
       Limit : constant Positive := Level * 100_000 - 19;
 
       Block    : Byte_Buffer_Access;
       Filled   : Natural;
-      Combined : Interfaces.Unsigned_32 := 0;
       Position : Natural;
    begin
       Status := Ok;
       Block := new Byte_Array (0 .. Limit - 1);
-      Writer.Reset (W);
-
-      --  "BZh" and the level digit.
-      Writer.Write_Bits (W, 16#42#, 8);
-      Writer.Write_Bits (W, 16#5A#, 8);
-      Writer.Write_Bits (W, 16#68#, 8);
-      Writer.Write_Bits
-        (W, Interfaces.Unsigned_32 (Character'Pos ('0') + Level), 8);
-
       Position := Plain'First;
 
       while Position <= Plain'Last loop
@@ -545,7 +531,7 @@ package body Zlib.BZip2_Encoder is
                Encode_Block (W, Block (0 .. Filled - 1), Block_CRC, Status);
                if Status /= Ok then
                   Free (Block);
-                  return [1 .. 0 => 0];
+                  return;
                end if;
 
                Combined := Zlib.BZip2_CRC.Combine (Combined, Block_CRC);
@@ -553,25 +539,54 @@ package body Zlib.BZip2_Encoder is
          end;
       end loop;
 
-      Writer.Write_Bits (W, End_Magic_High, 24);
-      Writer.Write_Bits (W, End_Magic_Low, 24);
-      Writer.Write_Bits (W, Combined, 32);
-      Writer.Flush (W);
-
       Free (Block);
-      Status := Ok;
-      return Writer.To_Array (W);
-
    exception
       --  A memory limit is not a data, method or file error.
       when Storage_Error =>
          Free (Block);
          Status := Insufficient_Memory;
-         return [1 .. 0 => 0];
       when others =>
          Free (Block);
          Status := Invalid_Block_Type;
-         return [1 .. 0 => 0];
+   end Write_Blocks;
+
+   procedure Finish (W : in out BZip2_Bit_Writer.Writer; Combined : Interfaces.Unsigned_32) is
+   begin
+      Writer.Write_Bits (W, End_Magic_High, 24);
+      Writer.Write_Bits (W, End_Magic_Low, 24);
+      Writer.Write_Bits (W, Combined, 32);
+      Writer.Flush (W);
+
+   end Finish;
+
+   function Encode
+     (Plain  : Byte_Array;
+      Level  : Level_Range := 9;
+      Status : out Status_Code) return Byte_Array
+   is
+      W : Writer.Writer;
+
+      Combined : Interfaces.Unsigned_32 := 0;
+   begin
+      Writer.Reset (W);
+
+      --  "BZh" and the level digit.
+      Writer.Write_Bits (W, 16#42#, 8);
+      Writer.Write_Bits (W, 16#5A#, 8);
+      Writer.Write_Bits (W, 16#68#, 8);
+      Writer.Write_Bits
+        (W, Interfaces.Unsigned_32 (Character'Pos ('0') + Level), 8);
+
+      Write_Blocks (W, Plain, Level, Combined, Status);
+      if Status /= Ok then
+         return [];
+      end if;
+      Finish (W, Combined);
+      return Writer.To_Array (W);
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+         return [];
    end Encode;
 
 end Zlib.BZip2_Encoder;

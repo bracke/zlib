@@ -1,3 +1,4 @@
+with Zlib.Seven_Zip_Properties;
 with Zlib.Heap_Bytes;
 with Ada.Streams; use Ada.Streams;
 with CryptoLib.Ciphers;
@@ -34,19 +35,13 @@ package body Zlib.Seven_Zip_AES is
       Salt             : Byte_Array;
       Num_Cycles_Power : Natural) return Byte_Array
    is
-      Storage : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Stream_Element_Offset (Password'Length) * 2);
-      Password_UTF16LE : Stream_Element_Array renames Storage.Data.all;
+      --  7z uses the same UTF-16LE conversion as filenames. The KDF
+      --  takes the exact password bytes without the name terminator.
+      Encoded : constant Byte_Array := Seven_Zip_Properties.UTF16LE (Password, Terminated => False);
    begin
-      Password_UTF16LE := [others => 0];
-      --  UTF-16LE encode the password (Latin-1 code points).
-      for I in Password'Range loop
-         Password_UTF16LE (Stream_Element_Offset (I - Password'First) * 2 + 1) :=
-           Stream_Element (Character'Pos (Password (I)));
-      end loop;
-
       return To_BA
         (CryptoLib.Macs.Seven_Zip_AES_SHA256_KDF
-           (Password_UTF16LE, To_SEA (Salt), Num_Cycles_Power));
+           (To_SEA (Encoded), To_SEA (Salt), Num_Cycles_Power));
    end Derive_Key;
 
    function Decrypt_CBC (Key, IV, Ciphertext : Byte_Array) return Byte_Array is

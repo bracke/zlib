@@ -4,6 +4,10 @@ This page maps common caller intent to the public `Zlib` declarations. It is a
 compact complement to `src/zlib.ads`; the spec remains the exact source of
 truth.
 
+`Seven_Zip_Compress_Graph` builds a connected non-encrypted 7z folder from plain bytes,
+including BCJ2 branches. `Seven_Zip_Method_Graph` accepts prepacked streams.
+`LZMA_Alone_Compress_Stream` writes unknown-size .lzma streams with an end marker.
+
 ## Import
 
 ```ada
@@ -40,9 +44,49 @@ synchronization.
 | untrusted input with a decoded-size bound | `Inflate_Limited (Input, Header, Max_Output_Bytes, Status)` |
 | explicit gzip single or multi-member | `Inflate_With_Header (Input, Header => GZip, GZip_Mode => ..., Status => Status)` |
 | raw Deflate payload | `Inflate_Raw (Input, Status)` |
+| Encode an LZ4 frame or Brotli stream | `LZ4_Compress (Input, Status)` or `Brotli_Compress (Input, Status)` |
+| Apply 64-bit transfer limits and a memory budget | `Process_Stream (Format, Encoding, Read, Consumer, Limits, Usage, Status)` |
+| Parallel raw Deflate | `Deflate_Raw_Stream (Read, Write, Status, Workers => 4, Max_Memory_Bytes => 33_554_432)` |
+| LZ4 dictionary | Pass `Preset => Data, Dictionary_ID => ID` on both encode and decode |
+| Additional ZIP writer methods | `ZIP_Shrink`, `ZIP_Reduce_1` through `ZIP_Reduce_4`, `ZIP_Implode`, `ZIP_Deflate64`, `ZIP_XZ`, `ZIP_Zstandard_Legacy` |
+| Restore ZIP and 7z attributes | File writers and extractors preserve timestamps, Unix modes and safe relative symbolic links where supported |
+| Swap 7z words | Use `Seven_Zip_Filter_Swap2` or `Seven_Zip_Filter_Swap4` with `Seven_Zip_Filtered` |
+| Trusted Linux backup | Set `Preserve_POSIX => True` on typed file-list writers. After extraction call `Restore_POSIX_Attributes` with the verified catalogue for ownership, user xattrs, ACLs and hard links |
+| Empty ZIP and 7z | Listing returns zero entries with `Ok`. Directory extraction writes nothing |
+| 7z Deflate64 | `Seven_Zip_Codec_Deflate64` for files or filters, `Seven_Zip_Graph_Deflate64` for packed input |
+| 7z password | Supply UTF-8 for encrypted headers and file data |
+| Use 7z names | Supply UTF-8 strings and reuse the exact name from listing for extraction |
+| Open prefixed ZIP, ZIP64 or 7z | Pass the complete image or file to the archive listing and extraction helpers |
+| Check 7z headers | `List_Seven_Zip_Entries` and `List_Seven_Zip_Volumes` report `Invalid_Checksum` for header CRC failures |
+| Create ZIP disks | `Split_ZIP_File (Source, New_Zip, Volume_Size, Status)` preserves prefixes and ZIP64 extensions. Allow space for the complete end records |
+| Read multipart 7z | `List_Seven_Zip_Volumes`, `Extract_Seven_Zip_Volumes_To_File` |
+| Split ZIP | `List_ZIP_File_Entries`, `Extract_ZIP_File_Entry_To_File`, `Extract_ZIP_File_To_Directory` |
+| Find numbered volumes or a CAB set | `Discover_Archive_Volumes (First_Path, Status)` |
+| Stream CAB | `Extract_CAB (Volume_Paths, Name, Consumer, Status, Limits)` |
+| CAB Store, MSZIP, Quantum or LZX | `Extract_CAB (Archive_Image, Entry_Name, Status)` |
+| RAR 4 or 5 | `List_Rar_File_Entries`, then `Extract_Rar_File_Entry` for Store, RAR 4.x LZ/PPMd or RAR5 versions 0 and 1 |
+| Split RAR or CAB | Pass an ordered `Text_Array` as `Volume_Paths` to either format's listing or extraction routine |
+| RAR5 links | File copies and hard links yield content. Symbolic links and junctions yield target text |
+| Intermediate disk space | Set `Archive_Limits.Max_Temporary_Bytes` for typed ZIP/7z writing, directory extraction and RAR staging, or `Max_Temporary_Bytes` for RAR extraction |
+| Password-protected RAR | Add `Password => Secret` to either RAR call |
+| WinZip AES-256 | `ZIP (Data, Name, ZIP_Deflate, Status, Password => Secret)` |
+| ZIP with PPMd8 | `ZIP (Input, Name, ZIP_PPMd, Status)` |
+| Stream LZ4, Brotli, XZ or BZip2 output | `Compress_Stream (Format, Read, Write, Status, Workers => 1)` |
+| Bound XZ decoding | Set `Max_Block_Bytes` and `Max_Index_Bytes` (includes padding and CRC32, minimum 8) |
+| XZ RISC-V at a halfword boundary | `XZ_LZMA2 (Data, [(XZ_RISCV, 1, 2)], XZ_CRC64, Status)` |
+| XZ at a branch origin | `XZ_LZMA2 (Data, [(XZ_ARM64, 1, 16#1000#)], XZ_CRC64, Status)` |
+| XZ with an integrity check | `XZ_LZMA2 (Input, XZ_SHA256, Status)` |
+| ZIP with Zstandard | `ZIP (Input, Name, ZIP_Zstandard, Status)` |
+| Mixed-method ZIP | `ZIP_Files (Paths, Target, Names, Status, Methods, Workers => 2)` |
+| Bound ZIP or 7z extraction | `Extract_Archive_To_Directory (Image, Dir, Password, Limits, Status)` |
 | LZ4 frame with per-block and total decoded limits | `LZ4 (Input, Status, Max_Output_Bytes)` |
 | bounded LZ4 file callback | `LZ4_File_To_Consumer (...)` |
 | one bounded Brotli stream with no trailing bytes | `Brotli (Input, Status, Max_Output_Bytes)` |
+| limit directory extraction | `Extract_Archive_File_To_Directory (Path, Dest, Password, Limits, Status)` |
+| parallel non-solid 7z | `Seven_Zip_Files (Paths, Target, Names, Codec, Status, Workers => 2, Cancel => Stop'Access)` |
+| linked LZ4 with checksum | `LZ4_Compress (Data, Status, (Linked_Blocks => True, Content_Checksum => True, others => <>))` |
+| write known-size .lzma | `LZMA_Alone_Compress (Input, Status)` |
+| LZMA-alone callbacks | `LZMA_Alone_Decompress_Stream (Read, Consumer, Max_Output_Bytes, Decoded_Size, Status)` |
 | bounded legacy LZMA-alone stream | `LZMA_Alone (Input, Status, Max_Output_Bytes)` |
 | bounded LZMA-alone file callback | `LZMA_Alone_File_To_Consumer (...)` |
 | zlib stream requiring preset dictionary | `Inflate_With_Dictionary (Input, Dictionary, Status)` |
@@ -53,7 +97,8 @@ input. Gzip input accepts concatenated members by default; concrete headers
 remain wrapper-strict.
 
 For ZIP and 7z directory extraction, pass a nonempty destination. All member
-paths are checked before the first write.
+paths are checked before the first write. Each normalized path must be
+unique and only directories may have children.
 
 ## One-shot compression
 
@@ -90,7 +135,7 @@ paths are checked before the first write.
 | file helper 7z output/extraction | `Seven_Zip_*_File`, `Extract_Seven_Zip_*_File`; dirs are header-only |
 | file-list 7z output/extraction | `Seven_Zip_*_Files`, `Extract_Seven_Zip_*_Files`; dirs are no-stream |
 
-Native 7z extraction covers the library Copy/Deflate/BZip2/LZMA/LZMA2 layouts,
+Native 7z extraction covers the library Copy/Deflate/Deflate64/BZip2/LZMA/LZMA2 layouts,
 selected solid/filter-chain layouts including standard zero-based,
 reverse-linear, reordered zero-based, and legacy one-based linear bind pairs
 and BCJ2 graphs with Copy or supported main pre-coders, and supported PPMd
@@ -199,10 +244,12 @@ Any one-shot operation reports `Insufficient_Memory` when the decoded result
 does not fit in available memory. This says nothing about the input; do not
 confuse it with `Unexpected_End_Of_Input`.
 
-An encrypted archive reports `Password_Required` when no password was given and
-`Invalid_Password` when the one given did not decrypt it. Neither is
-`Unsupported_Method`: the encryption is supported and the caller has something
-to do about it.
+Encrypted entries report `Password_Required` for a missing password.
+A failed verifier reports `Invalid_Password`. A wrong password may also
+surface as a checksum or decoding failure, particularly for RAR 4.x.
+For encrypted RAR data lacking both checks, `Allow_Unverified => True`
+permits delivery with no way to detect a wrong password. Independently
+verify those bytes before use.
 
 ## Streaming inflate lifecycle
 

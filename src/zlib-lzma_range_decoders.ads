@@ -5,7 +5,7 @@ package Zlib.LZMA_Range_Decoders is
    --  Support level: private internal implementation.
    --  Range-decoder helpers shared by LZMA and LZMA2 payload readers.
 
-   type Decoder is record
+   type Decoder (Source : access procedure (Value : out Byte; Success : out Boolean) := null) is limited record
       Code       : Interfaces.Unsigned_32 := 0;
       Range_Code : Interfaces.Unsigned_32 := Interfaces.Unsigned_32'Last;
       Pos        : Natural := 0;

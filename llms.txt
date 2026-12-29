@@ -12,6 +12,10 @@ with Zlib;
 Child packages are internal implementation details. `src/zlib.ads` is the
 public API source of truth.
 
+`Seven_Zip_Compress_Graph` builds a connected non-encrypted 7z folder from plain bytes,
+including BCJ2 branches. `Seven_Zip_Method_Graph` accepts prepacked streams.
+`LZMA_Alone_Compress_Stream` writes unknown-size .lzma streams with an end marker.
+
 ## Project goal and current status
 
 The headline goal is **full, pure-Ada 7z encode and decode** — read any standard
@@ -91,10 +95,32 @@ available, and encrypted wrong-password checks.
   `perl tools/compare_zstd_streams.pl`. See docs/BENCHMARKS.md for cross-decoding,
   memory, worker counts and dictionary benchmarks. Set `ZLIB_ZSTD_PORTABLE=true`
   to test portable codec paths on Linux x86-64.
+- `Process_Stream` applies Codec_Limits and reports Codec_Usage for the four callback formats.
+- `Deflate_Raw_Stream` accepts a worker count and preserves block history.
+- `Compress_Stream` and `Compress_File` encode LZ4, Brotli, XZ or BZip2.
+  See docs/API.md for callback decoders and parallel worker settings.
+- `LZ4_Compress`, `Brotli_Compress` and `XZ_LZMA2` encode arrays.
+- RAR extraction refuses unchecked encrypted data by default. `Allow_Unverified => True`
+  requires independent verification by the caller.
+- `Split_ZIP_File` creates ZIP disks and preserves catalogue order, prefixes and ZIP64 extensions. `Discover_Archive_Volumes` finds numbered parts and CAB sets.
+  `List_Seven_Zip_Volumes` and `Extract_Seven_Zip_Volumes_To_File` seek across parts.
+- LZ4 accepts `Preset` and `Dictionary_ID`. ZIP reads and writes Shrink, Reduce, Implode, XZ, legacy Zstandard and Deflate64, CAB reads Store, MSZIP, Quantum and LZX,
+  and RAR 4/5 readers support encrypted headers and members with `Password`.
+- ZIP, CAB and RAR accept ordered `Volume_Paths` or paths from `Discover_Archive_Volumes`. RAR5 links never traverse host paths.
+- `Max_Temporary_Bytes` limits RAR staging and ZIP/7z writing and directory extraction spools.
+- Typed ZIP writers accept `Password` for WinZip AES-256. 7z listing checks both header CRCs.
+  BCJ2 extraction supports connected merges and spools graph inputs.
+- `ZIP_Method` selects Stored, Deflate, BZip2, LZMA, Zstandard or PPMd8.
+  `Archive_Limits` bounds ZIP and 7z directory extraction and typed file-list writes.
+- `Seven_Zip_Files` supports parallel independent folders, limits and cancellation.
+- `LZMA_Alone_Decompress_Stream` supports bounded history and output callbacks.
+- Run `sh tools/check_codec_interop.sh` for optional reference tool checks.
+- tar_streams/ contains optional compressed TAR adapters for Tarlib.
 - `LZ4`: bounded one-shot native LZ4 frame decode;
   `LZ4_File_To_Consumer`: bounded file-to-callback facade
 - `Brotli`: bounded one-shot Brotli stream decode (RFC 7932, static
   dictionary included; large-window streams rejected)
+- `LZMA_Alone_Compress` writes a known-size .lzma image with a 64 KiB dictionary.
 - `LZMA_Alone`: bounded one-shot legacy LZMA-alone decode;
   `LZMA_Alone_File_To_Consumer`: bounded file-to-callback facade
 - `Deflate`, `Deflate_Stored`, `Deflate_Fixed`, `Deflate_Dynamic`: zlib output
@@ -120,6 +146,18 @@ available, and encrypted wrong-password checks.
   directory entries, and
   `Seven_Zip_PPMd_Files` emits independently packed native PPMd
   entries with generated-payload self-checks
+- ZIP and 7z directory extraction restores available modification times and
+  ordinary Unix permissions. Listing exposes mtime, ticks, mode, readonly and link.
+  File writers preserve source attributes and links. Extract into a private
+  directory. Only confined relative link targets are accepted.
+  Typed ZIP_Files and Seven_Zip_Files can set Preserve_POSIX on Linux.
+  Use Restore_POSIX_Attributes with a trusted catalogue after extraction.
+  Run sh tools/check_archive_attributes.sh after building tools on POSIX.
+- 7z Swap2 and Swap4 support filtered writing, graph descriptors and extraction.
+- Empty ZIP and 7z archives return empty catalogues with `Ok`.
+- 7z Deflate64 selectors are `Seven_Zip_Codec_Deflate64` and `Seven_Zip_Graph_Deflate64`.
+- 7z member names and passwords use UTF-8 strings. ZIP, ZIP64 and 7z readers accept
+  prefixed files and images. Encoded 7z headers can span multiple folders.
 - `Extract_Seven_Zip`, `Extract_Seven_Zip_Stored`: supported native 7z
   extraction, including supported PPMd mode-ladder streams, no-stream empty files, and
   BCJ+PPMd filter chains plus standard, reverse-linear, and reordered
@@ -163,13 +201,15 @@ Preferred repository validation:
 alr build
 alr exec -- gnatls --version
 alr exec -- gprbuild -P zlib.gpr
-cd tests && alr exec -- gprbuild -P tests.gpr
-cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-cd tools && alr build
+(cd tests && alr build && ./bin/tests)
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
-tools/bin/check_all
+./tools/bin/check_all
 ```
+
+Run `sh tools/check_reference_tools.sh` for the Linux reference comparisons.
+The optional compressed TAR crate has a separate check in `tar_streams/README.md`.
 
 If Ada tools are unavailable, report that and run static checks available in the
 environment.

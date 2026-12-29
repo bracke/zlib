@@ -30,6 +30,7 @@ project Tools is
       "fuzz_zstd_mutation.adb",
       "smoke_test.adb",
       "seven_zip_interop_check.adb",
+      "codec_interop_check.adb",
       "check_all.adb",
       "fuzz_inflate.adb",
       "fuzz_streaming_inflate.adb",

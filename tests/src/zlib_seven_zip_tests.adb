@@ -1,3 +1,4 @@
+with Zlib.Seven_Zip_Container;
 with Ada.Environment_Variables;
 with Ada.Directories;
 with Ada.Calendar;
@@ -256,7 +257,9 @@ package body Zlib_Seven_Zip_Tests is
       First_Data  : Zlib.Byte_Array;
       Second_Name : String;
       Second_Data : Zlib.Byte_Array;
-      Method      : Solid_Archive_Method := Solid_Copy_Method)
+      Method      : Solid_Archive_Method := Solid_Copy_Method;
+      Copy_Count  : Positive := 1;
+      Omit_First_CRC : Boolean := False)
       return Zlib.Byte_Array
    is
       Buffer       : Zlib.Byte_Array (1 .. 512) := [others => 0];
@@ -401,8 +404,14 @@ package body Zlib_Seven_Zip_Tests is
       begin
          case Method is
             when Solid_Copy_Method =>
-               Put (1);
-               Put (0);
+               for J in 1 .. Copy_Count loop
+                  Put (1);
+                  Put (0);
+               end loop;
+               for J in 1 .. Copy_Count - 1 loop
+                  Put_Number (J);
+                  Put_Number (J - 1);
+               end loop;
 
             when Solid_Deflate_Method =>
                Put (3);
@@ -548,11 +557,15 @@ package body Zlib_Seven_Zip_Tests is
            or else Method = Solid_Delta_Deflate_Method
            or else Method = Solid_Copy_Deflate_Method
          then 2
-         else 1);   -- NumCoders
+         else Zlib.Byte (Copy_Count));   -- NumCoders
       Put_Coder;
       Put (16#0C#); -- CodersUnPackSize
       Put_Number (Plain'Length);
-      if Method = Solid_BCJ_Delta_Deflate_Method then
+      if Method = Solid_Copy_Method then
+         for J in 2 .. Copy_Count loop
+            Put_Number (Plain'Length);
+         end loop;
+      elsif Method = Solid_BCJ_Delta_Deflate_Method then
          Put_Number (Plain'Length);
          Put_Number (Plain'Length);
       elsif Method = Solid_BCJ_Copy_Method
@@ -571,8 +584,13 @@ package body Zlib_Seven_Zip_Tests is
       Put (16#09#); -- Size
       Put (Zlib.Byte (First_Data'Length));
       Put (16#0A#); -- CRC
-      Put (1);
-      Put_U32 (First_CRC);
+      if Omit_First_CRC then
+         Put (0);
+         Put (16#40#);
+      else
+         Put (1);
+         Put_U32 (First_CRC);
+      end if;
       Put_U32 (Second_CRC);
       Put (0);      -- End SubStreamsInfo
       Put (0);      -- End MainStreamsInfo
@@ -609,7 +627,8 @@ package body Zlib_Seven_Zip_Tests is
    function Seven_Zip_BCJ2_Copy_Archive
      (Name : String;
       Data : Zlib.Byte_Array;
-      Main_Pre_Coder : BCJ2_Main_Pre_Coder := BCJ2_Main_Copy)
+      Main_Pre_Coder : BCJ2_Main_Pre_Coder := BCJ2_Main_Copy;
+      Post_Copy : Boolean := False)
       return Zlib.Byte_Array
    is
       Main_Stream : constant Zlib.Byte_Array :=
@@ -832,9 +851,13 @@ package body Zlib_Seven_Zip_Tests is
       Put (1);      -- NumFolders
       Put (0);      -- Folders are inline
       if Main_Pre_Coder = BCJ2_Main_Copy then
-         Put (1);      -- NumCoders
+         Put (if Post_Copy then 2 else 1);      -- NumCoders
          Put (16#14#); Put (16#03#); Put (16#03#); Put (16#01#); Put (16#1B#);
          Put (4); Put (1); -- NumInStreams, NumOutStreams
+         if Post_Copy then
+            Put (1); Put (0);
+            Put (4); Put (0); -- BCJ2 -> Copy
+         end if;
          Put (0); Put (1); Put (2); Put (3); -- Packed stream indices
       else
          Put (5);      -- NumCoders
@@ -883,6 +906,9 @@ package body Zlib_Seven_Zip_Tests is
             pragma Unreferenced (I);
             Put_Number (Main_Stream'Length);
          end loop;
+      end if;
+      if Post_Copy then
+         Put_Number (Data'Length);
       end if;
       Put_Number (Data'Length);
       Put (16#0A#); Put (1); Put_U32 (CRC32 (Data));
@@ -1541,7 +1567,7 @@ package body Zlib_Seven_Zip_Tests is
 
    function Seven_Zip_With_Encoded_Header
      (Archive : Zlib.Byte_Array;
-      Method  : Encoded_Header_Method) return Zlib.Byte_Array
+      Method  : Encoded_Header_Method; Sparse : Boolean := False) return Zlib.Byte_Array
    is
       Buffer       : Zlib.Byte_Array (1 .. 2048) := [others => 0];
       Pos          : Natural := Buffer'First;
@@ -1739,7 +1765,12 @@ package body Zlib_Seven_Zip_Tests is
       Put (16#09#); -- Size
       Put_Number (Encoded'Length);
       Put (16#0A#); -- CRC
-      Put (1);
+      if Sparse then
+         Put (0);
+         Put (128);
+      else
+         Put (1);
+      end if;
       Put_U32 (CRC32 (Encoded));
       Put (0);      -- End PackInfo
       Put (16#07#); -- UnpackInfo
@@ -1751,7 +1782,12 @@ package body Zlib_Seven_Zip_Tests is
       Put (16#0C#); -- CodersUnPackSize
       Put_Number (Header'Length);
       Put (16#0A#); -- CRC
-      Put (1);
+      if Sparse then
+         Put (0);
+         Put (128);
+      else
+         Put (1);
+      end if;
       Put_U32 (CRC32 (Header));
       Put (0);      -- End UnpackInfo
       Put (0);      -- End MainStreamsInfo
@@ -1928,7 +1964,11 @@ package body Zlib_Seven_Zip_Tests is
             Assert (Plain = Payload, Label & " encoded header payload");
          end;
 
+         Assert (Zlib.List_Seven_Zip_Entries (Archive, Status)'Length = 1 and then Status = Zlib.Ok,
+                 Label & " encoded header image listing");
          Write_File (Archive_Path, Archive);
+         Assert (Zlib.List_Archive_File_Entries (Archive_Path, "", Status)'Length = 1 and then Status = Zlib.Ok,
+                 Label & " encoded header file listing");
          Zlib.Extract_Seven_Zip_Stored_Files
            (Archive_Path, Output_Dir,
             [1 => US.To_Unbounded_String ("payload.txt")],
@@ -3366,6 +3406,11 @@ package body Zlib_Seven_Zip_Tests is
            (Plain = Payload,
             "native 7z archive and file metadata preserve payload");
 
+         declare
+            Catalogue : constant Zlib.Archive_Entry_Array := Zlib.List_Seven_Zip_Entries (With_Metadata, Status);
+         begin
+            Assert (Status = Zlib.Ok and then Catalogue'Length = 1, "list archive and substream metadata");
+         end;
          Metadata :=
            Zlib.Extract_Seven_Zip_Metadata
              (With_Metadata, "payload.txt", Status);
@@ -4487,6 +4532,368 @@ package body Zlib_Seven_Zip_Tests is
          raise;
    end Test_Extract_Accepts_Solid_BZip2_Substreams;
 
+   procedure Test_Swaps (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Status : Zlib.Status_Code;
+      Data : constant Zlib.Byte_Array (8 .. 14) := [1, 2, 3, 4, 5, 6, 7];
+   begin
+      for Filter in Zlib.Seven_Zip_Filter_Swap2 .. Zlib.Seven_Zip_Filter_Swap4 loop
+         declare
+            Encoded : constant Zlib.Byte_Array := Zlib.Seven_Zip_Filters.Apply_Filter (Data, Filter, 1);
+            Expected : constant Zlib.Byte_Array :=
+              (case Filter is
+                  when Zlib.Seven_Zip_Filter_Swap2 => [2, 1, 4, 3, 6, 5, 7],
+                  when others => [4, 3, 2, 1, 5, 6, 7]);
+            Archive : constant Zlib.Byte_Array :=
+              Zlib.Seven_Zip_Filtered (Data, "x", Filter, Zlib.Seven_Zip_Codec_LZMA2, Status);
+         begin
+            Assert (Encoded = Expected, "word order and incomplete suffix " & Filter'Image);
+            Assert (Status = Zlib.Ok, "write " & Filter'Image);
+            Assert (Zlib.Extract_Seven_Zip (Archive, "x", Status) = Data and then Status = Zlib.Ok,
+                    "decode " & Filter'Image);
+         end;
+      end loop;
+   end Test_Swaps;
+
+   procedure Test_Archive_Attributes (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Status : Zlib.Status_Code;
+      Info : constant Zlib.Seven_Zip_Entry_Metadata :=
+        (Has_Modification_Time => True, Modification_Time => 132_444_736_001_234_560,
+         Has_Windows_Attributes => True, Windows_Attributes => 16#8FED_8020#, others => <>);
+      Archive : constant Zlib.Byte_Array := Zlib.Seven_Zip_Stored (Payload, "x", Info, Status);
+      procedure Verify (Image : Zlib.Byte_Array; Expected : String) is
+         Items : constant Zlib.Archive_Entry_Array := Zlib.List_Archive_Entries (Image, "", Status);
+      begin
+         Assert (Status = Zlib.Ok and then Items'Length = 1 and then US.To_String (Items (1).Metadata) = Expected,
+                 "check time and ordinary permission bits " & Expected);
+      end Verify;
+   begin
+      Assert (Status = Zlib.Ok, "archive with attributes");
+      Verify (Archive, "mtime=1600000000;ticks=1234560;mode=493");
+      declare
+         Image : Zlib.Byte_Array := Zlib.ZIP (Payload, "x", Zlib.ZIP_Store, Status);
+         Central : constant Natural := Image'Last - 22 - 46;
+      begin
+         Assert (Status = Zlib.Ok, "ZIP with attributes");
+         Image (Central + 5) := 3;
+         Set_U32_LE (Image, Central + 38, 16#8FED_0000#);
+         Set_U32_LE (Image, Central + 12, 16#5021_0000#);
+         declare
+            Origin : constant Ada.Calendar.Time := Ada.Calendar.Formatting.Time_Of (1970, 1, 1, 0.0, Time_Zone => 0);
+            Stamp : constant Long_Long_Integer := Long_Long_Integer (Ada.Calendar.Time_Of (2020, 1, 1) - Origin);
+            Text : constant String := Stamp'Image;
+         begin
+            Verify (Image, "mtime=" & Text (2 .. Text'Last) & ";mode=493");
+         end;
+      end;
+      declare
+         Target : constant Zlib.Byte_Array := [46, 46, 47, 120];
+         Link : constant Zlib.Seven_Zip_Entry_Metadata :=
+           (Has_Windows_Attributes => True, Windows_Attributes => 16#A1FF_8020#, others => <>);
+         Seven : constant Zlib.Byte_Array := Zlib.Seven_Zip_Stored (Target, "x", Link, Status);
+         Zip : Zlib.Byte_Array := Zlib.ZIP (Target, "x", Zlib.ZIP_Store, Status);
+         Central : constant Natural := Zip'Last - 22 - 46;
+         Dest : constant String := "obj/link-refusal";
+      begin
+         Zip (Central + 5) := 3;
+         Set_U32_LE (Zip, Central + 38, 16#A1FF_0000#);
+         Verify (Zip, "link=1");
+         Verify (Seven, "link=1");
+         Zlib.Extract_Archive_To_Directory (Zip, Dest, "", Status);
+         Assert (Status = Zlib.Unsupported_Method, "ZIP must reject a parent escape");
+         Zlib.Extract_Archive_To_Directory (Seven, Dest, "", Status);
+         Assert (Status = Zlib.Unsupported_Method, "7z must reject a parent escape");
+         Ada.Directories.Delete_Directory (Dest);
+      end;
+   end Test_Archive_Attributes;
+
+   procedure Test_Empty_Archives (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Status : Zlib.Status_Code;
+      Path : constant String := Base_Path ("empty.archive");
+      Output : constant String := Base_Path ("empty-extraction");
+      ZIP : constant Zlib.Byte_Array := [1 => 80, 2 => 75, 3 => 5, 4 => 6, 5 .. 22 => 0];
+      Seven : Zlib.Byte_Array := Zlib.Seven_Zip_Container.Build_Archive ([], []);
+      procedure Check (Data : Zlib.Byte_Array) is
+      begin
+         Assert (Zlib.List_Archive_Entries (Data, "", Status)'Length = 0 and then Status = Zlib.Ok,
+                 "empty image catalogue " & Status'Image);
+         Zlib.Extract_Archive_To_Directory (Data, Output, "", Status);
+         Assert (Status = Zlib.Ok, "empty image extraction " & Status'Image);
+         Write_File (Path, Data);
+         Assert (Zlib.List_Archive_File_Entries (Path, "", Status)'Length = 0 and then Status = Zlib.Ok,
+                 "empty file catalogue " & Status'Image);
+         Zlib.Extract_Archive_File_To_Directory (Path, Output, "", Status);
+         Assert (Status = Zlib.Ok, "empty file extraction " & Status'Image);
+         Delete_If_Exists (Path);
+      end Check;
+   begin
+      Check (ZIP);
+      Check (Seven);
+      Check (Zlib.Seven_Zip_Container.Build_Archive ([1, 0], []));
+      Check (Zlib.Seven_Zip_Container.Build_Archive ([1, 5, 0, 0, 0], []));
+      Check (Zlib.Byte_Array'[77, 90] & Seven);
+      Check (Zlib.Byte_Array'[77, 90] & ZIP);
+      Seven (Seven'First + 28) := 1;
+      Set_U32_LE (Seven, Seven'First + 8, CRC32 (Seven (Seven'First + 12 .. Seven'Last)));
+      Assert (Zlib.List_Archive_Entries (Seven, "", Status)'Length = 0 and then Status = Zlib.Invalid_Checksum,
+              "check empty 7z next header CRC");
+   end Test_Empty_Archives;
+
+   procedure Test_Deflate64 (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Status : Zlib.Status_Code;
+      Plain : constant Zlib.Byte_Array := [1 .. 70_000 => 45];
+      Filtered : constant Zlib.Byte_Array :=
+        Zlib.Seven_Zip_Filtered (Plain, "data", Zlib.Seven_Zip_Filter_Delta, Zlib.Seven_Zip_Codec_Deflate64, Status);
+   begin
+      Assert (Status = Zlib.Ok and then Filtered'Length < 1_000, "Deflate64 long match " & Status'Image);
+      Assert (Zlib.Extract_Seven_Zip (Filtered, "data", Status) = Plain and then Status = Zlib.Ok,
+              "Delta and Deflate64 " & Status'Image);
+      declare
+         --  A final stored block under method ID 04 01 09.
+         H : constant Zlib.Byte_Array :=
+           [1, 4, 6, 0, 1, 9, 8, 0, 7, 11, 1, 0, 1, 3, 4, 1, 9, 12, 3, 0, 0, 5, 1, 17, 5, 0, 120, 0, 0, 0, 0, 0];
+         Archive : constant Zlib.Byte_Array := Zlib.Seven_Zip_Container.Build_Archive
+           (H, [1, 3, 0, 252, 255, 65, 66, 67]);
+      begin
+         Assert (Zlib.Extract_Seven_Zip (Archive, "x", Status) = [65, 66, 67] and then Status = Zlib.Ok,
+                 "single Deflate64 coder " & Status'Image);
+      end;
+   end Test_Deflate64;
+
+   procedure Test_Password_UTF8 (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      function C (N : Natural) return Character is (Character'Val (N));
+      Password : constant String := C (195) & C (166) & C (240) & C (159) & C (152) & C (128);
+      Status : Zlib.Status_Code;
+      Data : constant Zlib.Byte_Array := Zlib.Seven_Zip_LZMA_Encrypted (Payload, "x", Password, Status);
+   begin
+      Assert (Status = Zlib.Ok, "encrypt with UTF-8 password");
+      declare
+         Archive : constant Zlib.Byte_Array := Zlib.Encrypt_Seven_Zip_Header (Data, Password, Status);
+      begin
+         Assert (Status = Zlib.Ok, "encrypt header with UTF-8 password");
+         Assert (Zlib.Extract_Seven_Zip (Archive, "x", Password, Status) = Payload and then Status = Zlib.Ok,
+                 "decrypt UTF-8 header and data");
+         Assert (Zlib.Extract_Seven_Zip (Archive, "x", Password & "x", Status)'Length = 0
+                   and then Status = Zlib.Invalid_Password, "reject different UTF-8 password");
+      end;
+   end Test_Password_UTF8;
+
+   procedure Test_International (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      function C (N : Natural) return Character is (Character'Val (N));
+      Filename : constant String :=
+        C (230) & C (157) & C (177) & C (228) & C (186) & C (172) & C (240) & C (159) & C (152) & C (128) & ".txt";
+      Status : Zlib.Status_Code;
+      Original : constant Zlib.Byte_Array := Zlib.Seven_Zip_Stored (Payload, Filename, Status);
+      Path : constant String := Base_Path ("unicode.7z");
+      Output : constant String := Base_Path ("unicode.out");
+      procedure Check (Data : Zlib.Byte_Array) is
+         Items : constant Zlib.Archive_Entry_Array := Zlib.List_Archive_Entries (Data, "", Status);
+      begin
+         Assert (Status = Zlib.Ok and then Items'Length = 1 and then US.To_String (Items (1).Name) = Filename,
+                 "UTF-8 image listing " & Status'Image);
+         Assert (Zlib.Extract_Seven_Zip (Data, Filename, Status) = Payload and then Status = Zlib.Ok,
+                 "UTF-8 image extraction " & Status'Image);
+         Write_File (Path, Data);
+         Assert (Zlib.List_Archive_File_Entries (Path, "", Status)'Length = 1 and then Status = Zlib.Ok,
+                 "UTF-8 file listing " & Status'Image);
+         Zlib.Extract_Archive_File_Entry_To_File (Path, Filename, Output, "", Status);
+         Assert (Status = Zlib.Ok and then Read_File (Output) = Payload, "UTF-8 file extraction " & Status'Image);
+         Delete_If_Exists (Path);
+         Delete_If_Exists (Output);
+      end Check;
+   begin
+      Assert (Status = Zlib.Ok, "UTF-8 writer " & Status'Image);
+      Check (Zlib.Byte_Array'(7 .. 65_532 => 77) & Original);
+      declare
+         A : constant Zlib.Byte := 7;
+         B : constant Zlib.Byte := Zlib.Byte (Original'Last - Seven_Zip_Header_First (Original) + 1) - A;
+         --  Split the header across two folders. The first chains two Copy coders.
+         Descriptor : constant Zlib.Byte_Array :=
+           [23, 6, Payload'Length, 2, 9, A, B, 0, 7, 11, 2, 0, 2, 1, 0, 1, 0, 1, 0, 1, 1, 0, 12, A, A, B, 0, 0];
+      begin
+         Check (Zlib.Seven_Zip_Container.Build_Archive
+                  (Descriptor, Original (Original'First + 32 .. Original'Last)));
+      end;
+   end Test_International;
+
+   procedure Test_Catalogue_Counts (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Status : Zlib.Status_Code;
+      procedure Reject (Header : Zlib.Byte_Array) is
+         Data : constant Zlib.Byte_Array := Zlib.Seven_Zip_Container.Build_Archive (Header, []);
+      begin
+         Assert (Zlib.List_Seven_Zip_Entries (Data, Status)'Length = 0 and then Status /= Zlib.Ok,
+                 "malformed 7z listing");
+         Assert (Zlib.Extract_Seven_Zip (Data, "x", Status)'Length = 0 and then Status /= Zlib.Ok,
+                 "malformed 7z extraction");
+      end Reject;
+      Empty_X : constant Zlib.Byte_Array := [5, 1, 14, 1, 128, 17, 5, 0, 120, 0, 0, 0, 0, 0];
+   begin
+      --  An embedded ZIP end record must not take precedence over a
+      --  prefixed outer 7z catalogue.
+      declare
+         Inner : constant Zlib.Byte_Array := [1 => 80, 2 => 75, 3 => 5, 4 => 6, 5 .. 22 => 0];
+         Outer : constant Zlib.Byte_Array := Zlib.Byte_Array'[77, 90] & Zlib.Seven_Zip_Stored (Inner, "x", Status);
+      begin
+         Assert (Status = Zlib.Ok, "create outer archive");
+         declare
+            Items : constant Zlib.Archive_Entry_Array := Zlib.List_Archive_Entries (Outer, "", Status);
+         begin
+            Assert (Status = Zlib.Ok and then Items'Length = 1 and then US.To_String (Items (1).Name) = "x",
+                    "outer prefixed catalogue");
+         end;
+      end;
+      --  An empty entry cannot hide an unclaimed stream.
+      Reject (Zlib.Byte_Array'[1, 4, 6, 0, 1, 9, 0, 0, 7, 11, 1, 0, 1, 1, 0, 12, 0, 0, 0] & Empty_X);
+      --  No MainStreamsInfo, but only one of the two files is empty.
+      Reject ([1, 5, 2, 14, 1, 128, 17, 9, 0, 120, 0, 0, 0, 121, 0, 0, 0, 0, 0]);
+      --  Unpaired high surrogate.
+      Reject ([1, 5, 1, 14, 1, 128, 17, 5, 0, 0, 216, 0, 0, 0, 0]);
+   end Test_Catalogue_Counts;
+
+   procedure Test_Header_Integrity (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Status : Zlib.Status_Code;
+      Path : constant String := Base_Path ("checksum.7z");
+      Output : constant String := Base_Path ("checksum.out");
+      Parts : constant Zlib.Text_Array := [US.To_Unbounded_String (Path)];
+      Original : constant Zlib.Byte_Array := Zlib.Seven_Zip_Stored (Payload, "x", Status);
+   begin
+      Assert (Status = Zlib.Ok, "create header integrity fixture");
+      Delete_If_Exists (Output);
+      declare
+         Bad : Zlib.Byte_Array := Original;
+         Header : constant Natural := Bad'First + 32 + Natural (U64_LE (Bad, Bad'First + 12));
+      begin
+         Assert (Bad (Header + 2) = 6, "fixture begins with PackInfo");
+         Bad (Header + 2) := 7;
+         Refresh_Seven_Zip_Header_CRCs (Bad);
+         Assert (Zlib.List_Seven_Zip_Entries (Bad, Status)'Length = 0 and then Status = Zlib.Unsupported_Method,
+                 "listing rejects UnpackInfo before PackInfo");
+         Assert (Zlib.Extract_Seven_Zip (Bad, "x", Status)'Length = 0 and then Status = Zlib.Unsupported_Method,
+                 "extraction rejects UnpackInfo before PackInfo");
+         Assert (Zlib.List_Seven_Zip_Entries (Original (Original'First .. Original'Last - 1), Status)'Length = 0
+                 and then Status /= Zlib.Ok, "listing rejects truncation");
+      end;
+      for Start in Boolean loop
+         declare
+            Data : Zlib.Byte_Array := Original;
+            Position : constant Natural := (if Start then Data'First + 8 else Data'Last);
+         begin
+            Data (Position) := Data (Position) xor 1;
+            Assert (Zlib.List_Seven_Zip_Entries (Data, Status)'Length = 0 and then Status = Zlib.Invalid_Checksum,
+                    "reject corrupt 7z image header " & Start'Image);
+            Write_File (Path, Data);
+            Assert (Zlib.List_Seven_Zip_Volumes (Parts, "", Status)'Length = 0 and then Status = Zlib.Invalid_Checksum,
+                    "reject corrupt 7z volume header " & Start'Image);
+            Zlib.Extract_Seven_Zip_Volumes_To_File (Parts, "x", Output, "", Status);
+            Assert (Status = Zlib.Invalid_Checksum and then not Ada.Directories.Exists (Output),
+                    "no file from corrupt 7z header " & Status'Image);
+            Delete_If_Exists (Path);
+         end;
+      end loop;
+   end Test_Header_Integrity;
+
+   procedure Test_Nested_BCJ2 (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      --  Seven packed streams. The first merge supplies the main input
+      --  of the second. Both control streams start with five zero bytes.
+      BCJ2 : constant Zlib.Byte_Array := [20, 3, 3, 1, 27, 4, 1];
+      Packed : constant Zlib.Byte_Array := [65, 66, 67, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      function Make (Source : Zlib.Byte) return Zlib.Byte_Array is
+         H : constant Zlib.Byte_Array :=
+           Zlib.Byte_Array'[1, 4, 6, 0, 7, 9, 3, 0, 0, 5, 0, 0, 5, 0, 7, 11, 1, 0, 2] & BCJ2 & BCJ2
+           & [4, Source, 0, 1, 2, 3, 5, 6, 7, 12, 3, 3, 0, 0, 5, 1, 17, 5, 0, 120, 0, 0, 0, 0, 0];
+      begin
+         return Zlib.Seven_Zip_Container.Build_Archive (H, Packed);
+      end Make;
+      Status : Zlib.Status_Code;
+      Archive : constant Zlib.Byte_Array := Make (0);
+      Path : constant String := Base_Path ("nested-bcj2.7z");
+      Output : constant String := Base_Path ("nested-bcj2.out");
+   begin
+      Assert (Zlib.Extract_Seven_Zip (Archive, "x", Status) = [65, 66, 67] and then Status = Zlib.Ok,
+              "two BCJ2 merges");
+      Write_File (Path, Archive);
+      Zlib.Extract_Seven_Zip_Volumes_To_File ([US.To_Unbounded_String (Path)], "x", Output, "", Status);
+      Assert (Status = Zlib.Ok and then Read_File (Output) = [65, 66, 67], "file with two BCJ2 merges");
+      Delete_If_Exists (Path);
+      Delete_If_Exists (Output);
+      Assert (Zlib.Extract_Seven_Zip (Make (1), "x", Status)'Length = 0 and then Status /= Zlib.Ok,
+              "reject isolated BCJ2 cycle");
+   end Test_Nested_BCJ2;
+
+   procedure Test_External_Metadata (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      --  Two additional Copy folders supply a main folder descriptor and
+      --  a UTF-16LE filename. Only the first additional stream has a CRC.
+      Folder : constant Zlib.Byte_Array := [1, 1, 0];
+      Payload : constant Zlib.Byte_Array := Folder & [120, 0, 0, 0, 41, 42];
+      Digest : Zlib.Byte_Array (1 .. 4);
+      Status : Zlib.Status_Code;
+      Path : constant String := Base_Path ("external.7z");
+      Output : constant String := Base_Path ("external.out");
+      function Make (Index : Zlib.Byte) return Zlib.Byte_Array is
+         H : constant Zlib.Byte_Array :=
+           Zlib.Byte_Array'[1, 3, 6, 0, 2, 9, 3, 4, 10, 0, 128] & Digest
+           & [0, 7, 11, 2, 0, 1, 1, 0, 1, 1, 0, 12, 3, 4, 10, 0, 128] & Digest
+           & [0, 0, 4, 6, 7, 1, 9, 2, 0, 7, 11, 1, 1, 0, 12, 2, 0, 0, 5, 1, 17, 2, 1, Index, 0, 0];
+      begin
+         return Zlib.Seven_Zip_Container.Build_Archive (H, Payload);
+      end Make;
+   begin
+      Set_U32_LE (Digest, 1, CRC32 (Folder));
+      declare
+         Archive : constant Zlib.Byte_Array := Make (1);
+         Items : constant Zlib.Archive_Entry_Array := Zlib.List_Seven_Zip_Entries (Archive, Status);
+      begin
+         Assert (Status = Zlib.Ok and then Items'Length = 1 and then US.To_String (Items (1).Name) = "x",
+                 "external 7z listing " & Status'Image);
+         Assert (Zlib.Extract_Seven_Zip (Archive, "x", Status) = [41, 42] and then Status = Zlib.Ok,
+                 "external 7z extraction");
+         declare
+            Encoded : constant Zlib.Byte_Array :=
+              Seven_Zip_With_Encoded_Header (Archive, Encoded_Header_Copy, Sparse => True);
+         begin
+            Assert (Zlib.Extract_Seven_Zip (Encoded, "x", Status) = [41, 42] and then Status = Zlib.Ok,
+                    "external folder with encoded sparse checksums");
+            Write_File (Path, Encoded);
+         end;
+         Zlib.Extract_Seven_Zip_Volumes_To_File ([US.To_Unbounded_String (Path)], "x", Output, "", Status);
+         Assert (Status = Zlib.Ok and then Read_File (Output) = [41, 42], "external file " & Status'Image);
+         Delete_If_Exists (Path);
+         Delete_If_Exists (Output);
+      end;
+      Assert (Zlib.List_Seven_Zip_Entries (Make (2), Status)'Length = 0 and then Status /= Zlib.Ok,
+              "unknown external stream rejected");
+      Digest (1) := Digest (1) xor 1;
+      Assert (Zlib.Extract_Seven_Zip (Make (1), "x", Status)'Length = 0 and then Status = Zlib.Invalid_Checksum,
+              "partial pack checksum enforced");
+   end Test_External_Metadata;
+
+   procedure Test_Long_Chain (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Archive : constant Zlib.Byte_Array :=
+        Seven_Zip_Solid_Substream_Archive ("a", [1, 2], "b", [3, 4], Copy_Count => 40);
+      Status : Zlib.Status_Code;
+      Data : constant Zlib.Byte_Array := Zlib.Extract_Seven_Zip (Archive, "b", Status);
+   begin
+      Assert (Status = Zlib.Ok and then Data = [3, 4], "40 linked copy coders " & Status'Image);
+      declare
+         Partial : constant Zlib.Byte_Array :=
+           Seven_Zip_Solid_Substream_Archive ("a", [1, 2], "b", [3, 4], Copy_Count => 40, Omit_First_CRC => True);
+         Items : constant Zlib.Archive_Entry_Array := Zlib.List_Seven_Zip_Entries (Partial, Status);
+      begin
+         Assert (Status = Zlib.Ok and then Items'Length = 2 and then Items (1).CRC_32 = 0
+                 and then Items (2).CRC_32 = CRC32 ([3, 4]), "7z partial substream CRC mask");
+      end;
+   end Test_Long_Chain;
+
    procedure Test_Extract_Accepts_Solid_LZMA_Substreams
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
@@ -5473,6 +5880,12 @@ package body Zlib_Seven_Zip_Tests is
          Assert
            (Output = Data,
             "native 7z BCJ2+Copy filter graph preserves payload");
+      end;
+      declare
+         Chained : constant Zlib.Byte_Array := Seven_Zip_BCJ2_Copy_Archive ("bcj2.bin", Data, Post_Copy => True);
+         Output : constant Zlib.Byte_Array := Zlib.Extract_Seven_Zip (Chained, "bcj2.bin", Status);
+      begin
+         Assert (Status = Zlib.Ok and then Output = Data, "BCJ2 followed by Copy " & Status'Image);
       end;
    end Test_Extract_Accepts_BCJ2_Copy_Filter_Graph;
 
@@ -10681,6 +11094,83 @@ package body Zlib_Seven_Zip_Tests is
         [US.To_Unbounded_String ("safe.txt"),
          US.To_Unbounded_String ("../escape.txt")];
       Status       : Zlib.Status_Code := Zlib.Ok;
+
+      procedure Check_Destinations is
+         use Zlib;
+         function Text (Value : String) return US.Unbounded_String renames US.To_Unbounded_String;
+         Pair : constant Text_Array := [Text ("a/b"), Text ("aXb")];
+
+         procedure Reject (Image : Byte_Array; Label : String) is
+         begin
+            Write_File (Archive_Path, Image);
+            Extract_Archive_To_Directory (Image, Output_Dir, "", Status);
+            Assert (Status /= Ok and then not Ada.Directories.Exists (Output_Dir), Label & " image preflight");
+            Extract_Archive_File_To_Directory (Archive_Path, Output_Dir, "", Status);
+            Assert (Status /= Ok and then not Ada.Directories.Exists (Output_Dir), Label & " file preflight");
+         end Reject;
+
+         procedure Patch (Seven : Boolean; Replacement : String) is
+            Image : Byte_Array := Read_File (Archive_Path);
+            Step : constant Positive := (if Seven then 2 else 1);
+            First : constant Positive := (if Seven then Seven_Zip_Header_First (Image) else Image'First);
+            Found : Natural := 0;
+         begin
+            for I in First .. Image'Last - 2 * Step loop
+               if Image (I) = Character'Pos ('a') and then Image (I + Step) = Character'Pos ('X')
+                 and then Image (I + 2 * Step) = Character'Pos ('b')
+               then
+                  for J in 0 .. 2 loop
+                     Image (I + J * Step) := Character'Pos (Replacement (Replacement'First + J));
+                  end loop;
+                  Found := Found + 1;
+               end if;
+            end loop;
+            Assert (Found = (if Seven then 1 else 2), "patched archive names");
+            if Seven then
+               Refresh_Seven_Zip_Header_CRCs (Image);
+            end if;
+            Reject (Image, Replacement & " seven=" & Seven'Image);
+         end Patch;
+      begin
+         for Seven in Boolean loop
+            for Marker in Boolean loop
+               if Seven then
+                  Seven_Zip_Stored_Files (Input_Paths, Archive_Path, Pair, Status);
+               else
+                  ZIP_Files (Input_Paths, Archive_Path, Pair, Status, [ZIP_Store, ZIP_Store]);
+               end if;
+               Assert (Status = Ok, "write path fixture");
+               Patch (Seven, (if Marker then "ab/" else "a\b"));
+            end loop;
+         end loop;
+         Delete_If_Exists (Archive_Path);
+         Seven_Zip_Files (Input_Paths, Archive_Path, [Text ("a/b"), Text ("a\b")],
+                          Seven_Zip_Codec_Deflate, Status);
+         Assert (Status = Unsupported_Method and then not Ada.Directories.Exists (Archive_Path), "7z path alias");
+         for Parent_First in Boolean loop
+            Seven_Zip_Stored_Files
+              (Input_Paths, Archive_Path,
+               (if Parent_First then [Text ("a"), Text ("a/b")] else [Text ("a/b"), Text ("a")]), Status);
+            Assert (Status = Unsupported_Method and then not Ada.Directories.Exists (Archive_Path), "file as parent");
+         end loop;
+         Seven_Zip_Files (Input_Paths, Archive_Path, [Text ("ok"), Text ("item/")],
+                          Seven_Zip_Codec_Deflate, Status);
+         Assert (Status = Unsupported_Method and then not Ada.Directories.Exists (Archive_Path), "file with slash");
+         declare
+            Image : constant Byte_Array := Seven_Zip_Stored ([], "empty/", Status);
+         begin
+            Assert (Status = Unsupported_Method and then Image'Length = 0, "empty file with slash");
+         end;
+         declare
+            Image : constant Byte_Array :=
+              Seven_Zip_Stored ([], "folder/", (Is_Directory => True, others => <>), Status);
+         begin
+            Assert (Status = Ok, "explicit directory with slash");
+            Extract_Archive_To_Directory (Image, Output_Dir, "", Status);
+            Assert (Status = Ok and then Ada.Directories.Exists (Output_Dir & "/folder"), "directory round trip");
+            Delete_If_Exists (Output_Dir);
+         end;
+      end Check_Destinations;
    begin
       Delete_If_Exists (First_Path);
       Delete_If_Exists (Second_Path);
@@ -10689,6 +11179,7 @@ package body Zlib_Seven_Zip_Tests is
 
       Write_File (First_Path, First_Data);
       Write_File (Second_Path, Second_Data);
+      Check_Destinations;
       Zlib.Seven_Zip_Stored_Files
         (Input_Paths, Archive_Path, Archive_Names, Status);
       Assert (Status = Zlib.Ok, "prevalidate fixture creation status");
@@ -11838,6 +12329,63 @@ package body Zlib_Seven_Zip_Tests is
       end loop;
 
       declare
+         use Zlib;
+         Payload : constant Byte_Array := [65, 66, 67];
+         Image : constant Byte_Array := Seven_Zip_Compress_Graph
+           (Payload, "abc", [(Seven_Zip_Graph_Copy, 1)], [], Status);
+         H : Byte_Array renames Image (Image'First + 32 + Payload'Length .. Image'Last);
+         Found : Boolean := False;
+         procedure Reject (At_Pos : Positive; Properties : Byte_Array) is
+            Header : constant Byte_Array := H (H'First .. At_Pos - 1) & Properties & H (At_Pos .. H'Last);
+            Archive : constant Byte_Array := Seven_Zip_Container.Build_Archive (Header, Payload);
+            L, X : Status_Code;
+            Catalogue : constant Archive_Entry_Array := List_Seven_Zip_Entries (Archive, L);
+            Decoded : constant Byte_Array := Extract_Seven_Zip (Archive, "abc", X);
+         begin
+            Assert (L = Unsupported_Method and then X = L and then Catalogue'Length = 0 and then Decoded'Length = 0,
+                    "invalid substreams " & L'Image & " / " & X'Image);
+         end Reject;
+      begin
+         for I in H'First .. H'Last - 3 loop
+            if H (I .. I + 3) = [0, 5, 1, 17] then
+               Found := True;
+               Reject (I, [8, 13, 1, 13, 1, 0]);
+               Reject (I, [8, 9, 13, 1, 0]);
+               Reject (I, [8, 9, 9, 0]);
+               Reject (I, [8, 13, 2, 0]);
+               Reject (I, [8, 13, 2, 9, 4, 0]);
+               Reject (I, [8, 13, 0, 0]);
+               Reject (I, [8, 25, 127, 0]);
+               Reject (I, [8, 13, 1, 25, 1, 0, 13, 1, 0]);
+            end if;
+         end loop;
+         Assert (Found, "copy graph FilesInfo boundary");
+      end;
+      declare
+         use Zlib;
+         procedure Verify (Nodes : Seven_Zip_Graph_Coder_Array; Edges : Seven_Zip_Bind_Pair_Array;
+                           Valid : Boolean := True) is
+            Image : constant Byte_Array := Seven_Zip_Compress_Graph (Data, "graph", Nodes, Edges, Status);
+         begin
+            if Valid then
+               Assert (Status = Ok, "graph encode " & Status'Image);
+               Assert (Extract_Seven_Zip (Image, "graph", Status) = Data and then Status = Ok, "graph decode");
+            else
+               Assert (Status = Unsupported_Method and then Image'Length = 0, "reject malformed graph");
+            end if;
+         end Verify;
+      begin
+         Verify ([4 => (Seven_Zip_Graph_Deflate, 1), 5 => (Seven_Zip_Graph_Delta, 3),
+                  6 => (Seven_Zip_Graph_X86_BCJ, 1)], [(1, 0), (2, 1)]);
+         Verify ([(Seven_Zip_Graph_Delta, 3), (Seven_Zip_Graph_LZMA, 1)], [(0, 1)]);
+         Verify ([(Seven_Zip_Graph_LZMA2, 1), (Seven_Zip_Graph_BCJ2, 1)], [(1, 0)]);
+         Verify ([(Seven_Zip_Graph_Copy, 1), (Seven_Zip_Graph_Copy, 1)], [(1, 1)], False);
+         Verify ([1 .. 3 => (Seven_Zip_Graph_Copy, 1)], [(1, 0), (1, 2)], False);
+         Verify ([1 .. 3 => (Seven_Zip_Graph_Copy, 1)], [(1, 0), (2, 0)], False);
+         Verify ([(Seven_Zip_Graph_Delta, 257)], [], False);
+         Verify ([], [], False);
+      end;
+      declare
          BCJ_Data : constant Zlib.Byte_Array :=
            Zlib.Seven_Zip_Filters.Branch_Convert
              (Zlib.Seven_Zip_Filters.X86, Data, Encoding => True);
@@ -12168,6 +12716,17 @@ package body Zlib_Seven_Zip_Tests is
       Register_Routine
         (T, Test_Extract_Accepts_Solid_BZip2_Substreams'Access,
          "native 7z extraction accepts solid BZip2 substreams");
+      Register_Routine (T, Test_Swaps'Access, "Swap2 and Swap4 word order and incomplete suffixes");
+      Register_Routine (T, Test_Archive_Attributes'Access, "7z and ZIP modification times and Unix permissions");
+      Register_Routine (T, Test_Empty_Archives'Access, "empty ZIP and 7z images and files");
+      Register_Routine (T, Test_Deflate64'Access, "7z Deflate64 and filter chains");
+      Register_Routine (T, Test_Password_UTF8'Access, "UTF-8 passwords for 7z headers and data");
+      Register_Routine (T, Test_International'Access, "UTF-8, prefixed and multi-folder encoded 7z headers");
+      Register_Routine (T, Test_Catalogue_Counts'Access, "reject inconsistent 7z catalogues");
+      Register_Routine (T, Test_Header_Integrity'Access, "7z listing and file header CRCs");
+      Register_Routine (T, Test_Nested_BCJ2'Access, "multiple BCJ2 merges in one folder");
+      Register_Routine (T, Test_External_Metadata'Access, "native 7z external folders and names");
+      Register_Routine (T, Test_Long_Chain'Access, "native 7z long coder chain");
       Register_Routine
         (T, Test_Extract_Accepts_Solid_LZMA_Substreams'Access,
          "native 7z extraction accepts solid LZMA substreams");

@@ -6,7 +6,7 @@ size=${1:-4096}
 failed=0
 echo codec,direction,plain_bytes,refuse_at,calls,peak_bytes,prepared_bytes,live_bytes,outcome,status
 for codec in zlib_stream stored gzip_stream deflate_stream zstd zstd_filtered zstd_prepared zstd_arena \
-             zip_file bzip2 lzma lzma2 ppmd; do
+             zip_file bzip2 lzma lzma2 alone ppmd; do
     for direction in encode decode; do
         row=$("$probe" "$codec" "$direction" "$size" 0) || failed=1
         echo "$row"

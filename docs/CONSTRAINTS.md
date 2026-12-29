@@ -2,6 +2,10 @@
 
 `Zlib` is a standalone Ada crate with a small root-package public contract.
 
+`Seven_Zip_Compress_Graph` builds a connected non-encrypted 7z folder from plain bytes,
+including BCJ2 branches. `Seven_Zip_Method_Graph` accepts prepacked streams.
+`LZMA_Alone_Compress_Stream` writes unknown-size .lzma streams with an end marker.
+
 ## Must preserve
 
 - root package `Zlib`
@@ -54,7 +58,7 @@ Implemented:
 - explicit one-shot gzip and raw Deflate inflate through `Inflate_With_Header`
 - compression levels 0 through 9 as broad strategy/effort policy
 - gzip metadata output through explicit `GZip_Metadata` APIs
-- native stored, Deflate, BZip2, LZMA, LZMA2, and PPMd `.7z`
+- native stored, Deflate, Deflate64, BZip2, LZMA, LZMA2, and PPMd `.7z`
   output/extraction, including general PPMd7 encode/decode, stock-7z
   non-solid multi-block streams with LZMA encoded headers, stock-7z no-stream
   empty-file entries, stock-7z BCJ+PPMd filter chains, BCJ2 graphs with Copy,
@@ -87,10 +91,7 @@ The project goal is **full, complete in-process 7z encode and decode**:
 read any standard `.7z` archive `7z`/p7zip can produce, and produce archives
 they can read, all in pure Ada with no external codec libraries.
 
-Remaining work toward full 7z support:
-
-- RISC-V stock-7z branch-filter validation execution on a stock 7-Zip 24.x+
-  binary; the validation lane is implemented and skipped on older binaries
+RISC-V is outside the 0.1.0 validation scope.
 
 The native 7z APIs are in-process container APIs. `Seven_Zip_Stored`
 handles stored files with the 7z Copy coder, `Seven_Zip_Deflate` handles raw
@@ -112,9 +113,24 @@ interop tool.
 method-graph containers from caller-supplied packed stream bytes and zero-based
 7z bind-pair and packed-stream indices. The graph writer does not automatically
 execute arbitrary codec graphs from plain input.
-The native extractor skips SFX prefixes
-and common archive/file metadata fields while extracting supported payload
-layouts. Covered solid-substream, BCJ2 graph, and bounded linear filter-chain
+ZIP and 7z listing and extraction handle SFX prefixes. A ZIP end record
+and its declared comment must reach the end of the input. This keeps a
+stored ZIP inside another container from taking precedence over its host.
+7z names and passwords use UTF-8 strings without normalization. Both ZIP
+and 7z allow empty archives. Directory extraction writes nothing in that case.
+ZIP and 7z extraction accepts relative links up to 4096 bytes. Paths through
+existing links and targets escaping the output tree are rejected. Use a private
+directory with no concurrent writers. Windows link creation requires OS support.
+Named and directory extraction apply stored modification times and Unix access
+bits on a best-effort basis. Windows maps non-writable modes to read-only.
+Special permission bits are excluded. Link chains may resolve inside the
+destination. File publication uses a held parent directory. Use a private
+directory because unrelated writers can still change its contents.
+Linux owners, ACLs, user xattrs and hard-link groups require explicit
+`Preserve_POSIX` and trusted `Restore_POSIX_Attributes` calls. Other hosts
+can list these records. Each raw record must fit 65,400 bytes. See [API](API.md#trusted-linux-metadata).
+The reader checks file and stream counts and decodes multi-folder headers
+through the supported folder codecs. Covered solid-substream, BCJ2 graph, and bounded linear filter-chain
 layouts, including standard zero-based, reverse-linear, and reordered
 zero-based linear bind pairs, are native extraction features. File and
 file-list helpers restore supported per-entry directories, modification times,

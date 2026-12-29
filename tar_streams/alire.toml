@@ -1,0 +1,19 @@
+name = "tar_streams"
+description = "Compressed TAR stream adapters for Tarlib and Zlib"
+version = "0.1.0-dev"
+licenses = "MIT"
+executables = ["check_tar_streams"]
+
+[[depends-on]]
+gnat_native = "^15"
+tarlib = "*"
+zlib = "*"
+
+[[pins]]
+zlib = { path = ".." }
+tarlib = { path = "../../tarlib" }
+hostkit = { path = "../../hostkit" }
+cryptolib = { path = "../../cryptolib" }
+
+[build-profiles]
+"*" = "development"

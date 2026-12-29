@@ -1,10 +1,24 @@
+with Zlib.LZMA2_Framing;
 with Zlib.LZMA_Core;
 
 package Zlib.LZMA2_Decoder is
    --  Support level: private internal implementation.
    --  Stateful LZMA payload decoder used inside LZMA2 chunk streams.
 
+   procedure Decode_Stream
+     (Get : not null access function return Byte;
+      Write : not null access procedure (Data : Byte_Array);
+      Limit : Interfaces.Unsigned_64; Window : Natural; Packed : out Interfaces.Unsigned_64;
+      Size : out Interfaces.Unsigned_64; Status : out Status_Code);
+
    type Context is private;
+
+   procedure Decode_Chunk
+     (Ctx : in out Context; Info : LZMA2_Framing.Control_Info;
+      Payload : Byte_Array; Plain : in out Byte_Array; Used : in out Natural;
+      Length, Window : Natural; Status : out Status_Code);
+   --  Payload includes the optional property byte. Used may be rebased
+   --  by discarding multiples of 16 bytes older than the dictionary.
 
    procedure Reset_State (Ctx : in out Context);
 
@@ -33,13 +47,21 @@ package Zlib.LZMA2_Decoder is
       Plain_Len : Natural;
       Status    : out Status_Code) return Byte_Array;
 
+   function Decode
+     (Payload   : Byte_Array;
+      Plain_Len : Natural;
+      Status    : out Status_Code;
+      Window    : Natural) return Byte_Array;
+
 private
    type Context is record
       LC           : Natural := Zlib.LZMA_Core.Default_LC;
       LP           : Natural := Zlib.LZMA_Core.Default_LP;
       PB           : Natural := Zlib.LZMA_Core.Default_PB;
+      Need_Reset   : Boolean := True;
       Props_Seen   : Boolean := False;
       Dict_Base    : Natural := 0;
+      Window       : Natural := Natural'Last;
       State        : Natural := 0;
       Prev         : Byte := 0;
       Rep0         : Natural := 0;

@@ -27,35 +27,7 @@ is
      with SPARK_Mode => Off
    is
    begin
-      if Entry_Names'Length = 0 then
-         return False;
-      end if;
-
-      for Offset in 0 .. Entry_Names'Length - 1 loop
-         declare
-            Entry_Name : constant String :=
-              US.To_String (Entry_Names (Entry_Names'First + Offset));
-         begin
-            if not Entry_Name_Valid (Entry_Name) then
-               return False;
-            end if;
-
-            if Offset > 0 then
-               for Previous_Offset in 0 .. Offset - 1 loop
-                  if Entry_Name =
-                    US.To_String (Entry_Names (Entry_Names'First + Previous_Offset))
-                  then
-                     return False;
-                  end if;
-               end loop;
-            end if;
-         end;
-      end loop;
-
-      return True;
-   exception
-      when others =>
-         return False;
+      return Entry_Names'Length > 0 and then (for all Name of Entry_Names => Entry_Name_Valid (US.To_String (Name)));
    end Entry_Names_Valid;
 
    function Safe_Output_Name (Entry_Name : String) return Boolean is
@@ -124,6 +96,9 @@ is
      with SPARK_Mode => Off
    is
    begin
+      if Input_Path'Length > 0 and then Native_Files.Is_Link (Input_Path) then
+         return True;
+      end if;
       return Input_Path'Length > 0
         and then Zlib.Native_Files.Exists (Input_Path)
         and then Zlib.Native_Files.Kind (Input_Path) in

@@ -1,11 +1,9 @@
 with Ada.Calendar.Formatting;
-with Ada.Containers.Vectors;
 with Ada.IO_Exceptions;
 with Ada.Streams.Stream_IO.C_Streams;
 with Ada.Strings.UTF_Encoding.Conversions;
 with GNAT.OS_Lib;
 with Interfaces.C;
-with Interfaces.C_Streams;
 with System.Storage_Elements;
 with Zlib.Windows_Paths;
 
@@ -39,7 +37,7 @@ package body Zlib.Native_Files is
    Move_File_Copy_Allowed     : constant DWord := 16#0000_0002#;
    Move_File_Replace_Existing : constant DWord := 16#0000_0001#;
 
-   O_Write_Only : constant Interfaces.C.int := 16#0001#;
+   O_Read_Write : constant Interfaces.C.int := 16#0002#;
    O_Create     : constant Interfaces.C.int := 16#0100#;
    O_Exclusive  : constant Interfaces.C.int := 16#0400#;
    O_Binary     : constant Interfaces.C.int := 16#8000#;
@@ -212,6 +210,95 @@ package body Zlib.Native_Files is
          return False;
    end Attributes_Of;
 
+   function Is_Link (Path : String) return Boolean is
+      Name : constant Wide_String := Wide (Path);
+      Flags : constant DWord := Get_File_Attributes (Name'Address);
+   begin
+      return Flags /= Invalid_File_Attributes and then (Flags and 16#400#) /= 0;
+   end Is_Link;
+
+   procedure Source_Attributes (Path : String; Item : in out Seven_Zip_Entry_Metadata) is
+      Data : Attribute_Data;
+   begin
+      if Attributes_Of (Path, Data) then
+         Item.Has_Modification_Time := True;
+         Item.Modification_Time := To_Ticks (Data.Last_Write);
+         if (Data.Attributes and 16#400#) /= 0 then
+            Item.Has_Windows_Attributes := True;
+            Item.Windows_Attributes := 16#A1FF_8020#;
+         end if;
+      end if;
+   end Source_Attributes;
+
+   function Create_Link (Guard : Directory_Guard; Path, Target : String) return Boolean is
+      pragma Unreferenced (Guard);
+      use type Interfaces.Unsigned_8;
+      function Create_Symbolic_Link (Name, Value : System.Address; Flags : DWord) return Interfaces.Unsigned_8
+        with Import, Convention => Stdcall, External_Name => "CreateSymbolicLinkW";
+      Name : constant Wide_String := Wide (Path);
+      Value : Wide_String :=
+        Ada.Strings.UTF_Encoding.Conversions.Convert (Target, Ada.Strings.UTF_Encoding.UTF_8) & Wide_Character'Val (0);
+      Data : Attribute_Data;
+      Flags : constant DWord :=
+        (if Attributes_Of (Join (Containing_Directory (Path), Target), Data)
+          and then (Data.Attributes and File_Attribute_Directory) /= 0 then 1 else 0);
+   begin
+      for C of Value loop
+         if C = '/' then
+            C := '\';
+         end if;
+      end loop;
+      return Create_Symbolic_Link (Name'Address, Value'Address, Flags or 2) /= 0
+        or else Create_Symbolic_Link (Name'Address, Value'Address, Flags) /= 0;
+   end Create_Link;
+
+   function Link_Data (Path : String) return Byte_Array is
+      function Control
+        (Handle : System.Address; Code : DWord; Input : System.Address; Input_Size : DWord;
+         Output : System.Address; Capacity : DWord; Count : access DWord; Async : System.Address) return Win_Bool
+        with Import, Convention => Stdcall, External_Name => "DeviceIoControl";
+      Name : constant Wide_String := Wide (Path);
+      Buffer : Byte_Array (0 .. 16_383) with Alignment => 4;
+      Tag : DWord with Import, Address => Buffer'Address;
+      Count : aliased DWord := 0;
+      function Word (I : Natural) return Natural is (Natural (Buffer (I)) + 256 * Natural (Buffer (I + 1)));
+      Handle : constant System.Address :=
+        Create_File (Name'Address, 0, File_Share_All, System.Null_Address, Open_Existing,
+                     File_Flag_Backup_Semantics or 16#0020_0000#, System.Null_Address);
+      Result : Win_Bool;
+      First, Size : Natural;
+   begin
+      if Handle = Invalid_Handle then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      Result := Control (Handle, 16#900A8#, System.Null_Address, 0, Buffer'Address, Buffer'Length,
+                         Count'Access, System.Null_Address);
+      Ignore (Close_Handle (Handle));
+      --  Only IO_REPARSE_TAG_SYMLINK has this path layout.
+      if Result = 0 or else Count < 20 or else Tag /= 16#A000_000C# then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      First := 20 + Word (12);
+      Size := Word (14);
+      if Size = 0 then
+         First := 20 + Word (8);
+         Size := Word (10);
+      end if;
+      if First mod 2 /= 0 or else Size mod 2 /= 0 or else Size = 0 or else First + Size > Natural (Count) then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      declare
+         Value : Wide_String (1 .. Size / 2) with Import, Address => Buffer (First)'Address;
+         Text : constant String := Ada.Strings.UTF_Encoding.Conversions.Convert (Value);
+      begin
+         return Bytes : Byte_Array (Text'Range) do
+            for I in Text'Range loop
+               Bytes (I) := Character'Pos (if Text (I) = '\' then '/' else Text (I));
+            end loop;
+         end return;
+      end;
+   end Link_Data;
+
    function Kind (Path : String) return File_Kind is
       Data : Attribute_Data;
    begin
@@ -271,7 +358,17 @@ package body Zlib.Native_Files is
       return Attributes_Of (Path, Data) and then (Data.Attributes and File_Attribute_Read_Only) = 0;
    end Is_Owner_Writable;
 
-   procedure Set_Modification_Time (Path : String; Unix_Seconds : Long_Long_Integer) is
+   procedure Set_Permissions (Guard : Directory_Guard; Path : String; Mode : Natural) is
+      pragma Unreferenced (Guard);
+   begin
+      if Mode / 128 mod 2 = 0 then
+         Set_Read_Only (Path);
+      end if;
+   end Set_Permissions;
+
+   procedure Set_Modification_Time
+     (Guard : Directory_Guard; Path : String; Unix_Seconds : Long_Long_Integer; Fraction : Natural := 0) is
+      pragma Unreferenced (Guard);
       Seconds : constant Long_Long_Integer := Unix_Seconds;
    begin
       if Seconds < -11_644_473_600 then
@@ -279,7 +376,7 @@ package body Zlib.Native_Files is
       end if;
       declare
          Ticks : constant Interfaces.Unsigned_64 :=
-           Interfaces.Unsigned_64 (Seconds + 11_644_473_600) * Ticks_Per_Second;
+           Interfaces.Unsigned_64 (Seconds + 11_644_473_600) * Ticks_Per_Second + Interfaces.Unsigned_64 (Fraction);
          Stamp : aliased constant File_Time :=
            (Low  => DWord (Ticks and 16#FFFF_FFFF#),
             High => DWord (Interfaces.Shift_Right (Ticks, 32)));
@@ -287,7 +384,7 @@ package body Zlib.Native_Files is
          Handle : constant System.Address :=
            Create_File
              (Name'Address, File_Write_Attributes, File_Share_All, System.Null_Address, Open_Existing,
-              File_Flag_Backup_Semantics, System.Null_Address);
+              File_Flag_Backup_Semantics or 16#0020_0000#, System.Null_Address);
       begin
          if Handle = Invalid_Handle then
             return;
@@ -381,43 +478,34 @@ package body Zlib.Native_Files is
       Open_Stream (File, Mode, Name, Form, (if Mode = Ada.Streams.Stream_IO.In_File then "w+b" else "wb"));
    end Create;
 
-   procedure Create_New
-     (File : in out Ada.Streams.Stream_IO.File_Type;
-      Name : String;
-      Form : String := "shared=no")
-   is
+   function Open_Reader (Name : String) return Interfaces.C_Streams.FILEs is
       Native : aliased constant Wide_String := Wide (Name);
-      C_Mode : aliased constant String := "wb" & ASCII.NUL;
-      FD     : Interfaces.C.int;
+      Mode : aliased constant Wide_String := "rb" & Wide_Character'Val (0);
+      Stream : constant Interfaces.C_Streams.FILEs := W_Fopen (Native'Address, Mode'Address);
+   begin
+      if Stream = Interfaces.C_Streams.NULL_Stream then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      return Stream;
+   end Open_Reader;
+
+   function Create_New (Guard : Directory_Guard; Name : String) return Interfaces.C_Streams.FILEs is
+      Native : aliased constant Wide_String := Wide (Name);
+      Mode : aliased constant String := "w+b" & ASCII.NUL;
+      FD : Interfaces.C.int;
       Stream : Interfaces.C_Streams.FILEs;
    begin
-      if Ada.Streams.Stream_IO.Is_Open (File) then
-         raise Ada.IO_Exceptions.Status_Error with "file already open";
-      end if;
-
-      FD := W_Open (Native'Address, O_Write_Only + O_Create + O_Exclusive + O_Binary, S_Read_Write);
+      FD := W_Open (Native'Address, O_Read_Write + O_Create + O_Exclusive + O_Binary, S_Read_Write);
       if FD < 0 then
-         raise Ada.IO_Exceptions.Use_Error with "cannot create " & Name;
+         raise Ada.IO_Exceptions.Use_Error;
       end if;
-
-      Stream := Interfaces.C_Streams.fdopen (Interfaces.C_Streams.int (FD), C_Mode'Address);
+      Stream := Interfaces.C_Streams.fdopen (Interfaces.C_Streams.int (FD), Mode'Address);
       if Stream = Interfaces.C_Streams.NULL_Stream then
          GNAT.OS_Lib.Close (GNAT.OS_Lib.File_Descriptor (FD));
-         raise Ada.IO_Exceptions.Use_Error with "cannot open " & Name;
+         Remove_Temp (Guard, Name);
+         raise Ada.IO_Exceptions.Device_Error;
       end if;
-
-      begin
-         Ada.Streams.Stream_IO.C_Streams.Open
-           (File     => File,
-            Mode     => Ada.Streams.Stream_IO.Out_File,
-            C_Stream => Stream,
-            Form     => Form,
-            Name     => (if Name'Length < 256 then Name else ""));
-      exception
-         when others =>
-            Ignore (Win_Bool (Interfaces.C_Streams.fclose (Stream)));
-            raise;
-      end;
+      return Stream;
    end Create_New;
 
    procedure Create_Directory (Path : String) is
@@ -448,6 +536,83 @@ package body Zlib.Native_Files is
       return Path (Path'First .. Last);
    end Parent_Of;
 
+   overriding procedure Finalize (Guard : in out Directory_Guard) is
+   begin
+      for Handle of Guard.Handles loop
+         Ignore (Close_Handle (Handle));
+      end loop;
+      Guard.Handles.Clear;
+   end Finalize;
+
+   function Child (Guard : Directory_Guard; Name : String) return String is
+     (Join (Ada.Strings.Unbounded.To_String (Guard.Path), Name));
+
+   procedure Pin (Guard : in out Directory_Guard; Directory_Path : String; Create : Boolean := False) is
+      Start : Positive := Directory_Path'First;
+      Skip : Natural := 0;
+      procedure Hold (Path : String) is
+         Name : constant Wide_String := Wide (Path);
+         Handle : System.Address;
+         type Tag_Info is record
+            Flags, Tag : DWord;
+         end record with Convention => C;
+         Info : aliased Tag_Info;
+         function Query (File : System.Address; Class : Win_Bool; Data : access Tag_Info; Size : DWord)
+                         return Win_Bool
+           with Import, Convention => Stdcall, External_Name => "GetFileInformationByHandleEx";
+      begin
+         if Create and then Kind (Path) = Missing then
+            Ignore (Create_Directory_W (Name'Address, System.Null_Address));
+         end if;
+         --  Deny deletion/renaming until all child operations have finished.
+         Handle := Create_File (Name'Address, 0, 3, System.Null_Address, Open_Existing,
+                                File_Flag_Backup_Semantics or 16#0020_0000#, System.Null_Address);
+         if Handle = Invalid_Handle then
+            raise Ada.IO_Exceptions.Use_Error;
+         end if;
+         begin
+            Guard.Handles.Append (Handle);
+         exception
+            when others =>
+               Ignore (Close_Handle (Handle));
+               raise;
+         end;
+         if Query (Handle, 9, Info'Access, 8) = 0 or else
+           (Info.Flags and (File_Attribute_Directory or 16#400#)) /= File_Attribute_Directory
+         then
+            raise Ada.IO_Exceptions.Use_Error;
+         end if;
+      end Hold;
+   begin
+      Finalize (Guard);
+      if Directory_Path'Length >= 2 then
+         if Directory_Path (Start + 1) = ':' then
+            Start := Start + 2;
+         elsif Is_Separator (Directory_Path (Start)) and then Is_Separator (Directory_Path (Start + 1)) then
+            Skip := 2; --  UNC server and share
+         end if;
+      end if;
+      for I in Start .. Directory_Path'Last + 1 loop
+         if I > Directory_Path'Last or else Is_Separator (Directory_Path (I)) then
+            if I > Start then
+               if Skip /= 0 then
+                  Skip := Skip - 1;
+               else
+                  Hold (Directory_Path (Directory_Path'First .. I - 1));
+               end if;
+            end if;
+            Start := I + 1;
+         end if;
+      end loop;
+      Guard.Path := Ada.Strings.Unbounded.To_Unbounded_String (Directory_Path);
+   end Pin;
+
+   procedure Create_Extraction_Path (Directory_Path : String) is
+      Guard : Directory_Guard;
+   begin
+      Pin (Guard, Directory_Path, True);
+   end Create_Extraction_Path;
+
    procedure Create_Path (Path : String) is
       Current : constant File_Kind := Kind (Path);
    begin
@@ -476,6 +641,18 @@ package body Zlib.Native_Files is
          end if;
       end;
    end Create_Path;
+
+   procedure Remove_Temp (Guard : Directory_Guard; Path : String) is
+      pragma Unreferenced (Guard);
+   begin
+      Delete_File (Path);
+   end Remove_Temp;
+
+   procedure Publish_Temp (Guard : Directory_Guard; Old_Path, New_Path : String) is
+      pragma Unreferenced (Guard);
+   begin
+      Replace (Old_Path, New_Path);
+   end Publish_Temp;
 
    procedure Delete_File (Path : String) is
    begin

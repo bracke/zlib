@@ -1,0 +1,99 @@
+# Codec and archive resource inventory
+
+This groups overloads in [the public API](../src/zlib.ads) by how they
+consume data. A caller-owned input array is already resident. An array
+result requires space for its entire contents. A byte count limits logical
+data and can be much smaller than the peak allocation. See the [stack
+measurements](STACK_USAGE.md) and [heap measurements](HEAP_USAGE.md).
+
+## Codecs
+
+| Entry points | Input and output limits | Retained data |
+| --- | --- | --- |
+| Deflate, gzip and raw array variants, including dictionary and member calls | Array bounds, encoder bound functions, explicit output cap on Inflate_Limited | Input view, working tables and whole result |
+| Deflate_Init, Inflate_Init, Compress, Translate, flush and close, streaming files | Caller slices or file buffers. Caller counts cumulative bytes | Blocks, pending bits and 32 KiB history where needed. Dictionary compression copies the last 32 KiB |
+| Ordinary Deflate, Inflate and gzip file wrappers | File and array size limits | Bounded reads and staged output, including metadata and multiple gzip members. Raw file-to-stream helpers send bytes to the supplied stream |
+| Zstandard arrays and async jobs | Array bounds and Zstd_Options | Whole result. An async job also owns a copy of the input |
+| Zstandard callbacks, files, filters and Into calls | Output, window, memory, frame, block and time limits depend on overload | History, frame scratch and worker batches. Prepared workspaces retain buffers across calls |
+| Zstandard arenas, indexes and range reads | Caller buffers or range length plus configured limits | Arena storage, or index, cache and selected frames. Verification can decode additional frames |
+| Zstandard dictionary training, optimization and sets | Sample, dictionary and target sizes | Samples, search tables and dictionary bytes |
+| LZMA_Alone_Compress | Input array length | Two 64 KiB blocks, hash and probability tables, output vector and result |
+| LZ4, Brotli and LZMA-alone array decoders | Max_Output_Bytes | Complete result plus decoder state |
+| LZ4, Brotli and LZMA-alone callback decoders | Max_Output_Bytes, optional Max_Window_Bytes for LZMA-alone | LZ4 block and history, Brotli ring and trees, LZMA dictionary ring and probabilities |
+| BZip2 and XZ callback decoders | Max_Output_Bytes, XZ also has Max_Block_Bytes and Max_Index_Bytes | BZip2 inverse transform and 16 KiB drain, XZ chunk, dictionary history, transforms and index |
+| File_To_Consumer variants | Compressed file cap, decoded cap where provided | Corresponding callback decoder and read buffer |
+| LZ4_Compress, Brotli_Compress, XZ_LZMA2, XZ and legacy standalone file encoders | Array or file bounds, XZ decode cap where supplied | Entire result, plus codec state. Standalone XZ and BZip2 file encoders use the callback pipeline |
+| Compress_Stream and Compress_File | Caller counts input or passes file input cap | 64 KiB input per job plus codec tables and encoded data. At most 16 jobs. LZ4 holds preset or linked history. Brotli keeps the selected window. XZ spools index batches to disk |
+| Process_Stream | 64-bit input and output totals, workspace, Natural-sized XZ block and index caps | Reserves the job batch before reading and returns Codec_Usage |
+| Deflate_Raw_Stream | Caller counts transfers. Optional memory limit of 8 MiB per configured worker and cancellation polling | Per worker, one 32 KiB input, preceding history, Deflate state and pending block |
+
+Reservations count planned workspace, including transient growth. They exclude
+caller buffers, runtime overhead and disk spools. They are conservative and
+can reject a job whose actual allocation would be smaller. The XZ estimate
+uses the configured block and index maxima. Choose both when setting a
+memory ceiling. An early stop skips unread trailers.
+
+The [worker audit](HEAP_USAGE.md#worker-batches) covers encoders with
+1, 2 and 16 workers. At width 16, observed heap peaks for raw Deflate,
+independent LZ4, BZip2 and XZ fit within their respective 128, 33, 97
+and 257 MiB workspace budgets. The probes track GNAT allocation requests.
+Transfer counts, measured peaks and preflight reservations are distinct.
+
+## Archives
+
+| Entry points | Reads and memory | Limits and stopping |
+| --- | --- | --- |
+| ZIP, ZIP_File, ZIP_Files and external payload helpers | Array results retain the image. File jobs stream into temporary payloads and drain in order | Up to 16 independent file jobs. Archive_Limits on typed ZIP_Files includes the worker batch and live temporary payloads |
+| Seven_Zip writers, encryption, filters, graphs and volumes | Unencrypted codec file lists spool packed data. Copy folders also spool. Encrypted, graph, level-specific, single-file and volume helpers may retain images | Up to 16 independent jobs in Seven_Zip_Files. Solid folders remain serial |
+| ZIP and 7z listing, counting and extraction | ZIP uses a central record window of up to 196,651 bytes. Multipart 7z listing and file extraction seek across parts. Returned catalogues retain all entries. Supported ZIP codecs stream from files. 7z directory extraction spools the current folder. Linear branch and Delta filters retain incomplete instructions and history. Linear 7z AES folders decrypt in chunks. BCJ2 spools graph inputs and merges 16 KiB chunks. Encrypted ZIP spools decrypted compressed chunks before decoding | Archive_Limits applies to directory extraction and typed file-list writes. Cancel overloads poll between members and during supported ZIP transfers |
+| CAB | Path calls hold the catalogue, volume extents, one compressed block, block scratch and 32 KiB MSZIP history or up to 2 MiB Quantum/LZX history | The callback can stop early. Path calls accept Archive_Limits. Array results retain the selected output |
+| ar, cpio, ISO 9660 and RAR 4/5 file readers | Disk headers or directory extents, names and returned catalogue. RAR compression adds a dictionary and codec tables or PPMd model. Solid extraction replays earlier members. Encrypted RAR stages output up to Max_Temporary_Bytes before delivery. Split RAR keeps one input volume open at a time. Supported payloads stream to consumers | Consumer can stop. RAR accepts Archive_Limits |
+| Tarlib adapters | Caller-owned streams and codec buffers. XZ and BZip2 use a 4 KiB handoff | Source.Finish validates through EOF. Scope exit releases the worker |
+
+## Failure and completion
+
+One-shot and file calls return a status. Check it before using the result.
+Resource failures use Insufficient_Memory. Archive cancellation uses
+Cancelled. For callback decoders that expose Continue, clearing it requests
+successful early termination and skips validation of the unread suffix.
+Callbacks may already have seen output when a subsequent integrity check
+fails. Explicitly finish resumable filters and close them. They use
+exceptions for lifecycle or data failures. See [errors](ERRORS.md) and
+[callback codecs](API.md#callback-codecs) for the individual contracts.
+
+ZIP splitting preserves catalogue order. Reordered catalogues require
+a sortable 64-bit local offset per entry. Ordered catalogues use the
+record window and per-disk offsets. For external 7z properties, packed
+additional streams and decoded metadata use heap-backed arrays. The main
+payload remains seekable.
+
+ZIP64 splitting copies extensible data in chunks of up to 65,536 bytes.
+A displaced ZIP64 record can require searching backwards through that data.
+
+ZIP and 7z directory extraction indexes normalized member paths during
+validation. File-based ZIP extraction reserves 512 bytes per entry plus
+twice the name length in bytes against `Max_Memory_Bytes` for this index.
+It releases the index before decoding members.
+
+ZIP and 7z directory extraction retains paths and attributes for explicit
+directories until their children are complete. Streaming Swap2 and Swap4
+stages carry up to one or three trailing bytes respectively across chunks.
+
+File readers scan a 7z prefix in overlapping 64 KiB windows up to the
+array index limit. A missing signature can require scanning the whole file.
+For multi-folder encoded headers the reader buffers the packed header
+streams and assembles the decoded fragments in order. The ZIP64 reader
+searches backwards in blocks for a shifted end record with variable-length
+extension data.
+
+### Multi-stream 7z extraction
+
+Each BCJ2 merge adds three packed streams to a connected folder. The
+file extractor decodes inputs into temporary spools in dependency order. The
+merge reads 16 KiB per input and flushes up to 64 KiB of output at a time.
+Intermediate files are discarded after their last consumer. A release
+run of `codec_interop_check --directory` with stock 7-Zip BCJ2, LZMA2
+and two LZMA branches, each with a 1 MiB dictionary, used 9,212 KiB peak
+RSS at 5,600,000 output bytes and 9,604 KiB at 67,200,000 bytes. Both
+outputs matched the originals. These measurements include runtime overhead
+and depend on the platform. Disk usage grows with the intermediate streams.

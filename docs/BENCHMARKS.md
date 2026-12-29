@@ -7,6 +7,67 @@ Compression and inflate tools report the last run, aggregate throughput, and
 repeat-aware minimum, maximum, and average byte counts so local before/after
 comparisons can separate deterministic output size from timing variance.
 
+## Cross-codec matrix
+
+The [56 measurements](codec_benchmarks.csv) cover 131,085 bytes per case,
+three timed processes and a separate instrumented encode per case.
+Throughput is plain MiB/s. The CSV gives minimum, median and maximum by
+direction, encoded bytes, encoded/input ratio and peak live GNAT heap
+bytes during encoding. It also gives baseline medians for the 52 cases
+available before the standalone writer. All runs decode and compare every
+byte. Timers include the API call, transfer into preallocated output and
+task creation by the codec. They exclude fixture generation, the comparison
+and the probe's outer task creation. GNAT allocation hooks remain linked
+during timing with tracking disabled.
+
+Linux x86-64, Ryzen 7 7840U, GNAT 15.2, release dependencies and tools
+with the probe compiled at `-O3`. Both versions used CPUs 2 and 3.
+The runner alternated the first version for each pair. The candidate had
+higher median encode throughput in 26 of 52 cases and higher median decode
+throughput in 27 of 52. This host was busy with builds and proofs. Timing
+spread was substantial, especially for short calls. These counts establish
+a baseline and do not support a speedup claim.
+
+The four inputs are a repeated English sentence, a repeated byte, the high
+byte of a deterministic 32-bit linear congruential generator seeded with 1,
+and `BINARY_V1`, little-endian 32-bit counters starting at zero truncated
+to the requested size. See [the generator](../tools/heap_audit/measure_workers.adb).
+Wrapped zlib and gzip use one-shot Auto. Raw Deflate uses Auto with
+32 KiB jobs. Independent LZ4, Brotli (window log 16), BZip2 and XZ use
+`Process_Stream` with 64 KiB encoder blocks. Zstandard uses level 3 and
+a 64 KiB parallel frame size. LZMA-alone uses the known-size array writer.
+Two-worker rows apply to independent compression jobs. Only Zstandard
+also requests parallel decoding.
+
+| BINARY_V1, one worker | Encoded bytes | Encode MiB/s | Decode MiB/s | Peak encode heap |
+| --- | ---: | ---: | ---: | ---: |
+| zlib | 45,371 | 2.810 | 51.127 | 2,135,504 |
+| gzip | 45,383 | 4.072 | 19.425 | 2,135,504 |
+| Raw Deflate | 45,463 | 3.626 | 15.287 | 2,316,304 |
+| Zstandard | 80,569 | 83.773 | 163.644 | 2,888,224 |
+| LZ4 | 131,120 | 50.394 | 72.579 | 327,696 |
+| Brotli | 131,095 | 22.089 | 135.412 | 740,416 |
+| XZ | 21,780 | 0.103 | 13.623 | 2,083,196 |
+| BZip2 | 10,047 | 3.644 | 12.392 | 1,683,176 |
+| LZMA-alone | 10,442 | 20.051 | 12.714 | 258,388 |
+
+Run from the root on Linux. Adjust CPU affinity for the host. The audit
+project builds separately from the command-line tools.
+
+```sh
+set -e
+(cd tools && alr build --profiles='*=release' && alr exec -- gprbuild -P heap_audit/heap.gpr -p)
+taskset -c 2,3 sh tools/heap_audit/matrix.sh bench "$PWD/obj/heap_audit/measure_workers" \
+  > /tmp/codec-runs.csv 2> /tmp/codec-tasks.log
+perl tools/heap_audit/summarize.pl /tmp/codec-runs.csv > /tmp/codec-summary.csv
+```
+
+For paired runs, set `BASE_PROBE` to an absolute path to the previous
+probe and `BASE_CSV` to an absolute output path. Supply that CSV as the
+second argument to the summarizer. This mode omits LZMA-alone on the
+older build. The separate [worker matrix](HEAP_USAGE.md#worker-batches)
+also covers ZIP and 7z file jobs.
+
 ## Match-search baseline
 
 Levels 4 through 7 use conservative lazy LZ77 matching, and levels 8 and 9 use
@@ -3680,3 +3741,34 @@ rates. Each comparison uses its own medians and win count.
 | log | 131072 | 1150.9 / 1062.6 | +8.3% | 1117.2 / 1061.9 | +5.2% | 1147.2 / 1069.0 | +7.3% |
 | BidiTest.txt | 131072 | 1440.1 / 1336.0 | +7.8% | 1476.8 / 1340.0 | +10.2% | 1413.7 / 1344.7 | +5.1% |
 | llvm | 131072 | 1548.3 / 1523.9 | +1.6% | 1557.9 / 1514.4 | +2.9% | 1572.8 / 1508.7 | +4.2% |
+
+## Paired performance checks
+
+For the cross-codec matrix, run `perl tools/heap_audit/check_performance.pl paired.csv`
+on the summary produced with both candidate and baseline probes. Use the same
+host and CPU affinity for both, with no competing builds. The check expects
+56 cases including four new LZMA rows. Each direction must retain at least
+85% of baseline throughput by median across the 52 paired ratios. A case
+with at most 10% spread (maximum divided by minimum at most 1.10) must
+retain at least 70%. Recheck failures on a quiet host. Hosted CI gates
+resources separately because timing varies across runners.
+
+### Follow-up measurements after XZ worker changes
+
+All three repeats used the same compiler, build profiles, corpus, modes, CPU affinity
+(2 and 3) and three timing repetitions as the cross-codec matrix above.
+Each began after a five-second sampling interval with at least 80% host
+idle time. Background work resumed during the first two runs. The idle column gives
+the share of aggregate CPU ticks spent idle over the measurement interval.
+The final two columns give median candidate/baseline throughput ratios.
+
+| Run | Host idle | Faster encode | Faster decode | Encode ratio | Decode ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [First](codec_repeat_1.csv) | 34% | 24/52 | 38/52 | 0.993 | 1.082 |
+| [Second](codec_repeat_2.csv) | 28% | 30/52 | 26/52 | 1.035 | 0.999 |
+| [Quiet host](codec_repeat_idle.csv) | 85% | 23/52 | 30/52 | 0.991 | 1.018 |
+
+All 56 cases per run passed the byte comparison and all three summaries
+passed the regression thresholds. The final run started at 95% idle after
+the other release jobs finished. Its median ratios are close to parity.
+The variability across runs prevents a reliable speedup claim.

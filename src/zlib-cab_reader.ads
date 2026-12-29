@@ -1,12 +1,22 @@
 --  Support level: private internal implementation.
 --
---  Microsoft Cabinet (.cab / MSCF) reader. Lists the members of a cabinet and
---  extracts a member's bytes, decompressing an MSZIP folder (MSZIP is raw
---  Deflate behind a two-byte 'CK' block signature). Only the single-folder,
---  single-CFDATA-block layout with Store or MSZIP compression is handled; any
---  other layout (multiple folders or blocks, reserved fields, LZX/Quantum)
---  fails closed. The root Zlib package is the sole public entry point.
+--  Microsoft Cabinet reader for multi-block Store, MSZIP, Quantum and
+--  LZX folders in a single cabinet or an explicitly ordered cabinet set.
 package Zlib.Cab_Reader is
+
+   function List_Entries
+     (Volume_Paths : Text_Array;
+      Status        : out Status_Code; Limits : Archive_Limits := (others => <>)) return Archive_Entry_Array;
+
+   procedure Extract_Entry
+     (Volume_Paths : Text_Array; Entry_Name : String;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Status : out Status_Code; Limits : Archive_Limits := (others => <>));
+
+   function Extract_Entry
+     (Volume_Paths : Text_Array;
+      Entry_Name    : String;
+      Status        : out Status_Code; Limits : Archive_Limits := (others => <>)) return Byte_Array;
 
    function List_Entries
      (Archive_Image : Byte_Array;

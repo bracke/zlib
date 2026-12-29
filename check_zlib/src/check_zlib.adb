@@ -275,7 +275,10 @@ begin
    --  declared in its manifest, and Alire writes the with into the generated
    --  config gpr. Assert on the manifest, which is where the truth moved.
    Require_Text ("tools/alire.toml", "project_tools");
-   Require_Text ("tests/alire.toml", "project_tools");
+   Forbid_Text ("tests/alire.toml", "project_tools");
+   Require_Text ("alire.release.toml", "tools/test_package.sh");
+   Require_Text ("tools/test_package.sh", "ZLIB_STACK_CHECK = ""true""");
+   Forbid_Text ("tools/test_package.sh", "../../");
    Require_Text ("alire.toml", "type = ""test""");
 
    Require_Checked_Example ("examples/quickstart.adb");

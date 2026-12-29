@@ -122,7 +122,7 @@ package body Zlib_Insufficient_Memory_Tests is
       declare
          task Runner with Storage_Size => Runner_Stack;
          task body Runner is
-            Offset : Natural;
+            Offset : Interfaces.Unsigned_64;
             function Read return Byte_Array is
               (Zlib.Seven_Zip_Header_Reading.Decode_Encoded_Header
                  (Image, "test", Info, Decode'Access, null, Offset, Status));

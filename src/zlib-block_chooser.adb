@@ -319,16 +319,17 @@ package body Zlib.Block_Chooser is
    end Choose_From_Scores;
 
    function Collect_Dynamic
-     (Input : Byte_Array; Level : Compression_Level) return Zlib.LZ77_Matcher.Token_Buffer
+     (Input : Byte_Array; Level : Compression_Level; Prefix : Natural := 0)
+      return Zlib.LZ77_Matcher.Token_Buffer
    is
       use Zlib.LZ77_Matcher;
       Limit : constant Natural := Chain_Limit_For_Level (Level);
       Strategy : constant Match_Strategy := Strategy_For_Level (Level);
    begin
-      return Best : Token_Buffer := Collect (Input, Limit, Strategy) do
-         if Strategy = Optimal and then Input'Length > 0 then
+      return Best : Token_Buffer := Collect (Input, Limit, Strategy, Prefix) do
+         if Strategy = Optimal and then Input'Length > Prefix then
             declare
-               Alternative : Token_Buffer := Collect (Input, Limit, Lazy);
+               Alternative : Token_Buffer := Collect (Input, Limit, Lazy, Prefix);
                Original : constant Token_Access := Best.Data;
             begin
                if Dynamic_Bit_Size (Alternative.Data (0 .. Alternative.Count - 1)).Bits <
@@ -356,7 +357,8 @@ package body Zlib.Block_Chooser is
       Dynamic_Tokens     : Zlib.LZ77_Matcher.Token_Array;
       Allow_Dynamic      : Boolean := True;
       Allow_Stored       : Boolean := True;
-      Starting_Bit_Index : Natural := 0)
+      Starting_Bit_Index : Natural := 0;
+      Prefix             : Natural := 0)
       return Candidate_Score
    is
       Stored_Candidate : constant Candidate_Score :=
@@ -364,13 +366,13 @@ package body Zlib.Block_Chooser is
          Valid => Allow_Stored,
          Bits  =>
            (if Allow_Stored then
-               Stored_Bit_Size (Input'Length, Starting_Bit_Index)
+               Stored_Bit_Size (Input'Length - Prefix, Starting_Bit_Index)
             else
                0));
 
       Fixed : constant Zlib.LZ77_Matcher.Token_Buffer :=
         Zlib.LZ77_Matcher.Collect
-          (Input, Zlib.LZ77_Matcher.Chain_Limit_For_Level (1));
+          (Input, Zlib.LZ77_Matcher.Chain_Limit_For_Level (1), Prefix => Prefix);
       Fixed_Candidate : constant Candidate_Score :=
         Fixed_Bit_Size (Fixed.Data (Fixed.Data'First .. Fixed.Data'First + Fixed.Count - 1), Starting_Bit_Index);
 

@@ -4,13 +4,38 @@ with Zlib.Heap_Bytes;
 
 package body Zlib.Seven_Zip_Filters is
 
-   --  All converters operate on a normalized 0-based working copy of the
-   --  input. The implicit instruction-pointer origin (ip) is 0.
+   procedure Swap_Prefix (Data : in out Byte_Array; Width : Positive; Used : out Natural) is
+      P : Natural := Data'First;
+      Temp : Byte;
+   begin
+      Used := Data'Length - Data'Length mod Width;
+      for I in 1 .. Used / Width loop
+         for J in 0 .. Width / 2 - 1 loop
+            Temp := Data (P + J);
+            Data (P + J) := Data (P + (Width - 1 - J));
+            Data (P + (Width - 1 - J)) := Temp;
+         end loop;
+         P := P + Width;
+      end loop;
+   end Swap_Prefix;
 
-   procedure Convert_IA64 (B : in out Byte_Array; Encoding : Boolean);
-   procedure Convert_X86 (B : in out Byte_Array; Encoding : Boolean);
-   procedure Convert_ARM64 (B : in out Byte_Array; Encoding : Boolean);
-   procedure Convert_RISCV (B : in out Byte_Array; Encoding : Boolean);
+   function Swapped (Data : Byte_Array; Width : Positive) return Byte_Array is
+      Used : Natural;
+   begin
+      return Result : Byte_Array := Data do
+         Swap_Prefix (Result, Width, Used);
+      end return;
+   end Swapped;
+
+   --  All converters operate on a normalized 0-based working copy of the
+   --  input. XZ can supply a nonzero instruction-pointer origin.
+
+   procedure Convert_IA64 (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32);
+   procedure Convert_X86
+     (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32;
+      Mask : in out Unsigned_32; Used : out Natural);
+   procedure Convert_ARM64 (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32);
+   procedure Convert_RISCV (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32);
    --  Forward declarations; bodies below.
 
    package Byte_Vectors is new Ada.Containers.Vectors
@@ -22,36 +47,23 @@ package body Zlib.Seven_Zip_Filters is
    -- Branch_Convert --
    --------------------
 
-   function Branch_Convert
-     (Arch     : Branch_Arch;
-      Data     : Byte_Array;
-      Encoding : Boolean) return Byte_Array
+   procedure Convert_Prefix
+     (Arch : Branch_Arch; B : in out Byte_Array; Encoding : Boolean; Origin : Interfaces.Unsigned_32;
+      Mask : in out Interfaces.Unsigned_32; Used : out Natural)
    is
-      Len : constant Natural := Data'Length;
-      B_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, (if Len = 0 then 0 else Len - 1));
-      B : Byte_Array renames B_Store.Data.all;
-      --  Working copy, 0-based. (When Len = 0 the array has bounds 0 .. 0
-      --  but is never indexed; the result slice below is empty.)
+      Len : constant Natural := B'Length;
    begin
-      if Len = 0 then
-         return Data;
-      end if;
-
-      --  Copy input into the 0-based working buffer.
-      for K in 0 .. Len - 1 loop
-         B (K) := Data (Data'First + K);
-      end loop;
-
+      Used := Len - Len mod (if Arch = IA64 then 16 else 4);
       case Arch is
 
          when X86 =>
-            Convert_X86 (B, Encoding);
+            Convert_X86 (B, Encoding, Origin, Mask, Used);
 
          when ARM64 =>
-            Convert_ARM64 (B, Encoding);
+            Convert_ARM64 (B, Encoding, Origin);
 
          when RISCV =>
-            Convert_RISCV (B, Encoding);
+            Convert_RISCV (B, Encoding, Origin);
 
          when ARM =>
             --  4-byte BL (0xEB) instructions, target << 2, ip += 8.
@@ -68,7 +80,7 @@ package body Zlib.Seven_Zip_Filters is
                              or Unsigned_32 (B (I));
                            Dst : Unsigned_32;
                            Cur : constant Unsigned_32 :=
-                             8 + Unsigned_32 (I);
+                             Origin + 8 + Unsigned_32 (I);
                         begin
                            Src := Shift_Left (Src, 2);
                            Dst := (if Encoding then Cur + Src
@@ -87,6 +99,7 @@ package body Zlib.Seven_Zip_Filters is
             end if;
 
          when ARMT =>
+            Used := 0;
             --  Thumb BL pair (F0.. / F8..), 2-byte step, target << 1, ip += 4.
             if Len >= 4 then
                declare
@@ -106,7 +119,7 @@ package body Zlib.Seven_Zip_Filters is
                              or Unsigned_32 (B (I + 2));
                            Dst : Unsigned_32;
                            Cur : constant Unsigned_32 :=
-                             4 + Unsigned_32 (I);
+                             Origin + 4 + Unsigned_32 (I);
                         begin
                            Src := Shift_Left (Src, 1);
                            Dst := (if Encoding then Cur + Src
@@ -126,6 +139,7 @@ package body Zlib.Seven_Zip_Filters is
                      end if;
                      I := I + 2;
                   end loop;
+                  Used := I;
                end;
             end if;
 
@@ -146,7 +160,7 @@ package body Zlib.Seven_Zip_Filters is
                              or Shift_Left (Unsigned_32 (B (I + 2)), 8)
                              or (Unsigned_32 (B (I + 3)) and 16#FC#);
                            Dst : Unsigned_32;
-                           Cur : constant Unsigned_32 := Unsigned_32 (I);
+                           Cur : constant Unsigned_32 := Origin + Unsigned_32 (I);
                         begin
                            Dst := (if Encoding then Cur + Src
                                    else Src - Cur);
@@ -186,7 +200,7 @@ package body Zlib.Seven_Zip_Filters is
                              or Shift_Left (Unsigned_32 (B (I + 2)), 8)
                              or Unsigned_32 (B (I + 3));
                            Dst : Unsigned_32;
-                           Cur : constant Unsigned_32 := Unsigned_32 (I);
+                           Cur : constant Unsigned_32 := Origin + Unsigned_32 (I);
                         begin
                            Src := Shift_Left (Src, 2);
                            Dst := (if Encoding then Cur + Src
@@ -211,9 +225,39 @@ package body Zlib.Seven_Zip_Filters is
             end if;
 
          when IA64 =>
-            Convert_IA64 (B, Encoding);
+            Convert_IA64 (B, Encoding, Origin);
 
       end case;
+
+   end Convert_Prefix;
+
+   function Branch_Convert
+     (Arch     : Branch_Arch;
+      Data     : Byte_Array;
+      Encoding : Boolean;
+      Origin   : Interfaces.Unsigned_32 := 0) return Byte_Array
+   is
+      Len : constant Natural := Data'Length;
+      B_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, (if Len = 0 then 0 else Len - 1));
+      B : Byte_Array renames B_Store.Data.all;
+      --  Working copy, 0-based. (When Len = 0 the array has bounds 0 .. 0
+      --  but is never indexed; the result slice below is empty.)
+   begin
+      if Len = 0 then
+         return Data;
+      end if;
+
+      --  Copy input into the 0-based working buffer.
+      for K in 0 .. Len - 1 loop
+         B (K) := Data (Data'First + K);
+      end loop;
+
+      declare
+         Mask : Unsigned_32 := 0;
+         Used : Natural;
+      begin
+         Convert_Prefix (Arch, B, Encoding, Origin, Mask, Used);
+      end;
 
       --  Return the converted bytes as a 1-based array (matches the crate's
       --  Byte_Array convention so downstream coders index from 'First = 1).
@@ -228,7 +272,7 @@ package body Zlib.Seven_Zip_Filters is
    -- Convert_RISCV --
    -------------------
 
-   procedure Convert_RISCV (B : in out Byte_Array; Encoding : Boolean) is
+   procedure Convert_RISCV (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32) is
       Len : constant Natural := B'Length;
       I   : Natural := B'First;
    begin
@@ -252,7 +296,7 @@ package body Zlib.Seven_Zip_Filters is
                     or Shift_Left (Shift_Right (Inst, 20) and 1, 11)
                     or (Inst and 16#000F_F000#);
                   Dst      : Unsigned_32;
-                  Cur      : constant Unsigned_32 := Unsigned_32 (I);
+                  Cur      : constant Unsigned_32 := Origin + Unsigned_32 (I);
                   New_Inst : Unsigned_32;
                begin
                   if (Imm and 16#0010_0000#) /= 0 then
@@ -287,7 +331,7 @@ package body Zlib.Seven_Zip_Filters is
    --  IA-64 (Itanium) bundle/slot branch converter. 16-byte bundles, three
    --  41-bit instruction slots; only slots flagged in the template table and
    --  carrying a long branch (opcode 5, qp 0) are rewritten.
-   procedure Convert_IA64 (B : in out Byte_Array; Encoding : Boolean) is
+   procedure Convert_IA64 (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32) is
       Branch_Table : constant array (0 .. 31) of Unsigned_32 :=
         [0, 0, 0, 0, 0, 0, 0, 0,
          0, 0, 0, 0, 0, 0, 0, 0,
@@ -331,7 +375,7 @@ package body Zlib.Seven_Zip_Filters is
                                           and 16#FFFFF#);
                            Dst : Unsigned_32;
                            Cur : constant Unsigned_32 :=
-                             Unsigned_32 (I - B'First);
+                             Origin + Unsigned_32 (I - B'First);
                         begin
                            Src := Src
                              or Shift_Left
@@ -376,17 +420,19 @@ package body Zlib.Seven_Zip_Filters is
 
    --  Full masked x86 BCJ (LZMA SDK Bra86.c x86_Convert). Rewrites the 4-byte
    --  relative operand of CALL/JMP (0xE8/0xE9) instructions, using a rolling
-   --  mask to avoid converting bytes that only look like an opcode. ip = 0.
-   procedure Convert_X86 (B : in out Byte_Array; Encoding : Boolean) is
+   --  mask to avoid converting bytes that only look like an opcode.
+   procedure Convert_X86
+     (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32;
+      Mask : in out Unsigned_32; Used : out Natural) is
       Len  : constant Natural := B'Length;
       Pos  : Natural := 0;
-      Mask : Unsigned_32 := 0;
       Lim  : Natural;
 
       function MSB (X : Unsigned_32) return Boolean is
         ((X and 16#FF#) = 0 or else (X and 16#FF#) = 16#FF#);
       --  Test86MSByte: the operand's top byte must be 0x00 or 0xFF.
    begin
+      Used := 0;
       if Len < 5 then
          return;
       end if;
@@ -408,6 +454,8 @@ package body Zlib.Seven_Zip_Filters is
             begin
                Pos := P;
                if P >= Lim then
+                  Used := P;
+                  Mask := (if D > 2 then 0 else Shift_Right (Mask, D));
                   return;
                end if;
 
@@ -438,7 +486,7 @@ package body Zlib.Seven_Zip_Filters is
                  or Shift_Left (Unsigned_32 (B (B'First + Pos + 3)), 16)
                  or Shift_Left (Unsigned_32 (B (B'First + Pos + 2)), 8)
                  or Unsigned_32 (B (B'First + Pos + 1));
-               Cur : constant Unsigned_32 := 5 + Unsigned_32 (Pos);
+               Cur : constant Unsigned_32 := Origin + 5 + Unsigned_32 (Pos);
             begin
                Pos := Pos + 5;
                if Encoding then
@@ -485,8 +533,8 @@ package body Zlib.Seven_Zip_Filters is
    -------------------
 
    --  ARM64 BCJ (matches the 7-Zip / xz ARM64 filter). Converts BL call
-   --  targets and ADRP page offsets to absolute form. ip = 0, so pc = i.
-   procedure Convert_ARM64 (B : in out Byte_Array; Encoding : Boolean) is
+   --  targets and ADRP page offsets to absolute form. PC advances from Origin.
+   procedure Convert_ARM64 (B : in out Byte_Array; Encoding : Boolean; Origin : Unsigned_32) is
       Len : constant Natural := B'Length;
       I   : Natural := 0;
 
@@ -510,7 +558,7 @@ package body Zlib.Seven_Zip_Filters is
 
       while I + 4 <= Len loop
          declare
-            PC    : constant Unsigned_32 := Unsigned_32 (I);
+            PC    : constant Unsigned_32 := Origin + Unsigned_32 (I);
             Instr : Unsigned_32 := Get32 (I);
          begin
             if Shift_Right (Instr, 26) = 16#25# then
@@ -563,16 +611,11 @@ package body Zlib.Seven_Zip_Filters is
    -- BCJ2_Decode --
    -----------------
 
-   function BCJ2_Decode
-     (Main_Stream : Byte_Array;
-      Call_Stream : Byte_Array;
-      Jump_Stream : Byte_Array;
-      RC_Stream   : Byte_Array;
-      Expected    : Natural;
-      Status      : out Status_Code) return Byte_Array
+   procedure Merge_BCJ2
+     (Read : not null access function (Stream : Positive) return Byte;
+      Write : not null access procedure (B : Byte);
+      Expected : Interfaces.Unsigned_64; Status : out Status_Code)
    is
-      Empty : constant Byte_Array (1 .. 0) := [others => 0];
-
       subtype Prob_Index is Natural range 0 .. 257;
       type Prob_Array is array (Prob_Index) of Unsigned_16;
 
@@ -580,60 +623,14 @@ package body Zlib.Seven_Zip_Filters is
       Bit_Model_Total : constant Unsigned_32 := 2048;
       Move_Bits       : constant Natural := 5;
 
-      Storage : constant Heap_Bytes.Holder := Heap_Bytes.Filled (1, Expected, 0);
-      Output : Byte_Array renames Storage.Data.all;
       Probs    : Prob_Array := [others => 1024];
       RC_Range : Unsigned_32 := Unsigned_32'Last;
       Code     : Unsigned_32 := 0;
-      IP       : Unsigned_32 := 0;
+      IP       : Unsigned_64 := 0;
       V        : Unsigned_32 := 0;
-      Main_Pos : Natural := Main_Stream'First;
-      Call_Pos : Natural := Call_Stream'First;
-      Jump_Pos : Natural := Jump_Stream'First;
-      RC_Pos   : Natural := RC_Stream'First;
-      Out_Pos  : Natural := Output'First;
-
-      function Has_Byte (Pos : Natural; Data : Byte_Array) return Boolean is
-      begin
-         return Pos in Data'Range;
-      end Has_Byte;
-
-      function Read_RC_Byte return Boolean is
-      begin
-         if not Has_Byte (RC_Pos, RC_Stream) then
-            return False;
-         end if;
-
-         Code := Shift_Left (Code, 8) or Unsigned_32 (RC_Stream (RC_Pos));
-         RC_Pos := RC_Pos + 1;
-         return True;
-      end Read_RC_Byte;
-
-      function Read_BE32
-        (Data  : Byte_Array;
-         Pos   : in out Natural;
-         Value : out Unsigned_32) return Boolean is
-      begin
-         if Pos not in Data'Range
-           or else Pos + 3 > Data'Last
-         then
-            Value := 0;
-            return False;
-         end if;
-
-         Value :=
-           Shift_Left (Unsigned_32 (Data (Pos)), 24)
-           or Shift_Left (Unsigned_32 (Data (Pos + 1)), 16)
-           or Shift_Left (Unsigned_32 (Data (Pos + 2)), 8)
-           or Unsigned_32 (Data (Pos + 3));
-         Pos := Pos + 4;
-         return True;
-      end Read_BE32;
-
       procedure Put_Byte (B : Byte) is
       begin
-         Output (Out_Pos) := B;
-         Out_Pos := Out_Pos + 1;
+         Write (B);
          IP := IP + 1;
       end Put_Byte;
 
@@ -660,42 +657,29 @@ package body Zlib.Seven_Zip_Filters is
    begin
       Status := Unexpected_End_Of_Input;
 
-      for I in 1 .. 5 loop
-         if not Read_RC_Byte then
-            return Empty;
-         end if;
-
-         if I = 2 and then Code /= Unsigned_32 (RC_Stream (RC_Pos - 1)) then
-            return Empty;
-         end if;
+      if Read (4) /= 0 then
+         return;
+      end if;
+      for I in 1 .. 4 loop
+         Code := Shift_Left (Code, 8) or Unsigned_32 (Read (4));
       end loop;
-
       if Code = Unsigned_32'Last then
          Status := Invalid_Block_Type;
-         return Empty;
+         return;
       end if;
-
-      while Out_Pos <= Output'Last loop
+      while IP < Expected loop
          if RC_Range < Top_Value then
-            if not Read_RC_Byte then
-               return Empty;
-            end if;
+            Code := Shift_Left (Code, 8) or Unsigned_32 (Read (4));
             RC_Range := Shift_Left (RC_Range, 8);
          end if;
-
-         if not Has_Byte (Main_Pos, Main_Stream) then
-            return Empty;
-         end if;
-
          declare
-            B : constant Byte := Main_Stream (Main_Pos);
+            B : constant Byte := Read (1);
          begin
-            Main_Pos := Main_Pos + 1;
             Put_Byte (B);
             V := Shift_Left (V, 24) or Unsigned_32 (B);
          end;
 
-         if Out_Pos <= Output'Last and then Candidate (V) then
+         if IP < Expected and then Candidate (V) then
             declare
                P_Index : constant Prob_Index := Prob_For (V);
                Prob    : constant Unsigned_32 := Unsigned_32 (Probs (P_Index));
@@ -714,45 +698,26 @@ package body Zlib.Seven_Zip_Filters is
                   declare
                      Encoded : Unsigned_32 := 0;
                      Source  : constant Natural := Jump_Stream_For (V);
-                     Ok_Read : Boolean;
                   begin
-                     if Source = 0 then
-                        Ok_Read := Read_BE32 (Call_Stream, Call_Pos, Encoded);
-                     else
-                        Ok_Read := Read_BE32 (Jump_Stream, Jump_Pos, Encoded);
+                     if Expected - IP < 4 then
+                        return;
                      end if;
-
-                     if not Ok_Read or else Out_Pos + 3 > Output'Last + 1 then
-                        return Empty;
-                     end if;
-
-                     Encoded := Encoded - (IP + 4);
-                     for I in 0 .. 3 loop
-                        Output (Out_Pos + I) :=
-                          Byte (Shift_Right (Encoded, 8 * I) and 16#FF#);
+                     for I in 1 .. 4 loop
+                        Encoded := Shift_Left (Encoded, 8) or Unsigned_32 (Read (2 + Source));
                      end loop;
-                     Out_Pos := Out_Pos + 4;
-                     IP := IP + 4;
+                     Encoded := Encoded - Unsigned_32 ((IP + 4) mod 2 ** 32);
+                     for I in 0 .. 3 loop
+                        Put_Byte (Byte (Shift_Right (Encoded, 8 * I) and 16#FF#));
+                     end loop;
                      V := Shift_Right (Encoded, 24);
                   end;
                end if;
             end;
          end if;
       end loop;
-
-      if Main_Pos /= Main_Stream'Last + 1
-        or else Call_Pos /= Call_Stream'Last + 1
-        or else Jump_Pos /= Jump_Stream'Last + 1
-      then
-         Status := Invalid_Checksum;
-         return Empty;
-      end if;
-
       Status := Ok;
-      return Output;
-   end BCJ2_Decode;
+   end Merge_BCJ2;
 
-   -----------------
    -- BCJ2_Encode --
    -----------------
 
@@ -1027,6 +992,8 @@ package body Zlib.Seven_Zip_Filters is
             return Branch_Convert (IA64, Data, Encoding => True);
          when Seven_Zip_Filter_RISCV_BCJ =>
             return Branch_Convert (RISCV, Data, Encoding => True);
+         when Seven_Zip_Filter_Swap2 => return Swapped (Data, 2);
+         when Seven_Zip_Filter_Swap4 => return Swapped (Data, 4);
          when Seven_Zip_Filter_Delta =>
             return Delta_Encode (Data, Delta_Distance);
       end case;

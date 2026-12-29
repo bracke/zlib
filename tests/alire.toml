@@ -21,20 +21,13 @@ ZLIB_STACK_CHECK = "true"
 gnat_native = "^15"
 
 [[depends-on]]
-zlib = "^1.3.0+."
+zlib = "*"
 
 [[pins]]
 zlib = { path='..' }
 
 [[depends-on]]
 aunit = "^26.0.0"
-
-
-[[depends-on]]
-project_tools = "*"
-
-[[pins]]
-project_tools = { path = "../../project_tools" }
 
 # Pins are root-only in Alire: this root builds zlib, so it must pin cryptolib.
 [[pins]]

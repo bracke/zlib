@@ -35,6 +35,7 @@ executables = [
    "fuzz_zstd_mutation",
    "smoke_test",
    "seven_zip_interop_check",
+   "codec_interop_check",
    "check_all",
    "fuzz_inflate",
    "fuzz_streaming_inflate",

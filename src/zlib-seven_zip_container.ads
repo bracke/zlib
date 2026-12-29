@@ -13,7 +13,7 @@ package Zlib.Seven_Zip_Container is
       Payload_First : Natural := 0;
       Header_First  : Natural := 0;
       Header_Last   : Natural := 0;
-      Payload_Count : Natural := 0;
+      Payload_Count : Interfaces.Unsigned_64 := 0;
       Header_Count  : Natural := 0;
       Header_CRC    : Interfaces.Unsigned_32 := 0;
    end record;
@@ -65,6 +65,11 @@ package Zlib.Seven_Zip_Container is
       Pos  : in out Natural;
       Last : Natural) return Boolean;
    --  Skip a sequence of sized 7z property records through kEnd.
+
+   function Validate_Start (Signature : Byte_Array) return Status_Code;
+   --  Validate the signature, version and CRC before using either offset.
+   function Validate_Next (Signature, Header : Byte_Array) return Status_Code;
+   --  Check the declared length and CRC of the next header.
 
    function Read_Start_Header
      (Archive       : Byte_Array;
@@ -120,8 +125,9 @@ package Zlib.Seven_Zip_Container is
       Status         : out Status_Code) return Byte_Array;
    --  Build a complete single-entry arbitrary method-graph 7z archive.
 
-   function Stored_File_List_Archive
-     (Payload            : Byte_Array;
+   function Stored_File_List_Header
+     (Payload_Size       : Interfaces.Unsigned_64;
+      Payload_CRC        : Interfaces.Unsigned_32;
       Entry_Names        : Text_Array;
       Sizes              : U64_Array;
       CRCs               : U32_Array;
@@ -129,7 +135,9 @@ package Zlib.Seven_Zip_Container is
       Entry_Is_Directory : Boolean_Array;
       Stream_Count       : Natural;
       Status             : out Status_Code) return Byte_Array;
-   --  Build a complete stored multi-entry 7z archive with one Copy folder.
+   --  Build the header of a stored multi-entry 7z archive with one Copy folder.
+
+   function Signature (Header : Byte_Array; Size : Interfaces.Unsigned_64) return Byte_Array;
 
    function Compressed_File_List_Archive
      (Payload              : Byte_Array;
@@ -147,7 +155,8 @@ package Zlib.Seven_Zip_Container is
       Encrypt              : Boolean;
       Solid_Compressed_Len : Natural;
       AES_IV               : Byte_Array;
-      Status               : out Status_Code) return Byte_Array;
+      Status               : out Status_Code;
+      Header_Only          : Boolean := False) return Byte_Array;
    --  Build a complete compressed multi-entry 7z archive.
 
    function AES_LZMA_Archive

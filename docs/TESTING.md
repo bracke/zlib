@@ -4,6 +4,22 @@ The test suite is organized by public contract, internal subsystem, malformed
 input behavior, streaming behavior, interoperability fixtures, and release
 boundary checks.
 
+The external codec checks exercise Swap2 and Swap4 in both directions,
+including partial words and solid streams. They compare executable modes and
+timestamps for a nested tree archived by stock 7-Zip as ZIP and 7z, using
+both file and image extraction.
+
+The external codec checks read empty ZIP and 7z archives created by 7-Zip
+and verify encrypted headers and data in both directions with a UTF-8
+password containing a supplementary character. They also verify Deflate64
+files written here and read stock solid Deflate64 folders with and without AES.
+
+The archive regressions include prefixed ZIP32 and ZIP64 files, a 7z
+signature crossing a read boundary, multi-folder encoded headers, rejected
+stream count mismatches and invalid UTF-16LE. The interoperability script
+checks Japanese and supplementary characters in both directions with 7-Zip
+and extracts a 7z archive after a stub larger than 1 MiB.
+
 ## Main commands
 
 Validation must use the Alire GNAT 15 toolchain. The crate manifests require
@@ -18,13 +34,11 @@ alr exec -- gnatls --version
 alr exec -- gnatprove -P zlib.gpr --level=4
 alr test
 alr exec -- gprbuild -P zlib.gpr
-cd tests && alr exec -- gprbuild -P tests.gpr
-cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
-cd check_zlib && alr build && ./bin/check_zlib && cd ..
+(cd tests && alr build && ./bin/tests)
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
-tools/bin/check_all
+./tools/bin/check_all
 ```
 
 The Ada smoke test must exercise `Deflate_Stored_File`, `Deflate_Fixed_File`,
@@ -234,8 +248,7 @@ The completed streaming compression implementation is covered by these suites:
 Run the full test executable with:
 
 ```sh
-cd tests && alr exec -- gprbuild -P tests.gpr
-cd tests && ./bin/tests
+(cd tests && alr exec -- gprbuild -P tests.gpr && ./bin/tests)
 ```
 
 The public examples and tools must compile, and the smoke test must exercise both zlib and gzip streaming compression output:
@@ -243,7 +256,6 @@ The public examples and tools must compile, and the smoke test must exercise bot
 ```sh
 alr exec -- gprbuild -P examples/examples.gpr
 alr exec -- gprbuild -P tools/tools.gpr
-cd check_zlib && alr build && ./bin/check_zlib && cd ..
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
@@ -360,8 +372,7 @@ dictionaries, ordered parallel frames, and seekable image and file reads.
 Standard test command:
 
 ```sh
-cd tests && alr exec -- gprbuild -P tests.gpr
-cd tests && ./bin/tests
+(cd tests && alr exec -- gprbuild -P tests.gpr && ./bin/tests)
 ```
 
 Release verification also builds examples and tools and runs the smoke tests:
@@ -369,7 +380,6 @@ Release verification also builds examples and tools and runs the smoke tests:
 ```sh
 alr exec -- gprbuild -P examples/examples.gpr
 alr exec -- gprbuild -P tools/tools.gpr
-cd check_zlib && alr build && ./bin/check_zlib && cd ..
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
@@ -431,9 +441,10 @@ it assembles a single-file RAR 4.x archive (marker, a stored file header with
 a real CryptoLib CRC-32, its data, and an End_Of_Archive block) and checks the
 catalogue (name, `Compression` 0, size, CRC, the `rar.method=0x30` metadata),
 a streamed payload that verifies its CRC, `Invalid_Checksum` on a corrupted
-CRC, `Unsupported_Method` for a compressed (non-`Store`) member, the
-`Invalid_Header` for an absent member, and rejection of a non-RAR4 marker as
-`Unsupported_Method`.
+CRC, `Unsupported_Method` for a version 20 compressed member,
+`Invalid_Header` for an absent member, and rejection of an unknown marker. RAR5 tests also
+verify stored and Huffman-coded extraction, encrypted data, password
+failure before delivery and header CRC failure.
 
 `zlib_long_path_tests` covers archive files more than 300 characters deep,
 past the 260-character limit GNAT's Windows runtime enforces before Windows is
@@ -444,10 +455,9 @@ and a 7z (`Seven_Zip_Deflate_Files`, `List_Archive_File_Entries`,
 pure `\\?\` long-form rules the Windows file layer applies.
 
 `zlib_cab_tests` covers `List_CAB_Entries` / `Extract_CAB`: the Microsoft
-Cabinet header and folder/file records, single-folder Store and MSZIP (raw
-Deflate with the two-byte `CK` block prefix) decompression, and the
-`Unsupported_Method` fallback for multi-folder or Quantum/LZX cabinets outside
-the supported scope.
+Cabinet header and file records, multi-block Store and mixed Store/MSZIP
+folders, MSZIP, Quantum and LZX decoding and rejection of invalid LZX
+blocks and overlapping tables.
 
 `zlib_zip_aes_tests` covers WinZip-AES reading (method 99): parsing the 0x9901
 extra field, PBKDF2-HMAC-SHA1 key derivation, the two-byte password verifier,
@@ -495,7 +505,7 @@ input/output chunk sizes, repeat counts, and optional `--expect-size` validation
 
 `tools/bin/seven_zip_interop_check` is an optional interoperability lane. When
 `7z` is on `PATH`, it creates a deterministic payload corpus, verifies native
-Copy, Deflate, BZip2, LZMA, LZMA2, PPMd, BCJ+LZMA, Delta+LZMA, and, when stock
+Copy, Deflate, Deflate64, BZip2, LZMA, LZMA2, PPMd, BCJ+LZMA, Delta+LZMA, and, when stock
 support is present, RISCV+LZMA archives with stock `7z`. It verifies matching
 stock-created archives with the native extractor, and also covers file-list
 archives with directory entries, BCJ2, solid LZMA/LZMA2/PPMd archives,
@@ -629,3 +639,135 @@ the test suite and interoperability checks. The `word_32` input similarly
 targets a `zstd-32bit-gnat15` runner and checks its native pointer width.
 Both jobs and the Apple silicon job use `file` to verify the architecture
 or byte order of the release executable before benchmarking it.
+
+## Required Linux interoperability checks
+
+After building tools, run `sh tools/check_reference_tools.sh`. This checks
+for the CI reference binaries, verifies codec output including .lzma and
+runs the bidirectional 7z corpus. The separate [TAR job](../tar_streams/README.md)
+builds the optional adapter against Tarlib and Hostkit and runs all four wrappers.
+Failures from native tools, reference commands or byte comparisons fail the job.
+
+## Optional codec interoperability
+
+After building the tools, run `sh tools/check_codec_interop.sh` from the root.
+The script uses GNU coreutils, gzip, xz, bzip2 and 7z. It reports skipped checks for missing
+bsdtar, lz4 or brotli executables. Supply a file as an argument to change
+the input. The script checks the zlib header, DICTID and trailer independently
+using awk. A stored prefix supplies dictionary history to gzip for an independent
+check of the raw Deflate blocks. A two-worker XZ test checks the number of blocks and streams with
+`xz --robot --list`. The program checks XZ filters in both directions with zero and nonzero branch offsets, decodes
+LZMA-alone with a 4 KiB dictionary and compares extracted bytes for each
+supported ZIP method. Stock 7-Zip supplies Stored, Deflate, Deflate64, BZip2,
+LZMA with an end marker and PPMd8. When available, the zstd CLI supplies
+independent frames for methods 93 and 20. The `--zip-count` check verifies
+automatic ZIP64 selection at 65,534, 65,535 and 65,536 entries. 7-Zip
+also tests the resulting 65,536-entry archive. The script tests two BZip2
+blocks in one stream and compares two files from a stock solid 7z folder
+for Copy, LZMA, LZMA2, PPMd, BZip2, Deflate and Deflate64, both with and without AES.
+Additional solid LZMA2 cases apply x86 BCJ and Delta. Four-input BCJ2
+cases cover raw, compressed and AES-encrypted streams. The ZIP checks
+include AE-2 output, two parallel workers and forced ZIP64. Stock 7-Zip reads each native parallel and
+solid output. The callback tests use
+one-byte reads, exact and insufficient quotas, early stop, cancellation,
+truncation and worker failures with a pre-existing destination. A gate
+forces the second worker to signal completion before the first can exit.
+The ZIP checks also extract 7-Zip archives protected by ZipCrypto or
+AES-256 for each of Store, Deflate, Deflate64, BZip2, LZMA and PPMd.
+
+AUnit verifies image and file listing for five encoded 7z header codecs,
+both header CRC failures, two BCJ2 merges with seven packed streams and
+a disconnected cycle. ZIP cases include shifted classic and ZIP64 offsets,
+a 65,542-byte ZIP64 extension, and cleanup when end records exceed a disk.
+
+AUnit covers reversed ZIP catalogues split into 256-byte parts, oversized
+header cleanup, sparse 7z checksums, external folder and name streams,
+a Copy stage following BCJ2 and explicit unverified RAR delivery. The RAR
+test verifies that opting in still enforces a stored CRC.
+
+After building tools, run `sh tools/check_archive_attributes.sh` on Linux,
+macOS or FreeBSD with Info-ZIP installed. Linux also needs `7z`, `acl` and
+`attr` and a filesystem supporting ACLs and user attributes. The script
+checks link order, link timestamps, parent replacement during extraction
+and Linux hard links, read-only files, ACLs and binary xattrs. Run
+`./tools/check_archive_attributes.ps1` from PowerShell on Windows with link
+creation enabled. It tests native links and rejects junction traversal.
+
+The interop script uses 7-Zip and Info-ZIP to check executable permissions,
+timestamps and relative symlinks, including dangling links, escaping targets
+and existing links in output paths. It checks byte-segmented ZIP, native split ZIP output,
+a nine-coder 7z chain and a 4,100-entry multipart 7z. The 65,536-entry ZIP
+listing exercises repeated catalogue window refills. With `zip` and `zipnote`,
+the script extracts a ZIP with over 4 MB of central records under a 3 MB
+memory budget. Info-ZIP rejoins the 100-disk version for a byte comparison.
+7-Zip 23.01 rejected this layout from both Info-ZIP and Zlib in local testing.
+With HWZip on PATH,
+the script checks Shrink, Reduce and Implode in both directions, including
+all four native Reduce factors. Set `LARGE_RAR=1` with UnRAR 7 or newer
+to check a 5 GiB dictionary and a match more than 4 GiB back. Allow about
+8 GiB of RAM for dictionary growth. The decoded output is checked in chunks.
+Info-ZIP `zip` adds disk-relative ZIP checks. With `rar` on PATH it creates
+an encrypted, compressed multipart set. Set `LARGE_ARCHIVES=1` for a 7z file
+with a second member beyond 2 GiB. Allow at least 2.1 GiB of free space.
+Set `LEGACY_ZIP_FIXTURES_DIR` to a directory containing `SHRUNK.ZIP`,
+`imploding-4Kdict-2trees.zip`, `imploding-8Kdict-3trees.zip` and
+`lorem-ipsum-implode.zip` from the
+[Commons Compress fixtures](https://github.com/apache/commons-compress/tree/master/src/test/resources).
+The script compares both ZIP extraction paths with Info-ZIP `unzip`.
+
+Set `VOLUME_FIXTURES_DIR` to a directory with the five
+[libmspack multi_basic_pt cabinets](https://github.com/kyz/libmspack/tree/master/libmspack/test/test_files/cabd)
+and decoded [libarchive RAR samples](https://github.com/libarchive/libarchive/tree/master/libarchive/test).
+Include all parts of `test_rar_multivolume_single_file`,
+`test_rar_multivolume_multiple_files`, `test_read_format_rar5_multiarchive`
+and `test_read_format_rar5_multiarchive_solid`, plus
+`test_read_format_rar5_hardlink.rar` and `test_read_format_rar5_symlink.rar`.
+The script compares the files with UnRAR and checks the cabinet contents.
+
+Set `RAR_FIXTURES_DIR` to a directory of decoded
+[libarchive test archives](https://github.com/libarchive/libarchive/tree/master/libarchive/test)
+and install UnRAR to compare the RAR filter and encrypted samples. The script
+uses `test_read_format_rar_filter.rar` and the RAR4 and RAR5 variants of
+`encrypted`, `encrypted_filenames`, `solid_encrypted` and
+`solid_encrypted_filenames`. It also checks that a wrong password delivers
+no bytes.
+
+The standalone codec test stalls the consumer, cancels after a batch and
+injects Storage_Error during delivery.
+
+Run `XZ_MATRIX=1 sh tools/check_codec_interop.sh` to test every ordered sequence
+of zero to three prefilters, including repetitions, followed by LZMA2.
+The script tests each order with all four checks in both directions. It uses
+default filter properties for this sweep. With RISC-V support the sweep covers
+820 orders. If `xz` lacks `--riscv`, the script reports the skip and tests
+585 orders. The native tests still exercise RISC-V.
+
+See also [TAR integration](../tar_streams/README.md).
+
+## Release consumer and regression checks
+
+Run `sh tools/check_release_consumer.sh candidate` from the root to build
+a fresh example with the release manifest and the local CryptoLib checkout.
+Run the same script with `dependency` to resolve CryptoLib via Alire before
+publication, then `index` to fetch both releases by version after publication.
+An incomplete dependency solution fails the check.
+
+In an extracted release, run `alr test` from the package root. The release
+action runs the full stack-checked AUnit suite in a temporary directory.
+It pins only the package under test and resolves AUnit and CryptoLib from
+the configured index. Development builds retain the local CryptoLib pin.
+
+Linux CI builds HWZip 2.4 from the checksum-pinned upstream source with
+`sh tools/build_hwzip.sh "$destination"`. Put that directory on PATH
+for `sh tools/check_reference_tools.sh`. The legacy ZIP check verifies
+the method number before decoding each reference archive.
+
+In a separate Linux GNAT 15 checkout, `sh tools/check_resources.sh`
+checks all 82 stack cases, the 4 KiB heap sweep and all 52 worker cases.
+The failure probe also checks staged file cleanup for ZIP and 7z writers
+after each injected allocation failure.
+It also tests meter capacity recovery and early ZIP and 7z allocation failures.
+Worker ceilings are 128 KiB caller stack, 1 MiB caller secondary stack,
+64 KiB child stack, 256 KiB child secondary stack (192 KiB for XZ) and 64 MiB tracked heap.
+The checker rejects missing scenarios, changed statuses and retained allocations.
+These thresholds apply only to the measured fixtures.

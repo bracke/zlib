@@ -4,8 +4,25 @@ package body Zlib.BZip2_Bits is
 
    procedure Reset (R : out Reader; First : Natural) is
    begin
-      R := (Next_Byte => First, Bit_Index => 0);
+      R.Next_Byte := First;
+      R.Bit_Index := 0;
+      R.Last := 0;
    end Reset;
+
+   function Available (R : in out Reader; Data : Byte_Array) return Boolean is
+   begin
+      if R.Source = null then
+         return R.Next_Byte <= Data'Last;
+      end if;
+      if R.Next_Byte > R.Last then
+         R.Source (R.Buffer, R.Last);
+         R.Next_Byte := 1;
+         if R.Last > R.Buffer'Length then
+            raise Constraint_Error;
+         end if;
+      end if;
+      return R.Next_Byte <= R.Last;
+   end Available;
 
    function Read_Bit
      (R      : in out Reader;
@@ -17,12 +34,12 @@ package body Zlib.BZip2_Bits is
    begin
       Status := Ok;
 
-      if R.Next_Byte > Data'Last then
+      if not Available (R, Data) then
          Status := Unexpected_End_Of_Input;
          return False;
       end if;
 
-      Current := Data (R.Next_Byte);
+      Current := (if R.Source = null then Data (R.Next_Byte) else R.Buffer (R.Next_Byte));
       Mask := Byte (2 ** (7 - R.Bit_Index));
 
       if R.Bit_Index = 7 then

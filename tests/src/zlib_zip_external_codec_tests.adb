@@ -248,10 +248,11 @@ package body Zlib_ZIP_External_Codec_Tests is
       Encrypted       : Boolean := False;
       Password        : String := "";
       Data_Descriptor : Boolean := False;
-      Mod_Time        : Interfaces.Unsigned_16 := 0) return Zlib.Byte_Array
+      Mod_Time        : Interfaces.Unsigned_16 := 0;
+      Options         : Interfaces.Unsigned_16 := 0) return Zlib.Byte_Array
    is
       Flags            : constant Interfaces.Unsigned_16 :=
-        (if Encrypted then 1 else 0) + (if Data_Descriptor then 8 else 0);
+        Options + (if Encrypted then 1 else 0) + (if Data_Descriptor then 8 else 0);
       Check_Byte       : constant Zlib.Byte :=
         (if Data_Descriptor
          then Zlib.Byte (Interfaces.Shift_Right (Mod_Time, 8) and 16#FF#)
@@ -1044,11 +1045,47 @@ package body Zlib_ZIP_External_Codec_Tests is
          "native LZMA rep payload uses repeated-distance match coding");
    end Test_LZMA_Rep_Match;
 
+   procedure Test_Other_Methods (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      S : Zlib.Status_Code;
+      Plain : constant Zlib.Byte_Array := [65, 66, 65, 66, 65, 66];
+      --  Empty follower lists, two literals and a four-byte copy at distance two.
+      Reduced : Zlib.Byte_Array (1 .. 197) := [others => 0];
+      procedure Verify (Image : Zlib.Byte_Array) is
+      begin
+         Assert (Zlib.Extract_ZIP (Image, "x", S) = Plain and then S = Zlib.Ok, "ZIP payload");
+         Write_File ("obj/reduced.zip", Image);
+         Zlib.Extract_Archive_File_Entry_To_File ("obj/reduced.zip", "x", "obj/reduced.out", "", S);
+         Assert (S = Zlib.Ok and then Read_File ("obj/reduced.out") = Plain, "file decode " & S'Image);
+         Ada.Directories.Delete_File ("obj/reduced.zip");
+         Ada.Directories.Delete_File ("obj/reduced.out");
+      end Verify;
+   begin
+      Reduced (193 .. 197) := [65, 66, 144, 1, 1];
+      for Method in Interfaces.Unsigned_16 range 2 .. 5 loop
+         Verify (Archive_With_External_Payload (Reduced, Method, CRC32_Of (Plain), Plain'Length, "x"));
+      end loop;
+      Verify (Archive_With_External_Payload (Zlib.XZ_LZMA2 (Plain, S), 95, CRC32_Of (Plain), Plain'Length, "x"));
+      declare
+         --  Three complete trees with fixed-width codes and the coded literal A.
+         Imploded : constant Zlib.Byte_Array :=
+           [15] & Zlib.Byte_Array'[1 .. 16 => 16#F7#] &
+           [3, 245, 245, 245, 245, 3, 245, 245, 245, 245, 251, 0];
+         Image : constant Zlib.Byte_Array :=
+           Archive_With_External_Payload (Imploded, 6, CRC32_Of ([65]), 1, "x",
+                                          Encrypted => True, Password => "key", Options => 6);
+      begin
+         Assert (Zlib.Extract_ZIP_External_Entry (Image, "x", "key", S) = [65] and then S = Zlib.Ok,
+                 "preserve Implode tree and window flags after decryption");
+      end;
+   end Test_Other_Methods;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
       use AUnit.Test_Cases;
    begin
+      Registration.Register_Routine (T, Test_Other_Methods'Access, "Reduce factors 1 through 4 and XZ");
       Registration.Register_Routine
         (T, Test_ZIP_BZip2_Created'Access,
          "ZIP BZip2 payloads are created in-process");

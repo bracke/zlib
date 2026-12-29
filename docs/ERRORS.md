@@ -56,14 +56,15 @@ For a fixed output budget use `Inflate_Limited`. For incremental consumption
 use a streaming filter with bounded caller buffers. See the [stack usage
 audit](STACK_USAGE.md) for measurements and platform assumptions.
 
-For ZIP files, `Extract_Archive_File_To_Directory` holds the central directory
-in heap storage and streams unencrypted Stored and Deflate members to files.
-The memory needed for the directory depends on the number of entries and
-their metadata. The streaming buffers are independent of member size.
+For ZIP files, `Extract_Archive_File_To_Directory` scans the central directory
+in a window of at most 196,651 bytes and streams Stored, Shrink, Reduce, Implode, Deflate, Deflate64, BZip2, ZIP-LZMA, XZ,
+Zstandard and PPMd8 members to staged files.
+Listing retains the returned entries and their metadata. The streaming buffers are independent of member size.
 
-Other compression methods and encrypted members can require a single-entry
-archive image and the complete decoded member in memory. Budget for the
-largest such member in addition to the directory and codec workspace.
+Encrypted ZIP members stream through a temporary compressed file. Set
+`Archive_Limits.Max_Temporary_Bytes` to limit intermediate storage.
+An insufficient reservation returns `Insufficient_Memory`. A failure
+creating or writing the temporary file reports `Output_File_Error`.
 
 `Extract_Archive_To_Directory` takes an image the caller already holds in
 memory and is unaffected.
@@ -115,14 +116,14 @@ whole. That holds for extracting one member and for extracting the whole
 archive to a directory, which goes member by member off the catalogue. A compressed header, which `7z a` writes by default, is decoded and then used
 in place, so it costs no more than a plain one.
 
-What remains is the folder, and that is the format's own bound rather than an
-implementation limit: 7z groups files into folders that share one coder chain,
-and any file in a folder requires decoding that whole folder. For a non-solid
-archive a folder is one member, and extracting one 800 KB member from a 9.6 MB
-archive needs about a megabyte. For a solid archive -- also a `7z a` default --
-one folder holds everything, so the cost is the archive's whole decompressed
-content and no amount of streaming can reduce it. Callers who care should write
-archives with `-ms=off`.
+A 7z folder can hold several files sharing one coding stream. Extraction
+spools the current folder beside the destination and checks each member
+before publication. Consecutive members reuse that spool. Reserve disk
+space for a decoded folder and the pending member. Copy, Deflate, BZip2,
+PPMd7, LZMA and LZMA2 single-coder folders use incremental decoders.
+Linear Delta and branch filters keep state across chunks.
+Multi-input coder graphs use disk for intermediate streams. Budget for
+all simultaneously live streams and separately for the pending output file.
 
 ## Output files: written aside, renamed into place
 
@@ -159,9 +160,9 @@ exactly what was there before:
 
 The only thing left behind is a temporary the process could not delete (or
 that a crash interrupted); it carries the `.zlib-partial-` mark so it can be
-recognised and removed. The `*_File_Streaming` helpers and
-`Compress_ZIP_External_File_To_File` write their output file directly, not
-through a temporary.
+recognised and removed. The Deflate, gzip and Inflate file helpers and
+`Compress_ZIP_External_File_To_File` also stage their outputs. Callbacks
+and caller-owned streams can already have received bytes at failure.
 
 ## Streaming exceptions
 
@@ -271,7 +272,7 @@ starts a fresh session. Cleanup code should call
 
 ## Streaming compression flush modes
 
-`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` currently has the same byte-level behavior because the compressor has no cross-block match history; the distinction is preserved in the API and tests. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
+`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` also discards compression history in dictionary sessions. `Sync_Flush` retains it. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
 
 ## Preset dictionary failures
 
@@ -280,3 +281,22 @@ For zlib streams with `FDICT` set, missing caller dictionaries fail with
 not match the stream `DICTID` fail with `Invalid_Checksum`. Streaming APIs use
 `Zlib_Error` for those data failures and `Status_Error` for lifecycle or wrapper
 misuse.
+
+
+### Archive header checks
+
+7z listing and extraction return `Invalid_Checksum` on a start or next
+header CRC mismatch. Listing does not read every member to verify its CRC.
+ZIP splitting returns `Unsupported_Method` if a disk cannot hold the full
+end records, including a ZIP64 extension and any comment.
+
+### Encrypted archive data
+
+ZIP and RAR use `Password_Required` for a missing required password.
+A failed verifier reports `Invalid_Password`. If no verifier exists, wrong
+credentials can cause a decoding or checksum error. Encrypted RAR output
+is staged until the available checks succeed. If both CRC and password
+verification are absent, extraction returns `Unsupported_Method` unless
+`Allow_Unverified => True` is set. In that case even `Ok` can accompany
+incorrect data if the password was wrong. A failed ZIP AE-2
+authentication tag returns `Invalid_Checksum`.

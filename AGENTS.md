@@ -1,10 +1,12 @@
 # Agent instructions
 
-Development version 0.1.0-dev.
+Development version 0.1.0-dev. RISC-V development and validation are out of
+scope for this release. See the [roadmap](docs/ROADMAP.md).
 
 This pure Ada crate implements zlib, gzip, raw Deflate and Zstandard
-compression and decompression. It also provides bounded LZ4, Brotli and
-LZMA-alone decoding, ZIP and 7z reading and writing, and other archive readers.
+compression and decompression. It also provides LZ4, Brotli, XZ and BZip2
+encoders and decoders, LZMA-alone encoding and bounded decoding, ZIP and 7z
+reading and writing, and other archive readers.
 
 ## Public contract
 
@@ -21,46 +23,81 @@ LZMA-alone decoding, ZIP and 7z reading and writing, and other archive readers.
 - For streaming compression, `Default` selects `Zlib_Header`. Use `GZip` or
   `Raw_Deflate` for the other formats. One-shot `Deflate_Raw` and its file
   helpers emit raw blocks without a wrapper or trailer.
+- Preserve both LZMA-alone formats. `LZMA_Alone_Compress` writes a known size
+  without an end marker. `LZMA_Alone_Compress_Stream` writes an unknown size
+  with an end marker. Decoders must accept both and enforce the caller's limits.
 - Preserve Zstandard behavior across arrays, callbacks, resumable filters,
   prepared workspaces, caller-owned arenas, workers and seekable frames.
   Check the relevant limits, cancellation and ownership rules in
   [the Zstandard API](docs/API.md#zstandard-streaming).
+- Keep worker batches bounded and publish results in input order. Preserve
+  `Process_Stream` transfer counts separately from workspace reservations.
+  See [resource inventory](docs/CODEC_RESOURCES.md) for staging and limits.
+- ZIP method 98 writes PPMd8 with restart and reads restart or cut-off. Keep it
+  separate from the PPMd7 coder used in 7z folders. Use method 93 for Zstandard
+  by default and preserve explicit legacy method 20 support.
 - Keep ZIP support focused on listing, extraction and the `ZIP`, `ZIP_File`
   and `ZIP_Files` writers. Do not expand it into a general archive manager.
-  ZIP and 7z directory extraction require a nonempty destination and validate
-  all member paths before writing. Preserve staged output and cancellation
-  cleanup. Streamed ZIP Deflate must end at the declared compressed size
-  and pass decoded-size and CRC checks before commit.
+- ZIP and 7z directory extraction require a nonempty destination. Validate
+  every member path before creating output. File-list writers and directory
+  extractors must reject duplicate destinations after `Entry_Path_Name`
+  conversion and files used as parents, regardless of entry order. Preserve
+  ASCII case folding on Windows. Reject trailing directory separators on
+  regular 7z files, including empty files.
+- Preserve staged output and cancellation cleanup. Streamed ZIP Deflate must
+  end at the declared compressed size and pass decoded-size and CRC checks
+  before commit.
 
 ## Build and validation
 
-Use Alire GNAT 15. All five manifests require `gnat_native = "^15"`.
+Use Alire GNAT 15. All manifests require `gnat_native = "^15"`.
 Run GNAT tools through `alr exec --` in the relevant crate. Plain system
 `gnat*`, `gnatprove` and `gprbuild` may select an older compiler.
 The development manifests use sibling checkouts of `../cryptolib` and
 `../project_tools`. Run `alr build` in each crate to generate its configuration.
 
-Run the full validation sequence from the repository root. Subshells keep
-each crate's working directory local to its build.
+The optional `tar_streams` crate also uses sibling `../tarlib` and `../hostkit`.
+See [TAR checks](tar_streams/README.md) when changing its adapters.
+
+### Routine development
+
+Run commands from the repository root. Check that GNATLS reports 15.x.
+Keep stack checks enabled in the test crate.
 
 ```sh
 set -e
 alr build
 alr exec -- gnatls --version
-alr exec -- gprbuild -P zlib.gpr
 (cd tests && alr build && ./bin/tests)
-(cd examples && alr build)
-(cd tools && alr build)
-./tools/bin/smoke_test
-(cd check_zlib && alr build && ./bin/check_zlib)
-./tools/bin/check_all
 ```
 
-Check that GNATLS reports 15.x. The aggregate checker also uses GNATprove.
-For release validation, run `(cd tests && alr build --release && ./bin/tests)`.
-Keep the test crate's stack checks enabled. If a tool is unavailable, state
-which checks could not run and perform the available static checks.
-See [testing](docs/TESTING.md) and [CI](.github/workflows/ci.yml).
+### Release validation
+
+On a fresh checkout, run `alr build` in the root, `tests` and `examples` to
+generate their configurations. Build the tools before invoking the checker.
+
+```sh
+set -e
+(cd tools && alr build)
+./tools/bin/check_all
+(cd tests && alr build --release && ./bin/tests)
+sh tools/check_release_consumer.sh candidate
+```
+
+`check_all` already runs GNATprove, development tests, example builds,
+smoke tests, fuzz checks and `check_zlib`. **Skip standalone `check_zlib`
+when running `check_all`.** The release-profile tests are a separate check.
+The candidate consumer uses the sibling CryptoLib checkout. To verify an
+index containing both releases without pins, run
+`sh tools/check_release_consumer.sh index`.
+
+For Linux release checks, install the reference tools and put HWZip on
+`PATH` as described in [CI](.github/workflows/ci.yml). With the tools built,
+run `sh tools/check_archive_attributes.sh` and
+`sh tools/check_reference_tools.sh`. Run `sh tools/check_resources.sh` in a
+separate Linux checkout to isolate the release probes from development builds.
+If a tool is unavailable, report the skipped checks and perform the available
+static checks. See [testing](docs/TESTING.md).
 
 ### Zstandard validation
 
@@ -94,6 +131,10 @@ decompression results separate and flag noisy measurements on busy hosts.
 - Cover partial initialization, exceptions and cancellation in cleanup paths.
   Respect each filter's explicit close contract. Preserve allocation-free
   arena operations and workspace reuse.
+- For archive writer allocation changes, extend the failure sweep in
+  `tools/heap_audit/check_failures.adb`. Inject failures at each measured
+  allocation and check for `Insufficient_Memory`, zero tracked live bytes,
+  unchanged destination contents and no leftover `.zlib-partial-*` files.
 - Check decoded limits before retaining excess bytes. Preserve validation at
   the exact limit, including trailers, frame boundaries and checksums.
 - For changes to allocation or stack usage, follow the release build and

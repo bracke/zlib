@@ -1,3 +1,4 @@
+with Zlib.Archive_Paths;
 with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Streams;
@@ -327,117 +328,6 @@ package body Zlib.Seven_Zip_File_Writing is
          Source_Metadata, Build_LZMA2'Access, Status);
    end Write_LZMA2_File_Archive;
 
-   procedure Write_Stored_File_List
-     (Input_Paths     : Text_Array;
-      Output_Path     : String;
-      Entry_Names     : Text_Array;
-      Read_File       : not null access function
-        (Path : String; Status : out Status_Code) return Byte_Array;
-      Write_File      : not null access procedure
-        (Path : String; Data : Byte_Array; Status : out Status_Code);
-      Source_Metadata : not null access function
-        (Path : String) return Seven_Zip_Entry_Metadata;
-      Status          : out Status_Code)
-   is
-      Count        : constant Natural := Input_Paths'Length;
-      Payloads     : Byte_Vectors.Vector;
-      Read_Status  : Status_Code := Ok;
-      Write_Status : Status_Code := Ok;
-   begin
-      Status := Unsupported_Method;
-
-      if Count = 0 or else Entry_Names'Length /= Count then
-         return;
-      end if;
-
-      declare
-         type Files_Record is record
-            Sizes : Zlib.Seven_Zip_Container.U64_Array (1 .. Count) :=
-              [others => 0];
-            CRCs : Zlib.Seven_Zip_Container.U32_Array (1 .. Count) :=
-              [others => 0];
-            Metadata : Zlib.Seven_Zip_Properties.Entry_Metadata_Array
-              (1 .. Count) := [others => No_Seven_Zip_Entry_Metadata];
-            Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array
-              (1 .. Count) := [others => False];
-         end record;
-         package Files_Storage is new Heap_Objects (Files_Record);
-         Files : Files_Storage.Holder;
-         Sizes : Zlib.Seven_Zip_Container.U64_Array renames Files.Data.Sizes;
-         CRCs : Zlib.Seven_Zip_Container.U32_Array renames Files.Data.CRCs;
-         Metadata : Zlib.Seven_Zip_Properties.Entry_Metadata_Array renames Files.Data.Metadata;
-         Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array renames Files.Data.Entry_Is_Directory;
-         Stream_Count       : Natural := 0;
-      begin
-         if not Zlib.Seven_Zip_Paths.Entry_Names_Valid (Entry_Names) then
-            return;
-         end if;
-
-         if not Zlib.Seven_Zip_Paths.Output_File_Writable (Output_Path) then
-            Status := Output_File_Error;
-            return;
-         end if;
-
-         if not Zlib.Seven_Zip_Paths.Input_Paths_Readable (Input_Paths) then
-            Status := Input_File_Error;
-            return;
-         end if;
-
-         for Offset in 0 .. Count - 1 loop
-            declare
-               Input_Path : constant String :=
-                 Ada.Strings.Unbounded.To_String
-                   (Input_Paths (Input_Paths'First + Offset));
-            begin
-               Metadata (Offset + 1) := Source_Metadata (Input_Path);
-               Entry_Is_Directory (Offset + 1) :=
-                 Metadata (Offset + 1).Is_Directory;
-
-               if not Entry_Is_Directory (Offset + 1) then
-                  Stream_Count := Stream_Count + 1;
-                  declare
-                     Input_Data : constant Byte_Array :=
-                       Read_File (Input_Path, Read_Status);
-                  begin
-                     if Read_Status /= Ok then
-                        Status := Read_Status;
-                        return;
-                     end if;
-
-                     Sizes (Stream_Count) :=
-                       Interfaces.Unsigned_64 (Input_Data'Length);
-                     CRCs (Stream_Count) := Compute_CRC32 (Input_Data);
-                     for B of Input_Data loop
-                        Payloads.Append (B);
-                     end loop;
-                  end;
-               end if;
-            end;
-         end loop;
-
-         declare
-            Payload_Image : constant Byte_Array := To_Byte_Array (Payloads);
-            Archive       : constant Byte_Array :=
-              Zlib.Seven_Zip_Container.Stored_File_List_Archive
-                (Payload_Image, Entry_Names, Sizes, CRCs, Metadata,
-                 Entry_Is_Directory, Stream_Count, Status);
-         begin
-            if Status /= Ok then
-               return;
-            end if;
-
-            Write_File (Output_Path, Archive, Write_Status);
-            Status := Write_Status;
-         end;
-      end;
-   exception
-      --  A memory limit is not a data, method or file error.
-      when Storage_Error =>
-         Status := Insufficient_Memory;
-      when others =>
-         Status := Output_File_Error;
-   end Write_Stored_File_List;
-
    procedure Write_Compressed_File_List
      (Input_Paths     : Text_Array;
       Output_Path     : String;
@@ -469,7 +359,7 @@ package body Zlib.Seven_Zip_File_Writing is
    begin
       Status := Unsupported_Method;
 
-      if Count = 0 or else Entry_Names'Length /= Count then
+      if Entry_Names'Length /= Count or else not Seven_Zip_Paths.Entry_Names_Valid (Entry_Names) then
          return;
       end if;
 
@@ -500,11 +390,8 @@ package body Zlib.Seven_Zip_File_Writing is
          Metadata : Zlib.Seven_Zip_Properties.Entry_Metadata_Array renames Files.Data.Metadata;
          Entry_Is_Directory : Zlib.Seven_Zip_Container.Boolean_Array renames Files.Data.Entry_Is_Directory;
          Stream_Count       : Natural := 0;
+         Seen : Archive_Paths.Registry;
       begin
-         if not Zlib.Seven_Zip_Paths.Entry_Names_Valid (Entry_Names) then
-            return;
-         end if;
-
          if not Zlib.Seven_Zip_Paths.Output_File_Writable (Output_Path) then
             Status := Output_File_Error;
             return;
@@ -522,6 +409,13 @@ package body Zlib.Seven_Zip_File_Writing is
                    (Input_Paths (Input_Paths'First + Offset));
             begin
                Metadata (Offset + 1) := Source_Metadata (Input_Path);
+               declare
+                  Name : constant String := Ada.Strings.Unbounded.To_String (Entry_Names (Entry_Names'First + Offset));
+               begin
+                  if not Archive_Paths.Register (Seen, Name, Metadata (Offset + 1).Is_Directory) then
+                     return;
+                  end if;
+               end;
                Entry_Is_Directory (Offset + 1) :=
                  Metadata (Offset + 1).Is_Directory;
 

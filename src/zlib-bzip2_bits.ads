@@ -9,10 +9,13 @@ package Zlib.BZip2_Bits is
    --  the first bit of a byte is bit 7, and a multi-bit field is big-endian --
    --  so it needs its own reader rather than a flag on the existing one.
    --
-   --  The reader holds only a position; the payload is passed to each call, so
-   --  no copy of the input is made.
+   --  Array reads borrow the input. Callback reads use a 4 KiB refill buffer.
 
-   type Reader is private;
+   type Reader (Source : access procedure (Bytes : out Byte_Array; Count : out Natural) := null)
+     is limited private;
+
+   function Available (R : in out Reader; Data : Byte_Array) return Boolean;
+   --  Refill from the optional source before checking for another byte.
 
    procedure Reset (R : out Reader; First : Natural);
    --  Position R at the first bit of the byte at index First.
@@ -60,7 +63,10 @@ package Zlib.BZip2_Bits is
 
 private
 
-   type Reader is record
+   type Reader (Source : access procedure (Bytes : out Byte_Array; Count : out Natural) := null)
+     is limited record
+      Buffer : Byte_Array (1 .. 4_096);
+      Last : Natural := 0;
       Next_Byte : Natural := 0;
       --  Index of the byte holding the next bit.
       Bit_Index : Natural range 0 .. 7 := 0;

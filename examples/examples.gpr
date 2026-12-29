@@ -7,6 +7,8 @@ project Examples is
    for Create_Missing_Dirs use "True";
    for Main use
      ("quickstart.adb",
+      "codec_writers.adb",
+      "lzma_alone_roundtrip.adb",
       "inflate_file.adb",
       "inflate_with_header.adb",
       "inflate_raw.adb",

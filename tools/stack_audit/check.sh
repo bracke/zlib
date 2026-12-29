@@ -15,8 +15,8 @@ awk -F, '
         }
     }
     END {
-        if (NR != 79) {
-            print "Expected 78 measurements, got", NR - 1
+        if (NR != 83) {
+            print "Expected 82 measurements, got", NR - 1
             failed = 1
         }
         exit failed

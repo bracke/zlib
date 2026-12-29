@@ -1,16 +1,22 @@
+with Zlib_Config;
 with Zlib.Join_Strings;
-with Ada.Containers.Vectors;
 with Ada.IO_Exceptions;
-with Ada.Streams.Stream_IO.C_Streams;
 with GNAT.OS_Lib;
 with Interfaces.C;
-with Interfaces.C_Streams;
-with System;
 
 --  POSIX hosts (Linux, macOS, the BSDs): the Ada and GNAT libraries reach the
---  system with the path as given and no length limit of their own, so every
---  operation is theirs, unchanged.
+--  system with the path as given. Native calls provide link and mode information.
 package body Zlib.Native_Files is
+
+   Linux : constant Boolean := Zlib_Config.Alire_Host_OS = "linux";
+   Darwin : constant Boolean := Zlib_Config.Alire_Host_OS = "macos";
+   AT_FDCWD : constant := (if Darwin then -2 else -100);
+   AT_Symlink_Nofollow : constant := (if Linux then 16#100# elsif Darwin then 16#20# else 16#200#);
+   --  O_CLOEXEC | O_NOFOLLOW. Add O_DIRECTORY for the component walk.
+   No_Follow : constant := (if Linux then 16#A_0000# elsif Darwin then 16#100_0100# else 16#10_0100#);
+   Directory_Flags : constant := No_Follow + (if Linux then 16#21_0000# elsif Darwin then 16#10_0000# else 16#2_0000#);
+   function Open_At (FD : Interfaces.C.int; Name : System.Address; Flags : Interfaces.C.int)
+                     return Interfaces.C.int with Import, Convention => C, External_Name => "openat";
 
    function Kind (Path : String) return File_Kind is
    begin
@@ -32,25 +38,202 @@ package body Zlib.Native_Files is
    function Modification_Time (Path : String) return Ada.Calendar.Time is
      (Ada.Directories.Modification_Time (Path));
 
+   overriding procedure Finalize (Guard : in out Directory_Guard) is
+   begin
+      if Guard.FD >= 0 then
+         GNAT.OS_Lib.Close (GNAT.OS_Lib.File_Descriptor (Guard.FD));
+         Guard.FD := -1;
+      end if;
+   end Finalize;
+
+   function Child (Guard : Directory_Guard; Name : String) return String is
+     (Ada.Strings.Unbounded.To_String (Guard.Path) & "/" & Name);
+
+   procedure Pin (Guard : in out Directory_Guard; Directory_Path : String; Create : Boolean := False) is
+      use type Interfaces.C.int;
+      function Make_At (FD : Interfaces.C.int; Name : System.Address; Mode : Interfaces.C.unsigned)
+                        return Interfaces.C.int with Import, Convention => C, External_Name => "mkdirat";
+      Start : Positive := Directory_Path'First;
+      procedure Descend (Name : String) is
+         C_Name : constant String := Name & ASCII.NUL;
+         FD : constant Interfaces.C.int := (if Guard.FD < 0 then AT_FDCWD else Interfaces.C.int (Guard.FD));
+         Next : Interfaces.C.int := Open_At (FD, C_Name'Address, Directory_Flags);
+      begin
+         if Next < 0 and then Create then
+            if Make_At (FD, C_Name'Address, 8#777#) /= 0 then
+               null; --  A concurrent creator may already have made the directory.
+            end if;
+            Next := Open_At (FD, C_Name'Address, Directory_Flags);
+         end if;
+         if Next < 0 then
+            raise Ada.IO_Exceptions.Use_Error;
+         end if;
+         Finalize (Guard);
+         Guard.FD := Integer (Next);
+      end Descend;
+   begin
+      Finalize (Guard);
+      Descend (if Directory_Path'Length > 0 and then Directory_Path (Start) = '/' then "/" else ".");
+      for I in Directory_Path'First .. Directory_Path'Last + 1 loop
+         if I > Directory_Path'Last or else Directory_Path (I) = '/' then
+            if I > Start then
+               if Darwin and then Start = Directory_Path'First + 1 and then Directory_Path (Directory_Path'First) = '/'
+                 and then Directory_Path (Start .. I - 1) in "tmp" | "var" | "etc"
+               then
+                  Descend ("private");
+               end if;
+               Descend (Directory_Path (Start .. I - 1));
+            end if;
+            Start := I + 1;
+         end if;
+      end loop;
+      declare
+         Number : constant String := Guard.FD'Image;
+      begin
+         Guard.Path := Ada.Strings.Unbounded.To_Unbounded_String
+           (if Linux then "/proc/self/fd/" & Number (2 .. Number'Last) else Directory_Path);
+      end;
+   end Pin;
+
+   procedure Create_Extraction_Path (Directory_Path : String) is
+      Guard : Directory_Guard;
+   begin
+      Pin (Guard, Directory_Path, True);
+   end Create_Extraction_Path;
+
+   function Is_Link (Path : String) return Boolean is (GNAT.OS_Lib.Is_Symbolic_Link (Path));
+
+   function Link_Data (Path : String) return Byte_Array is
+      function Readlink (Name, Buffer : System.Address; Size : Interfaces.C.size_t) return Interfaces.C.ptrdiff_t
+        with Import, Convention => C, External_Name => "readlink";
+      Name : constant String := Path & ASCII.NUL;
+      Buffer : Byte_Array (1 .. 4_097);
+      Count : constant Integer := Integer (Readlink (Name'Address, Buffer'Address, Buffer'Length));
+   begin
+      if Count not in 1 .. Buffer'Last - 1 then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      return Buffer (1 .. Count);
+   end Link_Data;
+
+   function Create_Link (Guard : Directory_Guard; Path, Target : String) return Boolean is
+      use type Interfaces.C.int;
+      function Symlink (Value : System.Address; FD : Interfaces.C.int; Name : System.Address) return Interfaces.C.int
+        with Import, Convention => C, External_Name => "symlinkat";
+      Value : constant String := Target & ASCII.NUL;
+      Name : constant String := Simple_Name (Path) & ASCII.NUL;
+   begin
+      return Symlink (Value'Address, Interfaces.C.int (Guard.FD), Name'Address) = 0;
+   end Create_Link;
+
+   procedure Source_Attributes (Path : String; Item : in out Seven_Zip_Entry_Metadata) is
+      use type Interfaces.C.int;
+      use type Interfaces.Unsigned_32;
+      use type Interfaces.Unsigned_64;
+      subtype U32 is Interfaces.Unsigned_32;
+      subtype U64 is Interfaces.Unsigned_64;
+      Intel : constant Boolean := Zlib_Config.Alire_Host_Arch = "x86_64";
+      Mode : U32 := 0;
+      Name : constant String := Path & ASCII.NUL;
+   begin
+      if Linux then
+         declare
+            --  statx has the same layout on all Linux architectures.
+            Data : Byte_Array (0 .. 255) with Alignment => 8;
+            Available : U32 with Import, Address => Data'Address;
+            Bits : Interfaces.Unsigned_16 with Import, Address => Data (28)'Address;
+            Seconds : Long_Long_Integer with Import, Address => Data (112)'Address;
+            Nanos : U32 with Import, Address => Data (120)'Address;
+            function Statx (Dir : Interfaces.C.int; File : System.Address; Flags : Interfaces.C.int;
+                            Mask : U32; Info : System.Address) return Interfaces.C.int
+              with Import, Convention => C, External_Name => "statx";
+         begin
+            if Statx (AT_FDCWD, Name'Address, AT_Symlink_Nofollow, 16#43#, Data'Address) = 0 then
+               Mode := U32 (Bits);
+               if (Available and 16#40#) /= 0 and then Seconds in -11_644_473_600 .. 1_833_029_933_769 then
+                  Item.Modification_Time := U64 (Seconds + 11_644_473_600) * 10_000_000 + U64 (Nanos / 100);
+                  Item.Has_Modification_Time := True;
+               end if;
+            end if;
+         end;
+      elsif Zlib_Config.Alire_Host_OS in "macos" | "freebsd" then
+         declare
+            --  Native 64-bit Darwin and FreeBSD stat structures.
+            Buffer : Byte_Array (0 .. 511) with Alignment => 8;
+            Offset : constant Natural := (if Darwin then 4 else 24);
+            Bits : Interfaces.Unsigned_16 with Import, Address => Buffer (Offset)'Address;
+            Time_Offset : constant Natural := (if Darwin then 48 else 64);
+            Sec : Long_Long_Integer with Import, Address => Buffer (Time_Offset)'Address;
+            Nsec : Long_Long_Integer with Import, Address => Buffer (Time_Offset + 8)'Address;
+            function Lstat (File, Info : System.Address) return Interfaces.C.int
+              with Import, Convention => C, External_Name =>
+                (if Darwin and Intel
+                 then "lstat$INODE64" else "lstat");
+         begin
+            if Lstat (Name'Address, Buffer'Address) = 0 then
+               Mode := U32 (Bits);
+               if Sec in -11_644_473_600 .. 1_833_029_933_769 and then Nsec in 0 .. 999_999_999 then
+                  Item.Modification_Time := U64 (Sec + 11_644_473_600) * 10_000_000 + U64 (Nsec / 100);
+                  Item.Has_Modification_Time := True;
+               end if;
+            end if;
+         end;
+      end if;
+      if Mode = 0 and then Is_Link (Path) then
+         Mode := 8#120777#;
+      end if;
+      if Mode /= 0 then
+         Item.Has_Windows_Attributes := True;
+         Item.Windows_Attributes := (Item.Windows_Attributes and 16#FFFE#) or 16#8000#
+           or Interfaces.Shift_Left (Mode and 8#170777#, 16);
+         if (Mode and 8#200#) = 0 then
+            Item.Windows_Attributes := Item.Windows_Attributes or 1;
+         end if;
+      end if;
+   end Source_Attributes;
+
    function Is_Owner_Writable (Path : String) return Boolean is
      (GNAT.OS_Lib.Is_Owner_Writable_File (Path));
 
-   procedure Set_Modification_Time (Path : String; Unix_Seconds : Long_Long_Integer) is
-      --  struct timeval: 64-bit seconds, then microseconds (64-bit on Linux;
-      --  32-bit plus padding on 64-bit macOS -- zero either way).
+   procedure Set_Permissions (Guard : Directory_Guard; Path : String; Mode : Natural) is
+      use type Interfaces.C.int;
+      function Fchmod (FD : Interfaces.C.int; Mode : Interfaces.C.unsigned) return Interfaces.C.int
+        with Import, Convention => C, External_Name => "fchmod";
+      Name : constant String := Simple_Name (Path) & ASCII.NUL;
+      FD : constant Interfaces.C.int :=
+        Open_At (Interfaces.C.int (Guard.FD), Name'Address, No_Follow + (if Linux then 16#800# else 4));
+      Result : Interfaces.C.int;
+      pragma Unreferenced (Result);
+   begin
+      if FD >= 0 then
+         Result := Fchmod (FD, Interfaces.C.unsigned (Mode mod 512));
+         GNAT.OS_Lib.Close (GNAT.OS_Lib.File_Descriptor (FD));
+      end if;
+   end Set_Permissions;
+
+   procedure Set_Modification_Time
+     (Guard : Directory_Guard; Path : String; Unix_Seconds : Long_Long_Integer; Fraction : Natural := 0) is
       type Time_Value is record
-         Seconds      : Long_Long_Integer;
-         Microseconds : Long_Long_Integer;
+         Seconds : Interfaces.C.long;
+         Nanoseconds : Interfaces.C.long;
       end record with Convention => C;
       type Time_Pair is array (1 .. 2) of Time_Value with Convention => C;
-      function C_Utimes (Name : System.Address; Times : System.Address) return Interfaces.C.int
-        with Import => True, Convention => C, External_Name => "utimes";
-      C_Name : constant String := Join_Strings (Path, [1 => ASCII.NUL]);
-      Times  : aliased constant Time_Pair := [others => (Seconds => Unix_Seconds, Microseconds => 0)];
-      Status : constant Interfaces.C.int := C_Utimes (C_Name'Address, Times'Address);
-      pragma Unreferenced (Status);
+      function Utimensat (Dir : Interfaces.C.int; Name, Times : System.Address; Flags : Interfaces.C.int)
+                          return Interfaces.C.int
+        with Import, Convention => C, External_Name => "utimensat";
+      C_Name : constant String := Simple_Name (Path) & ASCII.NUL;
+      Times : aliased Time_Pair;
+      Result : Interfaces.C.int;
+      pragma Unreferenced (Result);
+      UTIME_OMIT : constant := 2 ** 30 - 2;
    begin
-      null;
+      Times := [others => (Interfaces.C.long (Unix_Seconds), Interfaces.C.long (Fraction * 100))];
+      if Linux then
+         Times (1) := (0, UTIME_OMIT);
+      end if;
+      Result := Utimensat (Interfaces.C.int (Guard.FD), C_Name'Address, Times'Address, AT_Symlink_Nofollow);
+   exception
+      when Constraint_Error => null;
    end Set_Modification_Time;
 
    procedure Set_Read_Only (Path : String) is
@@ -76,47 +259,50 @@ package body Zlib.Native_Files is
       Ada.Streams.Stream_IO.Create (File, Mode, Name, Form);
    end Create;
 
-   procedure Create_New
-     (File : in out Ada.Streams.Stream_IO.File_Type;
-      Name : String;
-      Form : String := "shared=no")
-   is
-      use type GNAT.OS_Lib.File_Descriptor;
+   function Open_Reader (Name : String) return Interfaces.C_Streams.FILEs is
       use type Interfaces.C_Streams.FILEs;
-      C_Mode : aliased constant String := "wb" & ASCII.NUL;
-      FD     : GNAT.OS_Lib.File_Descriptor;
+      Path : constant String := Join_Strings (Name, [ASCII.NUL]);
+      Mode : constant String := "rb" & ASCII.NUL;
       Stream : Interfaces.C_Streams.FILEs;
    begin
-      if Ada.Streams.Stream_IO.Is_Open (File) then
-         raise Ada.IO_Exceptions.Status_Error with "file already open";
+      if (for some C of Name => C = ASCII.NUL) then
+         raise Ada.IO_Exceptions.Name_Error;
       end if;
+      Stream := Interfaces.C_Streams.fopen (Path'Address, Mode'Address);
+      if Stream = Interfaces.C_Streams.NULL_Stream then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      return Stream;
+   end Open_Reader;
 
-      --  GNAT's open_new is open(2) with O_WRONLY | O_CREAT | O_EXCL.
-      FD := GNAT.OS_Lib.Create_New_File (Name, GNAT.OS_Lib.Binary);
+   function Create_New (Guard : Directory_Guard; Name : String) return Interfaces.C_Streams.FILEs is
+      use type Interfaces.C_Streams.FILEs;
+      use type GNAT.OS_Lib.File_Descriptor;
+      function Create_At (Dir : Interfaces.C.int; Path : System.Address; Flags : Interfaces.C.int;
+                          Bits : Interfaces.C.unsigned) return Interfaces.C.int
+        with Import, Convention => C_Variadic_3, External_Name => "openat";
+      --  O_RDWR | O_CREAT | O_EXCL. Keep the same descriptor for replay.
+      Flags : constant := No_Follow + (if Linux then 16#C2# else 16#A02#);
+      Dir : constant Interfaces.C.int := (if Guard.FD < 0 then AT_FDCWD else Interfaces.C.int (Guard.FD));
+      Path : constant String := Join_Strings ((if Guard.FD < 0 then Name else Simple_Name (Name)), [ASCII.NUL]);
+      Mode : constant String := "w+b" & ASCII.NUL;
+      FD : GNAT.OS_Lib.File_Descriptor;
+      Stream : Interfaces.C_Streams.FILEs;
+   begin
+      if (for some C of Name => C = ASCII.NUL) then
+         raise Ada.IO_Exceptions.Name_Error;
+      end if;
+      FD := GNAT.OS_Lib.File_Descriptor (Create_At (Dir, Path'Address, Flags, 8#666#));
       if FD = GNAT.OS_Lib.Invalid_FD then
-         raise Ada.IO_Exceptions.Use_Error with Join_Strings ("cannot create ", Name);
+         raise Ada.IO_Exceptions.Use_Error;
       end if;
-
-      Stream := Interfaces.C_Streams.fdopen (Interfaces.C_Streams.int (FD), C_Mode'Address);
+      Stream := Interfaces.C_Streams.fdopen (Interfaces.C_Streams.int (FD), Mode'Address);
       if Stream = Interfaces.C_Streams.NULL_Stream then
          GNAT.OS_Lib.Close (FD);
-         raise Ada.IO_Exceptions.Use_Error with Join_Strings ("cannot open ", Name);
+         Remove_Temp (Guard, Name);
+         raise Ada.IO_Exceptions.Device_Error;
       end if;
-
-      begin
-         Ada.Streams.Stream_IO.C_Streams.Open
-           (File     => File,
-            Mode     => Ada.Streams.Stream_IO.Out_File,
-            C_Stream => Stream,
-            Form     => Form,
-            Name     => Name);
-      exception
-         when others =>
-            if Interfaces.C_Streams.fclose (Stream) /= 0 then
-               null;
-            end if;
-            raise;
-      end;
+      return Stream;
    end Create_New;
 
    procedure Create_Directory (Path : String) is
@@ -128,6 +314,35 @@ package body Zlib.Native_Files is
    begin
       Ada.Directories.Create_Path (Path);
    end Create_Path;
+
+   procedure Remove_Temp (Guard : Directory_Guard; Path : String) is
+      use type Interfaces.C.int;
+      function Remove (FD : Interfaces.C.int; Name : System.Address; Flags : Interfaces.C.int)
+                       return Interfaces.C.int with Import, Convention => C, External_Name => "unlinkat";
+      Leaf : constant String := Simple_Name (Path) & ASCII.NUL;
+   begin
+      if Guard.FD < 0 then
+         Delete_File (Path);
+      elsif Remove (Interfaces.C.int (Guard.FD), Leaf'Address, 0) /= 0 then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+   end Remove_Temp;
+
+   procedure Publish_Temp (Guard : Directory_Guard; Old_Path, New_Path : String) is
+      use type Interfaces.C.int;
+      function Rename_At (From : Interfaces.C.int; Source : System.Address; Into : Interfaces.C.int;
+                          Target : System.Address) return Interfaces.C.int
+        with Import, Convention => C, External_Name => "renameat";
+      Source : constant String := Simple_Name (Old_Path) & ASCII.NUL;
+      Target : constant String := Simple_Name (New_Path) & ASCII.NUL;
+      FD : constant Interfaces.C.int := Interfaces.C.int (Guard.FD);
+   begin
+      if FD < 0 then
+         Replace (Old_Path, New_Path);
+      elsif Rename_At (FD, Source'Address, FD, Target'Address) /= 0 then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+   end Publish_Temp;
 
    procedure Delete_File (Path : String) is
    begin

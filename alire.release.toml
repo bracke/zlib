@@ -1,5 +1,5 @@
 name = "zlib"
-description = "Pure Ada zlib, gzip, raw Deflate, Zstandard and 7z compression"
+description = "Pure Ada compression codecs and ZIP and 7z archives"
 version = "0.1.0"
 
 authors = ["Bent Bracke"]
@@ -7,6 +7,12 @@ maintainers = ["Bent Bracke <bent@bracke.dk>"]
 maintainers-logins = ["bracke"]
 licenses = "MIT"
 website = ""
+long-description = """
+Pure Ada compression and decompression for zlib, gzip, raw Deflate,
+Zstandard, LZ4, Brotli, XZ, BZip2 and LZMA-alone. Includes ZIP and 7z
+readers and writers, additional archive readers, streaming APIs and
+bounded decoding. Requires no system compression libraries.
+"""
 tags = ["zlib", "deflate", "gzip", "zstd", "compression", "ada"]
 
 # On only for the test suite (tests/alire.toml): see zlib.gpr.
@@ -21,4 +27,4 @@ cryptolib = "*"
 
 [[actions]]
 type = "test"
-command = ["sh", "-c", "cd tests && alr build && ./bin/tests"]
+command = ["sh", "tools/test_package.sh"]

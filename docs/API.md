@@ -3,6 +3,112 @@
 The root package `Zlib` is the public API entry point. Implementation
 child packages are internal details and are not part of the consumer contract.
 
+## Standalone LZMA
+
+`LZMA_Alone_Compress (Input, Status)` returns a complete legacy `.lzma` image.
+Its 13-byte header carries properties 0x5D, a 65,536-byte dictionary and the
+known little-endian 64-bit input length. There is no end marker or checksum.
+Empty input still produces a stream. On allocation failure the result is
+empty and the status is `Insufficient_Memory`. Check the status before
+decoding with `LZMA_Alone` or `LZMA_Alone_Decompress_Stream`. Both decoders
+also accept streams terminated by an end marker.
+
+`LZMA_Alone_Compress_Stream (Read, Write, Status)` uses the same properties
+with eight 0xFF size bytes and a final LZMA end marker. Read fills the supplied
+slice and returns a count, with zero at EOF. Excess counts give `Input_File_Error`.
+Write consumes each nonempty slice synchronously. A `Storage_Error` gives
+`Insufficient_Memory`. Other callback exceptions propagate. Discard partial
+output on any failure. The [example](../examples/lzma_alone_roundtrip.adb)
+exercises both paths.
+
+## Callback codecs
+
+`Compress_Stream (Format, Read, Write, Status, Workers => 1)` accepts
+`LZ4_Frame`, `Brotli_Stream`, `XZ_Stream` or `BZip2_Stream`. Supply a prefix of
+the requested byte array in `Read` and return its count. Zero signals EOF.
+`Write` must consume each output slice before returning. Both callbacks
+run on the calling task. Use `Compress_File (Format, Input_Path, Output_Path,
+Max_Input_Bytes, Status, Workers => 1)` for staged file output.
+
+Use `Process_Stream (Format, Encoding, Read, Consumer, Limits, Usage, Status)`
+for a budgeted callback operation. Set Encoding to True for compression.
+`Codec_Limits` bounds input, output and reserved memory in bytes. The cumulative
+input and output limits are 64-bit for all four codecs. Individual callback
+slices and the XZ block and index limits use Natural. Set both
+XZ block and index caps for a tight decoder budget. The reservation includes
+all workers and uses the configured maximum sizes before reading. An
+overrun returns `Insufficient_Memory`. At an exact input limit the reader
+can be asked for one byte to distinguish more data from EOF.
+`Codec_Usage` reports accepted and delivered bytes, peak reserved bytes
+and the outstanding reservation, zero on return. A true `Cancel` predicate
+stops at a callback boundary with `Cancelled`. Start another call to reset.
+
+`Deflate_Raw_Stream` takes Read and Write callbacks, Status, optional
+Workers, Mode, Max_Memory_Bytes and Cancel. Reserve 8 MiB per configured
+worker. The caller task polls cancellation before reading or writing. Jobs inherit the preceding 32 KiB and use byte-aligned
+flush boundaries. Only the last job finishes the raw stream.
+
+The compressor batches 64 KiB of input per worker. Up to 16 workers encode
+independent LZ4 blocks, XZ blocks or BZip2 blocks in parallel. BZip2 combines
+block checksums and writes one stream.
+The XZ writer emits one stream with a final index. Batches of 4 KiB
+of index records spill to a temporary file. The payload streams directly
+to the consumer. Temporary storage failures return `Output_File_Error`.
+Brotli uses one bit stream with literal contexts, backward copies, static
+dictionary words and uncompressed fallback. The encoder searches dictionary
+entries with matching prefixes and suffixes, including ASCII initial and
+whole-word capitalization. Set
+`Brotli_Window` from 10 through 24 on array, stream or file calls. The default
+is 16. The match finder uses the selected window (2**log minus 16 bytes). LZ4 emits independent blocks
+with block checksums and stores incompressible blocks directly. Pass
+`Options` of type `LZ4_Options` to the array, stream or file compressor
+to link blocks, disable block checksums, enable a content checksum or supply
+the exact content size. A size mismatch yields `Input_File_Error`. The
+default size sentinel `Interfaces.Unsigned_64'Last` omits the field.
+Linked blocks use one worker. Other formats ignore these options.
+
+For LZ4, pass `Preset => Bytes, Dictionary_ID => ID` to both ends of a
+transfer. This works with `LZ4_Compress`, `LZ4`, `Compress_Stream`,
+`Process_Stream`, `Compress_File`, `LZ4_Decompress_Stream` and
+`LZ4_File_To_Consumer`. The ID is an application-defined unsigned 32-bit
+number. A nonempty preset writes the ID even when it is zero. A missing
+preset or mismatched ID returns `Unsupported_Preset_Dictionary`. For
+externally agreed history on a frame without an ID, supply a preset with
+ID zero. Independent blocks restart from the last 65,535 preset bytes.
+Linked blocks carry history forward. Enable content checksums to detect a
+wrong dictionary with the same ID. Other codecs reject LZ4 presets.
+`LZ4_Compress` and `Brotli_Compress` take an input array and an output status.
+
+`LZ4_Decompress_Stream`, `Brotli_Decompress_Stream`, `BZip2_Decompress_Stream`,
+`LZMA_Alone_Decompress_Stream` and `XZ_Decompress_Stream` take `Read, Consumer, Max_Output_Bytes, Decoded_Size,
+Status`. Each consumer receives bytes and a Boolean `Continue`. Clearing it
+stops processing successfully without validating the unread remainder.
+A later trailer, index or checksum error may follow delivered bytes.
+Wait for final success before publishing output. Brotli keeps a window of
+history. LZMA-alone grows a history ring up to the smaller of the output
+bound and the effective dictionary size. Its optional `Max_Window_Bytes`
+rejects a larger required ring before decoding. LZ4 and BZip2 retain block data. XZ retains
+a compressed LZMA2 chunk, dictionary history, filter state and index records.
+Output can precede even the current block checksum. Its optional `Max_Block_Bytes` and
+`Max_Index_Bytes` cap decoded block size and index bytes respectively.
+The decoder checks a declared output size against the block and remaining
+output limits before decoding the payload. The per-stream index limit
+includes the indicator, record count, records, padding and CRC32. Even an
+empty stream needs eight index bytes. Records are checked against the
+incoming index without buffering a second copy.
+
+`XZ (Input, Max_Output_Bytes, Status)` also limits concatenated streams.
+`BZip2_File_To_Consumer` and `XZ_File_To_Consumer` accept an output limit
+after the input limit. `XZ_LZMA2 (Input, Filters, Check, Status)` accepts
+up to three prefilters from `XZ_Filter_Kind`. Set `Start_Offset` to the
+32-bit address of the first byte for branch filters. The default is zero.
+x86 accepts any address. Thumb and RISC-V require two-byte alignment, IA64 requires
+16-byte alignment and the other supported branch filters require four-byte
+alignment. Delta uses a zero offset and a distance from 1 to 256.
+An invalid offset returns `Unsupported_Method`. Omit Filters for plain LZMA2. Checks are
+`XZ_None`, `XZ_CRC32` (default), `XZ_CRC64` and `XZ_SHA256`.
+See [compressed TAR adapters](../tar_streams/README.md) for use with Tarlib.
+
 ## Binary data types
 
 ```ada
@@ -77,6 +183,7 @@ procedure LZ4_File_To_Consumer
      (Bytes : Byte_Array; Continue : in out Boolean);
    Decoded_Size     : out Interfaces.Unsigned_64;
    Status           : out Status_Code);
+function LZMA_Alone_Compress (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
 function LZMA_Alone
   (Input            : Byte_Array;
    Status           : out Status_Code;
@@ -202,10 +309,10 @@ type Seven_Zip_Filter_Method is
    Seven_Zip_Filter_ARMT_BCJ, Seven_Zip_Filter_ARM64_BCJ,
    Seven_Zip_Filter_PPC_BCJ, Seven_Zip_Filter_SPARC_BCJ,
    Seven_Zip_Filter_IA64_BCJ, Seven_Zip_Filter_RISCV_BCJ,
-   Seven_Zip_Filter_Delta);
+   Seven_Zip_Filter_Delta, Seven_Zip_Filter_Swap2, Seven_Zip_Filter_Swap4);
 type Seven_Zip_Codec_Method is
   (Seven_Zip_Codec_Deflate, Seven_Zip_Codec_BZip2, Seven_Zip_Codec_LZMA,
-   Seven_Zip_Codec_LZMA2, Seven_Zip_Codec_PPMd);
+   Seven_Zip_Codec_LZMA2, Seven_Zip_Codec_PPMd, Seven_Zip_Codec_Deflate64);
 type Seven_Zip_Graph_Method is
   (Seven_Zip_Graph_Copy, Seven_Zip_Graph_Deflate, Seven_Zip_Graph_BZip2,
    Seven_Zip_Graph_LZMA, Seven_Zip_Graph_LZMA2, Seven_Zip_Graph_PPMd,
@@ -213,7 +320,8 @@ type Seven_Zip_Graph_Method is
    Seven_Zip_Graph_ARM_BCJ, Seven_Zip_Graph_ARMT_BCJ,
    Seven_Zip_Graph_ARM64_BCJ, Seven_Zip_Graph_PPC_BCJ,
    Seven_Zip_Graph_SPARC_BCJ, Seven_Zip_Graph_IA64_BCJ,
-   Seven_Zip_Graph_RISCV_BCJ, Seven_Zip_Graph_BCJ2);
+   Seven_Zip_Graph_RISCV_BCJ, Seven_Zip_Graph_BCJ2, Seven_Zip_Graph_Deflate64,
+   Seven_Zip_Graph_Swap2, Seven_Zip_Graph_Swap4);
 type Seven_Zip_Graph_Coder is record
    Method         : Seven_Zip_Graph_Method;
    Delta_Distance : Positive;
@@ -444,8 +552,24 @@ trailer. `Deflate_Raw_File` provides the same Stored/Fixed/Dynamic/Auto behavior
 `Deflate` and `Deflate_File` remain
 zlib-wrapped, and `GZip`/`GZip_File` remain gzip-wrapped.
 
-`ZIP` and `ZIP_File` emit deterministic single-entry ZIP archives with Stored
-or Deflate entries. `ZIP_Files` emits deterministic multi-entry ZIP archives
+`ZIP` and `ZIP_File` accept either a Deflate policy or a `ZIP_Method`.
+Choose `ZIP_Store`, `ZIP_Deflate`, `ZIP_BZip2`, `ZIP_LZMA`, `ZIP_Zstandard` or `ZIP_PPMd`
+for method 0, 8, 12, 14, 93 or 98 respectively. PPMd8 writes order 6,
+8 MiB and restart restoration. The reader accepts restart and cut-off restoration with order
+2–16 and 1–256 MiB. The 7z format uses PPMd7. The mixed-method overload is
+`ZIP_Files (Input_Paths, Output_Path, Entry_Names, Status, Methods, Force_ZIP64, Directory_Names, Workers, Limits, Cancel, Password, Preserve_POSIX)`.
+Optional parameters start at Force_ZIP64. The defaults select automatic ZIP64,
+no directories, one worker, unrestricted quotas and no cancellation.
+Workers spool compressed data beside the target. The writer drains spools
+in order, writes individual central records and publishes only on success.
+Cancellation is polled between batches and before ordered publication.
+`Archive_Limits` bounds input bytes, entries, metadata, per-entry input,
+archive output and workspace reservations on typed ZIP and 7z writers.
+Unencrypted 7z file lists use a packed spool to calculate the next-header
+offset. Solid folders share a serial encoder. Directory extraction from
+a 7z file reuses a temporary decoded folder across consecutive members.
+Allow disk space for spools and staged output. See [resources](CODEC_RESOURCES.md).
+`ZIP_Files` emits multi-entry ZIP archives
 from parallel path/name arrays and can force ZIP64 local, central, and
 end-of-central-directory metadata through `Force_ZIP64`. Entry names are safe
 relative paths only. The overload with `Directory_Names` also writes one
@@ -456,15 +580,45 @@ must be distinct from each other and from the file entry names, and may stand
 alone (no files) for a directories-only archive.
 
 `Extract_Archive_File_Entry_To_File` writes one named member of an archive
-file to a path. For a ZIP only that member is read, streamed straight to the
-output when its method allows and otherwise rebuilt as a single-entry image, so
-the cost is the member rather than the archive. A `.7z`, an encrypted member, or
-a ZIP needing a password reads the whole image. A name the directory does not
+file to a path. For a ZIP the reader streams the selected member. Traditional
+and AES encryption use a temporary file for the decrypted compressed
+bytes. AES authentication finishes before the decoder reads that file. Native 7z reads the catalogue
+and the selected folder. Single-coder folders use a temporary file.
+Unsupported seek layouts can fall back to an archive image. A name the directory does not
 hold is reported as a failure without writing an output file.
+
+Both `Extract_Archive_To_Directory (Image, Destination, Password, Limits, Status)`
+and `Extract_Archive_File_To_Directory (Path, Destination, Password, Limits, Status)`
+accept `Archive_Limits`. Set `Max_Input_Bytes`, `Max_Entries`, `Max_Metadata_Bytes`,
+`Max_Entry_Bytes` and `Max_Output_Bytes` to cap the input image, catalogue count,
+name and metadata strings, declared member sizes and aggregate decoded size.
+Limits default to the maximum representable value. Catalogue violations
+return `Insufficient_Memory` before writing members. `Max_Memory_Bytes`
+also checks workspace reservations. A 7z folder can exceed the remaining
+budget during extraction. Use an input cap as well for encoded headers.
+
+`Max_Temporary_Bytes` bounds intermediate disk space during directory
+extraction. For seekable encrypted ZIP input, budget the largest encrypted
+member's compressed size including encryption overhead. For 7z, budget
+the current decoded folder and any simultaneously live graph inputs or
+intermediate streams. Space is reusable when a stream is discarded.
+A reservation failure reports `Insufficient_Memory`. The output file being
+prepared for publication is separate and counts toward the entry and output
+limits. Typed `ZIP_Files` and `Seven_Zip_Files` writers charge worker spools
+while live. The 7z writer also reserves space for the packed stream during
+the merge, including the overlap with each worker file. In-memory ZIP
+extraction needs no intermediate disk space.
 
 Both `Extract_Archive_To_Directory` and `Extract_Archive_File_To_Directory`
 require a nonempty destination. An empty path returns `Output_File_Error`.
-They validate every member path before creating output. A later payload error
+They validate every member path before creating output. ZIP and 7z file-list
+writers and directory extractors reject duplicate destinations and a file
+used as another member’s parent, regardless of entry order. They compare
+`Entry_Path_Name` results without a trailing directory separator, so
+`sub/item` and `sub\item` collide. Windows also folds ASCII case.
+A regular 7z file cannot have a trailing path separator, even when empty.
+
+A later payload error
 or cancellation leaves previously committed files in place. Streamed Deflate
 members must terminate at their declared compressed size.
 
@@ -477,18 +631,126 @@ written stays.
 
 `List_Archive_Entries` catalogues an archive already held in memory.
 `List_Archive_File_Entries` catalogues one from a path without holding it. A
-ZIP is read from its central directory alone; a `.7z` from its signature
-header, its next header, and the packed stream of an encoded header. Either way
-the cost is proportional to the number of members rather than to the archive
-size. A ZIP needing a password still reads the whole image.
+ZIP listing reads the central directory even when a password is supplied.
+
+ZIP and 7z catalogues expose available filesystem attributes in
+`Archive_Entry.Metadata` as semicolon-separated fields. For example,
+`mtime=1600000000;ticks=1234560;mode=493` represents Unix seconds, an additional
+0.123456 seconds in 100 ns units, and Unix mode 0755. A standalone read-only
+attribute appears as `readonly=1`. A symbolic link has `link=1`. Absent fields are omitted. ZIP readers
+prefer NTFS timestamps, followed by extended Unix times, older Unix fields
+and finally local DOS time.
+
+File-based ZIP and 7z writers record source modification times and ordinary
+Unix permissions where available. ZIP stores a local DOS timestamp and a UTC
+NTFS timestamp in the central directory. In-memory ZIP output retains zero
+timestamps. Symbolic links store their target bytes, including dangling links.
+
+Named and directory extraction apply file attributes after verification.
+Directory attributes are restored after all children and temporary files are finished.
+Byte-array extraction returns link text. Filesystem extraction creates a link
+only for a relative target of 1 to 4096 bytes. Leading `../` components must
+stay inside the destination, or inside the output parent for a named member.
+Parent steps after a filename, absolute paths, backslashes, colons and NUL
+are rejected with `Unsupported_Method`. A target may itself be a confined
+relative link. The reader checks up to 40 existing links and accepts forward
+references. It refuses to write a member through a link. Links never overwrite
+existing files. Creation failures return `Output_File_Error`. Windows requires
+permission to create symbolic links. Link timestamps apply to the link itself.
+
+POSIX extraction opens directories one component at a time without following
+links and publishes files relative to the open parent. Windows holds directory
+handles without delete sharing and rejects reparse points. Use a fresh private
+destination. Extraction is not a transaction and another writer with directory
+access can still move or replace files between operations.
+POSIX restores the nine permission bits, excluding setuid, setgid and sticky.
+Windows maps a missing owner write bit to read-only. Metadata updates are
+best effort and timestamp precision depends on the platform.
+
+### Trusted Linux metadata
+
+Pass `Preserve_POSIX => True` to the method-array `ZIP_Files` or the codec
+`Seven_Zip_Files` overload to store numeric owners and groups, POSIX access
+and default ACLs, `user.*` extended attributes and hard-link groups. The
+default is false. Name-only ZIP directories have no source attributes.
+These records are visible in the catalogue even when ZIP payloads are encrypted.
+Do not enable the option when attributes contain confidential data.
+
+For a **trusted archive**, first extract into a private directory and check
+for `Ok`. Then use the complete catalogue for that same archive.
+
+```ada
+declare
+   Items : constant Zlib.Archive_Entry_Array :=
+     Zlib.List_Archive_File_Entries (Archive_Path, "", Status);
+begin
+   if Status = Zlib.Ok then
+      Zlib.Restore_POSIX_Attributes (Destination_Dir, Items, Status);
+   end if;
+end;
+```
+
+Check `Status` after restoration. Changing ownership may require privileges.
+Ordinary extraction never changes ownership or installs ACLs or xattrs.
+Restoration compares the contents before combining hard links. Only group
+members in the supplied catalogue are linked. Group members retain independent
+payloads in the archive. A failure can leave earlier attributes applied.
+A malformed record or mismatched payload returns `Invalid_Header`, and an
+OS refusal returns `Output_File_Error`. Opting in on another platform returns
+`Unsupported_Method`.
+
+ZIP stores Info-ZIP UID/GID field `0x7875` and private extra field `0x5A41`.
+7z uses a private FilesInfo property `0x7E`. The library recognizes the
+`AZP1` signature and exposes decimal `uid` and `gid` plus an opaque hexadecimal
+`posix` record. The raw per-member extension is limited to 65,400 bytes.
+Other extractors can ignore private records. The library also reads Info-ZIP
+version 1 ownership fields with up to 32 bits per ID.
+
+An empty ZIP or 7z returns an empty catalogue and `Ok`. Directory extraction
+succeeds without creating any files. A named lookup still requires a member.
+The 32-byte empty 7z form must have a valid start checksum, zero next-header
+offset and size, and the CRC of the empty sequence.
+
+Use UTF-8 for 7z passwords. Both encrypted headers and payloads use the
+UTF-16LE representation without normalization or a terminating zero.
+ASCII passwords are unchanged. For archives written by older versions of
+this library, interpret each original password byte as a Latin-1 character
+and encode that sequence as UTF-8 to reproduce the original key.
+
+Use `Seven_Zip_Filter_Swap2` or `Seven_Zip_Filter_Swap4` with
+`Seven_Zip_Filtered` to reverse bytes in complete two- or four-byte words.
+A partial final word passes through unchanged. The graph selectors are
+`Seven_Zip_Graph_Swap2` and `Seven_Zip_Graph_Swap4`. Include the new literals
+in exhaustive case statements on the filter and graph selector types.
+
+Use `Seven_Zip_Codec_Deflate64` with `Seven_Zip_Files` or `Seven_Zip_Filtered`.
+For a precompressed stream, use `Seven_Zip_Graph_Deflate64` with
+`Seven_Zip_Method_Graph`. Update exhaustive case statements on the two
+selector types for these new literals.
+
+ZIP, ZIP64 and 7z readers accept a prepended stub in both images and files.
+Pass the complete archive. The readers locate the archive records without
+executing the stub. ZIP readers require the end record and declared comment
+to end at the input boundary. Supply 7z entry names as UTF-8 strings and use the exact
+bytes returned by listing for lookup. Writers convert names to UTF-16LE,
+including surrogate pairs. No Unicode normalization or case folding occurs.
+Readers reject malformed surrogate pairs and inconsistent counts of packed
+streams, substreams and files with data. An encoded header can span several
+folders with supported coder chains.
+
+For 7z, listing and extraction verify the start and next header CRCs and
+use the same decoder for encoded headers. This includes Copy, Deflate, Deflate64,
+BZip2, LZMA, LZMA2 and supported PPMd and filter methods. A header CRC
+mismatch returns `Invalid_Checksum`. Listing reads any additional streams
+needed for metadata. It does not verify member data.
 
 `Count_ZIP_File_Entries` gives the member count a ZIP file states in its end of
-central directory record (the ZIP64 record when present), reading only the
-file's tail, so the cost does not grow with the archive. The last end record
+central directory record (the ZIP64 record when present). The last end record
 whose comment fits the file and whose central directory lies before it is the
 archive's own, so a stored inner archive's record or a chance `PK 5 6` in member
-data is passed over; a ZIP64 record moved by a self-extracting stub is found
-right before its locator. A count above `Natural'Last` saturates and sets
+data is passed over. If a prefix shifted a ZIP64 record, the reader searches
+backwards in bounded chunks and checks that its declared length ends
+exactly at the locator. A count above `Natural'Last` saturates and sets
 `Capped`. No end record is `Invalid_Header`; a path that is not an ordinary
 file is `Input_File_Error`.
 
@@ -528,12 +790,32 @@ Metadata overloads for stored and compressed native 7z writers emit
 header-only directory entries when `Metadata.Is_Directory` is true.
 `Seven_Zip_Filtered` emits a native single-entry non-encrypted compressed
 filtered archive. It applies the selected branch or Delta filter to the input,
-compresses the filtered bytes with Deflate, BZip2, LZMA, LZMA2, or PPMd, and
+compresses the filtered bytes with Deflate, Deflate64, BZip2, LZMA, LZMA2, or PPMd, and
 writes a two-coder 7z folder with the matching bind pair. The default codec is
 LZMA, so x86 executable payloads can be written as BCJ+LZMA with
 `Seven_Zip_Filter_X86_BCJ`. RISC-V uses the 7z 24.x compact branch-filter
 method ID. The metadata overload also supports Delta distances 1 through 256
 and header-only directory entries.
+
+`Seven_Zip_Compress_Graph (Input, Entry_Name, Coders, Bind_Pairs, Status, Metadata)`
+accepts plain bytes and optional metadata. Give the coders in decoder order
+with zero-based input and output stream numbers, independently of array bounds.
+The encoder walks the bindings backwards from the only unbound output. Each
+coder has one output and one input except BCJ2, which has four inputs in
+main, call, jump and range-stream order. Packed streams are emitted in ascending
+input index order. Cycles, duplicate connections, invalid distances and
+out-of-range indices return `Unsupported_Method` and an empty image.
+Directories ignore the graph. The writer supports the public non-encrypted
+graph methods except RISC-V. Reader support depends on the resulting layout.
+
+```ada
+Archive : constant Byte_Array := Seven_Zip_Compress_Graph
+  (Plain, "data", [(Seven_Zip_Graph_LZMA2, 1), (Seven_Zip_Graph_BCJ2, 1)],
+   [(In_Index => 1, Out_Index => 0)], Status);
+```
+
+This example compresses the main BCJ2 stream with LZMA2. Check `Status = Ok` before using the image.
+
 `Seven_Zip_Method_Graph` is the low-level method-graph writer. It writes a
 single-entry non-encrypted 7z archive from caller-supplied packed stream bytes,
 coder graph metadata, bind pairs, packed stream indices, packed and unpacked
@@ -552,8 +834,15 @@ directory input paths become no-stream directory entries.
 Deflate-packed entries and accepts either `Compression_Mode` or
 `Compression_Level`. `Seven_Zip_BZip2_Files` writes the same file-list shape
 with independently BZip2-packed entries.
+Use `Seven_Zip_Files (Input_Paths, Output_Path, Entry_Names, Codec, Status, Workers)`
+for independent folders with any `Seven_Zip_Codec_Method`. Workers defaults
+to one. Up to 16 workers stream to individual temporary files.
+The writer merges them in input order and stages the archive. Set
+`Limits` for aggregate quotas and `Cancel` to stop between batches,
+during the merge or before publication. Solid and encrypted writers stay serial.
+
 `Seven_Zip_LZMA_Files` writes the same file-list shape with independently
-LZMA-coded entries using the library default properties.
+LZMA-coded entries using properties selected on up to 16 KiB of input.
 `Seven_Zip_LZMA2_Files` writes the same file-list shape with independently
 LZMA2-coded entries using valid LZMA2 chunks. `Seven_Zip_PPMd_Files` writes
 the same file-list shape with independently packed deterministic PPMd entries
@@ -561,7 +850,7 @@ using the same verified candidate selection.
 File-list writers preserve supported
 per-entry source metadata for files and directories.
 `Extract_Seven_Zip_Stored` verifies and extracts one named entry from those
-Copy-coder, Deflate, BZip2, LZMA, or LZMA2 layouts as the compatibility name,
+Copy-coder, Deflate, Deflate64, BZip2, LZMA, or LZMA2 layouts as the compatibility name,
 and also accepts the native PPMd extraction subset for empty streams with or
 without range headers, repeated-symbol, simple root-symbol, periodic-prefix,
 stock-7z non-solid multi-block streams with LZMA encoded headers, stock-7z
@@ -580,7 +869,7 @@ state-continuing chunks for supported lc/lp/pb properties in the single-folder
 layout. Supported extraction also accepts covered solid substreams, BCJ2 graph
 layouts with Copy or supported main pre-coders, and bounded linear
 filter-chain layouts made from supported single-input coders and supported
-branch/Delta filters, including standard zero-based, reverse-linear, reordered
+branch, Delta, Swap2 or Swap4 filters, including standard zero-based, reverse-linear, reordered
 zero-based, and legacy one-based linear bind pairs.
 Archives with duplicate matching entry names are rejected.
 Common archive/file metadata fields and SFX prefixes are skipped while
@@ -609,7 +898,22 @@ Arbitrary non-encrypted method graph containers can be emitted through
 `Seven_Zip_Method_Graph` when the caller supplies already packed stream bytes;
 automatic graph execution from plain input is provided only by the higher-level
 specific writers. Supported AES-encrypted payloads and encrypted headers are
-handled by the native password overloads.
+handled by the native password overloads. Directory extraction decrypts
+linear folders in chunks when AES feeds Copy, Deflate, Deflate64, BZip2, LZMA, LZMA2
+or PPMd, including solid folders. A folder may contain multiple connected
+BCJ2 merges. Each accepts four inputs with independently compressed or
+encrypted branches. Its output can feed another merge or a linear chain.
+The reader locates the unbound output even when descriptors are reordered.
+Listing and extraction share partial CRC bitmap parsing. A single substream
+inherits a defined folder CRC without consuming a substream checksum slot.
+External folder descriptions, names, times and attributes are resolved
+from additional streams within the archive. Packed auxiliary metadata and
+resolved properties must fit in memory. Coder tables and the file catalogue grow
+with the header. Seekable archives use 64-bit offsets,
+packed sizes and streamed output counts. Returned arrays, in-memory headers
+and individual codec buffers must fit Ada array bounds.
+The extractor validates the bindings and spools intermediate streams.
+BCJ2 extraction from an image also requires temporary storage.
 `Seven_Zip_PPMd`,
 `Seven_Zip_PPMd_File`, and `Seven_Zip_PPMd_Files` emit verified PPMd output
 without calling a local `7z` executable; empty PPMd output uses a
@@ -620,8 +924,126 @@ fallback.
 Broader unsupported 7z method extraction through the neutral names fails closed
 with a non-Ok status.
 
+The ZIP reader and writers also support `ZIP_Shrink` (1), `ZIP_Reduce_1` through
+`ZIP_Reduce_4` (2–5), `ZIP_Implode` (6), `ZIP_Deflate64` (9), `ZIP_XZ` (95)
+and `ZIP_Zstandard_Legacy` (20). Prefer `ZIP_Zstandard` (93) for new archives.
+Update exhaustive case statements over `ZIP_Method` for the added literals.
+Implode writes two trees with a 4 KiB dictionary. Deflate64 accepts a 64 KiB
+history and extended match lengths. Password-aware ZIP
+extractors support traditional encryption and WinZip AES. The explicit
+`ZIP_Method` overloads of `ZIP`, `ZIP_File` and `ZIP_Files` accept a
+`Password`. A nonempty string selects WinZip AES-256 AE-2 for every file.
+Names and directory metadata stay visible. An empty string keeps the
+unencrypted default. Each file gets a fresh 16-byte salt from CryptoLib's
+production random source. The file writers encrypt the compressed chunks
+before they reach the payload spool. The reader verifies the authentication
+tag before decoding. AE-2 omits the plaintext CRC. AE-1 retains that check.
+
+For recipients using libarchive 3.7.2, prefer `ZIP_Deflate` or `ZIP_Store`
+with AES. In interoperability tests that reader failed to decode encrypted
+BZip2, LZMA, PPMd and Zstandard entries. We also observed CRC errors with
+libzip 1.7.3 when reading AE-2 files produced by both this library and 7-Zip.
+
+```ada
+Zlib.ZIP_File ("report.txt", "reports.zip", "report.txt", Zlib.ZIP_Deflate,
+               Status, Password => Secret);
+if Status /= Zlib.Ok then
+   raise Program_Error with Status'Image;
+end if;
+```
+
+`List_CAB_Entries` and `Extract_CAB` handle multiple Store, MSZIP,
+Quantum and LZX folders in one cabinet, including multiple blocks and
+reserved fields. Extraction verifies nonzero block checksums and carries
+history between blocks. For split cabinets pass `Volume_Paths` to either
+operation. The reader checks set ID, cabinet numbers, continuation flags
+and split file records. It joins compressed block fragments before decoding.
+
+Use `Split_ZIP_File (Archive_Path, Output_Path, Volume_Size, Status)` on a
+single ZIP or ZIP64. Choose a new `.zip` destination. Each local header,
+each central record and the end records with the archive comment must fit
+on a disk. For an out-of-order catalogue the splitter sorts a temporary
+list of local offsets and preserves the original catalogue order. The splitter keeps
+headers whole, adjusts disk-relative offsets and copies compressed payloads
+unchanged. It preserves any prepended stub and ZIP64 extensible data.
+The stub follows the split marker on the first disk. Treat the disks as
+an archive set. Executable startup is not guaranteed after splitting.
+The ZIP64 end record, extension, locator, classic end record and comment
+must fit together. The splitter creates `.z01`, `.z02` and subsequent disks as needed, ending
+with `.zip`. An archive that fits produces only `.zip`. Shifted offsets are corrected. Existing output
+paths are refused. A header too large for a disk yields `Unsupported_Method`.
+File readers scan the central directory in a window of at most 196,651 bytes.
+Listing still returns one record per entry.
+
+For split ZIP, call `List_ZIP_File_Entries`, `Extract_ZIP_File_Entry_To_File`
+or `Extract_ZIP_File_To_Directory`. Both disk-relative ZIP/ZIP64 offsets
+and ordinary byte segments are supported. The last part holds the end
+record. The directory operation takes the usual password and limits.
+
+`Discover_Archive_Volumes (First_Path, Status)` returns numbered siblings
+in order. Supported forms include `.part01.rar`, `name01.rar`, `.rar` followed
+by `.r00`, `.z01` through the final `.zip`, `.7z.001` and `.zip.001`. CAB discovery
+matches sibling `.cab` files by set ID and cabinet index and rejects missing
+or duplicate continuations. For split
+ZIP, the final `.zip` can also be the starting argument. Discovery stops
+at the first numbering gap. Set `Max_Volumes` to cap the result. Extraction
+checks the set. Pass explicit paths for irregular names.
+
+For multipart 7z, use `List_Seven_Zip_Volumes (Volume_Paths, Password, Status)`
+or `Extract_Seven_Zip_Volumes_To_File (Volume_Paths, Entry_Name, Output_Path, Password, Status)`.
+Both seek across parts. Pass an empty password for unencrypted data.
+`Extract_Seven_Zip_Volumes` discovers numbered parts and returns a member as
+an array. `Read_Seven_Zip_Volumes` returns the entire joined image.
+
+For 7z, ZIP, CAB and RAR, `Volume_Paths` is a `Zlib.Text_Array` of paths in order,
+starting at the first volume. The library never opens filenames from
+archive metadata. A missing continuation or inconsistent set fails the
+operation. The original single-image CAB and single-path RAR calls remain
+available. CAB file extraction reads one compressed block at a time, even
+when a block spans volumes. Use `Extract_CAB (Volume_Paths, Name, Consumer,
+Status)` to avoid allocating the entire output. Set `Continue := False` for
+early termination. RAR file positions and decoded counts use 64-bit values.
+Both formats accept `Limits` on path-based calls for input, entries,
+metadata, member size, output and workspace. For encrypted RAR the smaller
+of the explicit temporary limit and the record field applies.
+
+`List_Rar_File_Entries` reads RAR 4.x and RAR5 file headers and verifies
+RAR5 header CRC32 values. `Extract_Rar_File_Entry` streams stored files,
+RAR 4.x LZ and PPMd (unpack versions 29 through 36) and RAR5 compression
+versions 0 and 1. Solid extraction replays preceding compressed members. RAR5
+supports Delta, E8, E8E9 and ARM filters. Data CRCs are checked when present
+unless the consumer stops early on an unencrypted file. Standard RAR 4.x
+Delta, E8, E8E9, RGB, audio and Itanium programs are recognized by size and
+CRC and decoded natively. Overlapping standard filters apply in stream
+order within the dictionary window. Custom VM programs are out of scope.
+PPMd blocks can reuse the active model.
+
+RAR5 redirections expose `rar.redirect` (01 through 05),
+`rar.directory_target` and `rar.target` in the catalogue. The target is
+untrusted UTF-8 text extending to the end of the metadata. For Unix and
+Windows symbolic links and Windows junctions, extraction delivers that
+text to the callback. Hard links and file copies resolve to the nearest
+earlier member of the given name. Missing references fail with
+`Invalid_Header`. No operation creates or follows filesystem links.
+
+Pass `Password => Secret` to either RAR API for encrypted headers, or to
+extraction for encrypted members. RAR 4.x uses AES-128 and RAR5 uses
+AES-256. Passwords are UTF-8 strings up to 1,024 bytes. The RAR5 KDF
+exponent is limited to 24. Encrypted output is staged on disk and checked
+before the first callback. The optional `Max_Temporary_Bytes` argument
+to `Extract_Rar_File_Entry` limits that staging file to the specified size.
+An oversized member returns `Insufficient_Memory` before delivery.
+A missing password returns `Password_Required`.
+A failed verifier returns `Invalid_Password`. Without a verifier, a wrong
+password can also cause a decode or checksum failure. Encrypted payloads
+with neither a password check nor a CRC return `Unsupported_Method` by default.
+Pass `Allow_Unverified => True` to `Extract_Rar_File_Entry` only if you can
+verify the result separately. A wrong password may then produce incorrect
+bytes with `Ok`. This applies to both single files and volume sets, including
+solid history. The reader always enforces any checks present.
+
 The ZIP reader uses pure Ada codecs for method 12 BZip2,
-method 14 ZIP-LZMA streams, and method 20/93 Zstandard entries in classic
+method 14 ZIP-LZMA, method 20/93 Zstandard and method 98 PPMd8 in classic
 ZIP and ZIP64 archives. For Zstandard,
 `Compress_ZIP_External_File` with `Method_Name => "ZSTD"` returns the compressed
 member payload and sets `Method` to 93. `Extract_ZIP_External_Entry` accepts
@@ -1042,7 +1464,6 @@ input. `Deflate_Stored`, `Deflate_Fixed`,
 truncated, unsupported, or validation-failed compressed data. See
 `docs/STREAMING.md` and `docs/ERRORS.md` for the complete contract.
 
-
 ## Streaming compression API
 
 `Deflate_Init` supports zlib, gzip, and raw Deflate output. Each format
@@ -1220,7 +1641,6 @@ Call it until
 No internal child package is part of the release contract for streaming
 compression consumers.
 
-
 ## Raw dynamic compression note
 
 `Raw_Deflate` supports `Stored`, `Fixed`, `Dynamic`, and `Auto`. Raw output contains only Deflate
@@ -1231,7 +1651,7 @@ blocks. `Auto` uses the same block-local policy for all three formats. `Deflate`
 
 `Deflate_Raw` is the public one-shot raw Deflate compression bridge. It supports `Mode => Stored`, `Mode => Fixed`, `Mode => Dynamic`, and `Mode => Auto` and is internally routed through the same raw streaming compression engine used by `Deflate_Init (Header => Raw_Deflate, Mode => ...)`. Its output is Deflate block data only: no zlib CMF/FLG bytes, no Adler-32 footer, no gzip header, no CRC32 trailer, and no ISIZE trailer. The output is intended only for containers or protocols that provide their own framing and integrity checks.
 
-`Deflate_Raw_File` is intentionally thin: it reads the input file, calls `Deflate_Raw`, and writes the returned bytes only when compression succeeds. Missing inputs report `Input_File_Error`; output failures report `Output_File_Error`; compression failures remain status-based and do not leak streaming exceptions. `Deflate`, `Deflate_Stored`, `Deflate_Fixed`, `Deflate_Dynamic`, and `Deflate_File` remain zlib-wrapped APIs. `GZip` and `GZip_File` remain gzip-wrapped APIs.
+`Deflate_Raw_File` streams the input and publishes the staged file after successful compression. Missing inputs report `Input_File_Error`; output failures report `Output_File_Error`; compression failures remain status-based and do not leak streaming exceptions. `Deflate`, `Deflate_Stored`, `Deflate_Fixed`, `Deflate_Dynamic`, and `Deflate_File` remain zlib-wrapped APIs. `GZip` and `GZip_File` remain gzip-wrapped APIs.
 
 `Deflate_Raw_File_Size` runs the selected raw compression mode without writing output and reports the exact byte count that would be emitted. `Deflate_Raw_File_To_Stream` writes raw `Stored`, `Fixed`, `Dynamic`, or `Auto` Deflate into an already-open `Ada.Streams.Stream_IO.File_Type` and reports the number of payload bytes written. `Stored_Raw_Deflate_Size` and `Deflate_Raw_Stored_File_To_Stream` remain compatibility helpers for stored-block container writers. These helpers are intended for container formats such as ZIP that own the surrounding file layout and need raw Deflate payloads after their own headers.
 
@@ -1256,7 +1676,6 @@ Raw Deflate compression is exposed only through the root `Zlib` package:
 be passed to zlib or gzip inflate paths. One-shot and streaming inflate
 `Default` auto-detect wrappers. `Inflate_Auto` is an explicit alias for the
 same one-shot lightweight wrapper discrimination.
-
 
 ## Raw Deflate release hardening
 
@@ -1358,10 +1777,9 @@ Zlib.Inflate_Init
 Each gzip member is independently validated. `Stream_End` is true only after
 `Finish` establishes that the complete logical gzip stream is complete.
 
-
 ## Streaming compression flush modes
 
-`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` currently has the same byte-level behavior because the compressor has no cross-block match history; the distinction is preserved in the API and tests. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
+`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` also discards compression history in dictionary sessions. `Sync_Flush` retains it. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
 
 ## Compression levels
 
@@ -1407,7 +1825,10 @@ Dictionaries are not supported for `Header => GZip` or
 
 ## Streaming file APIs
 
-Bounded-memory file helpers are available for consumers that must process files without buffering the complete input or output in memory:
+File-to-file Deflate, gzip and Inflate helpers stage output beside the
+destination. They replace it only on success. Gzip header metadata and
+multiple gzip members use the same bounded buffers. The following
+helpers also expose explicit streaming modes.
 
 ```ada
 Inflate_File_Streaming
@@ -1421,7 +1842,6 @@ Deflate_Raw_File_Streaming
 The one-shot convenience file APIs remain available. The `*_File_Streaming` APIs open input and output files, process fixed-size internal chunks, preserve binary data including NUL and high-byte values, and close files on both success and failure. They support the same wrapper separation used elsewhere: zlib, gzip, and raw Deflate are selected explicitly where applicable.
 
 Dictionary-aware zlib file streaming is available through `Inflate_File_With_Dictionary_Streaming` and `Deflate_File_With_Dictionary_Streaming`. These helpers are zlib-header-only because gzip and raw Deflate do not use the zlib FDICT wrapper mechanism.
-
 
 ## Public bound utilities
 

@@ -1,3 +1,12 @@
+with Zlib.Archive_Paths;
+with Zlib.Archive_Metadata;
+with Zlib.ZIP_Legacy;
+with Zlib.LZMA_Decoder;
+with Zlib.BZip2_Decoder;
+with Zlib.Archive_Parts;
+with Zlib.Zip_AES;
+with Zlib.Deflate64;
+with Zlib.PPMd8;
 with Zlib.Archive_Directory_Extraction;
 with Zlib.Heap_Objects;
 with Zlib.Heap_Bytes;
@@ -44,130 +53,140 @@ package body Zlib.ZIP_Streaming_Extraction is
       renames Zlib.ZIP_End_Records.U64_At;
 
    ---------------------------------------------------------------------------
-   --  Little-endian field writers, for rebuilding one member as its own image.
-   ---------------------------------------------------------------------------
-
-   procedure Put_U16
-     (Data : in out Byte_Array; Pos : Natural; Value : Interfaces.Unsigned_16)
-   is
-   begin
-      Data (Pos) := Byte (Value and 16#FF#);
-      Data (Pos + 1) := Byte (Interfaces.Shift_Right (Value, 8) and 16#FF#);
-   end Put_U16;
-
-   procedure Put_U32
-     (Data : in out Byte_Array; Pos : Natural; Value : Interfaces.Unsigned_32)
-   is
-   begin
-      for Offset in 0 .. 3 loop
-         Data (Pos + Offset) :=
-           Byte (Interfaces.Shift_Right (Value, 8 * Offset) and 16#FF#);
-      end loop;
-   end Put_U32;
-
-   procedure Put_Name (Data : in out Byte_Array; Pos : Natural; Name : String)
-   is
-   begin
-      for I in Name'Range loop
-         Data (Pos + (I - Name'First)) := Byte (Character'Pos (Name (I)));
-      end loop;
-   end Put_Name;
-
-   --  Wrap one member's compressed bytes in a minimal single-entry ZIP so the
-   --  codec bridge, which works on whole images, can decode it without the
-   --  original archive being in memory. Mirrors the synthetic image built by
-   --  ZIP_Traditional_Decrypted_External_Image in the root body.
-   function Single_Entry_Image
-     (Entry_Name : String;
-      Flags      : Interfaces.Unsigned_16;
-      Mod_Time   : Interfaces.Unsigned_16;
-      Method     : Interfaces.Unsigned_16;
-      CRC        : Interfaces.Unsigned_32;
-      Payload    : Byte_Array;
-      Plain_Size : Interfaces.Unsigned_32;
-      --  Extra-field bytes to carry in the *central* record only. Used for
-      --  WinZip-AES (method 99), whose 0x9901 field names the real compression
-      --  method and key strength the codec bridge needs to decrypt; empty for
-      --  every other method, keeping those images byte-identical to before.
-      Central_Extra : Byte_Array := [1 .. 0 => 0]) return Byte_Array
-   is
-      Name_Len       : constant Natural := Entry_Name'Length;
-      Payload_Len    : constant Natural := Payload'Length;
-      Extra_Len      : constant Natural := Central_Extra'Length;
-      Central_Offset : constant Natural := 30 + Name_Len + Payload_Len;
-      Central_Size   : constant Natural := 46 + Name_Len + Extra_Len;
-      EOCD_Offset    : constant Natural := Central_Offset + Central_Size;
-      Image_Store : constant Heap_Bytes.Holder := Heap_Bytes.Filled (1, EOCD_Offset + 22, 0);
-      Image : Byte_Array renames Image_Store.Data.all;
-   begin
-      Put_U32 (Image, 1, 16#0403_4B50#);
-      Put_U16 (Image, 5, 20);
-      --  The encryption flag has to survive into the rebuilt entry, or the
-      --  bridge has no way to know the payload needs decrypting.
-      Put_U16 (Image, 7, Flags);
-      Put_U16 (Image, 9, Method);
-      --  Carried for the same reason as the flags. When bit 3 is set the
-      --  traditional-encryption check byte holds the high byte of this time
-      --  rather than of the CRC, so a rebuilt entry that zeroed it turned a
-      --  correct password into a rejected one.
-      Put_U16 (Image, 11, Mod_Time);
-      Put_U32 (Image, 15, CRC);
-      Put_U32 (Image, 19, Interfaces.Unsigned_32 (Payload_Len));
-      Put_U32 (Image, 23, Plain_Size);
-      Put_U16 (Image, 27, Interfaces.Unsigned_16 (Name_Len));
-      Put_Name (Image, 31, Entry_Name);
-      for I in 1 .. Payload_Len loop
-         Image (30 + Name_Len + I) := Payload (Payload'First + I - 1);
-      end loop;
-
-      Put_U32 (Image, Central_Offset + 1, 16#0201_4B50#);
-      Put_U16 (Image, Central_Offset + 5, 20);
-      Put_U16 (Image, Central_Offset + 7, 20);
-      Put_U16 (Image, Central_Offset + 9, Flags);
-      Put_U16 (Image, Central_Offset + 11, Method);
-      Put_U16 (Image, Central_Offset + 13, Mod_Time);
-      Put_U32 (Image, Central_Offset + 17, CRC);
-      Put_U32 (Image, Central_Offset + 21, Interfaces.Unsigned_32 (Payload_Len));
-      Put_U32 (Image, Central_Offset + 25, Plain_Size);
-      Put_U16 (Image, Central_Offset + 29, Interfaces.Unsigned_16 (Name_Len));
-      Put_U16 (Image, Central_Offset + 31, Interfaces.Unsigned_16 (Extra_Len));
-      Put_U32 (Image, Central_Offset + 43, 0);
-      Put_Name (Image, Central_Offset + 47, Entry_Name);
-      for I in 1 .. Extra_Len loop
-         Image (Central_Offset + 46 + Name_Len + I) :=
-           Central_Extra (Central_Extra'First + I - 1);
-      end loop;
-
-      Put_U32 (Image, EOCD_Offset + 1, 16#0605_4B50#);
-      Put_U16 (Image, EOCD_Offset + 9, 1);
-      Put_U16 (Image, EOCD_Offset + 11, 1);
-      Put_U32 (Image, EOCD_Offset + 13, Interfaces.Unsigned_32 (Central_Size));
-      Put_U32 (Image, EOCD_Offset + 17, Interfaces.Unsigned_32 (Central_Offset));
-      return Image;
-   end Single_Entry_Image;
-
-   ---------------------------------------------------------------------------
    --  Positioned reads. Stream_IO indices are 1-based; ZIP offsets are 0-based.
    ---------------------------------------------------------------------------
 
-   procedure Read_At
-     (File   : in out SIO.File_Type;
-      Offset : Interfaces.Unsigned_64;
-      Into   : out Byte_Array;
-      Ok     : out Boolean)
-      renames Zlib.ZIP_End_Records.Read_At;
+   use Archive_Parts;
 
-   ---------------------------------------------------------------------------
-   --  Central directory location.
-   ---------------------------------------------------------------------------
+   --  One complete directory record always fits, including all three
+   --  variable fields. Refill at a record boundary, even across disks.
+   Max_Record : constant := 46 + 3 * 65_535;
+   type Window is record
+      Base, Next : Size_64 := 0;
+      Valid : Natural := 0;
+   end record;
 
-   --  Where the central directory is, as Zlib.ZIP_End_Records finds it.
-   --  Offsets are absolute byte offsets into the archive file. A record moved
-   --  by a stub in front, or stating more members than Natural holds, is not
-   --  one this reader can walk, and a directory reaching past the file's end
-   --  is not found either.
+   function Directory_Window (Size : Size_64) return Heap_Bytes.Holder is
+   begin
+      if Size = 0 then
+         return Heap_Bytes.Create (1, 0);
+      end if;
+      return Heap_Bytes.Create (0, Natural (Size_64'Min (Size, Max_Record)) - 1);
+   end Directory_Window;
+
+   function Next_Record
+     (Parts : access Layout; File : in out SIO.File_Type; Start, Length : Size_64;
+      State : in out Window; Buffer : in out Byte_Array; Pos : out Natural) return Boolean
+   is
+      Good : Boolean;
+      N : Natural;
+   begin
+      if State.Next > Length or else Length - State.Next < 46 then
+         return False;
+      end if;
+      for Attempt in 1 .. 2 loop
+         Pos := Natural (State.Next - State.Base);
+         if Pos + 46 <= State.Valid then
+            if U32_At (Buffer, Pos) /= Central_Signature then
+               return False;
+            end if;
+            N := 46 + Natural (U16_At (Buffer, Pos + 28)) + Natural (U16_At (Buffer, Pos + 30))
+              + Natural (U16_At (Buffer, Pos + 32));
+            if Pos + N <= State.Valid then
+               State.Next := State.Next + Size_64 (N);
+               return True;
+            end if;
+         end if;
+         exit when Attempt = 2;
+         State.Base := State.Next;
+         State.Valid := Natural (Size_64'Min (Buffer'Length, Length - State.Base));
+         Read_At (Parts, File, Start + State.Base, Buffer (0 .. State.Valid - 1), Good);
+         if not Good then
+            return False;
+         end if;
+      end loop;
+      return False;
+   end Next_Record;
+
+   procedure Locate_Set
+     (Parts : access Layout; File : in out SIO.File_Type; Offset, Size : out Size_64;
+      Count : out Natural; Found : out Boolean)
+   is
+      N : constant Natural := Natural (Size_64'Min (Parts.Total, 65_577));
+      Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, N - 1);
+      Tail : Byte_Array renames Store.Data.all;
+      Good : Boolean;
+      Last : constant Disk_Id := Disk_Id (Parts.Items.Last_Index);
+      Boundary : Size_64;
+      End_Disk, Start : Disk_Id;
+      Members : Size_64;
+   begin
+      Found := False;
+      Read_At (Parts, File, Parts.Total - Size_64 (N), Tail, Good);
+      if not Good then
+         return;
+      end if;
+      for P in reverse 0 .. N - 22 loop
+         if U32_At (Tail, P) = 16#06054B50# and then P + 22 + Natural (U16_At (Tail, P + 20)) = N then
+            Boundary := Parts.Total - Size_64 (N - P);
+            End_Disk := Disk_Id (U16_At (Tail, P + 4));
+            Start := Disk_Id (U16_At (Tail, P + 6));
+            Members := Size_64 (U16_At (Tail, P + 10));
+            Size := Size_64 (U32_At (Tail, P + 12));
+            Offset := Size_64 (U32_At (Tail, P + 16));
+            if P >= 20 and then U32_At (Tail, P - 20) = 16#07064B50# then
+               declare
+                  Header : Byte_Array (0 .. 55);
+                  Total : constant Disk_Id := U32_At (Tail, P - 4);
+                  At_64 : Size_64;
+               begin
+                  Parts.Flat := Total = 1;
+                  if Parts.Flat then
+                     return;
+                  end if;
+                  if Total /= Last + 1 then
+                     return;
+                  end if;
+                  At_64 := Absolute (Parts.all, U32_At (Tail, P - 16), U64_At (Tail, P - 12));
+                  if Boundary < 76 or else At_64 > Boundary - 76 then
+                     return;
+                  end if;
+                  Read_At (Parts, File, At_64, Header, Good);
+                  if not Good or else U32_At (Header, 0) /= 16#06064B50#
+                    or else U64_At (Header, 4) /= Boundary - At_64 - 32
+                    or else U32_At (Header, 16) /= U32_At (Tail, P - 16)
+                  then
+                     return;
+                  end if;
+                  Boundary := At_64;
+                  Start := U32_At (Header, 20);
+                  Members := U64_At (Header, 32);
+                  Size := U64_At (Header, 40);
+                  Offset := U64_At (Header, 48);
+               end;
+            else
+               Parts.Flat := End_Disk = 0;
+               if Parts.Flat then
+                  return;
+               end if;
+               if End_Disk /= Last then
+                  return;
+               end if;
+            end if;
+            Offset := Absolute (Parts.all, Start, Offset);
+            if Offset <= Boundary and then Size = Boundary - Offset and then Members <= Size / 46
+              and then Members <= Size_64 (Natural'Last)
+            then
+               Count := Natural (Members);
+               Found := True;
+            end if;
+            return;
+         end if;
+      end loop;
+   end Locate_Set;
+
    procedure Find_Central_Directory
-     (File      : in out SIO.File_Type;
+     (Parts : access Layout; File      : in out SIO.File_Type;
       File_Size : Interfaces.Unsigned_64;
       CD_Offset : out Interfaces.Unsigned_64;
       CD_Size   : out Interfaces.Unsigned_64;
@@ -175,16 +194,31 @@ package body Zlib.ZIP_Streaming_Extraction is
       Found     : out Boolean)
    is
       Located : Zlib.ZIP_End_Records.End_Record;
+      procedure Read (Offset : Size_64; Into : out Byte_Array; Ok : out Boolean) is
+      begin
+         Read_At (Parts, File, Offset, Into, Ok);
+      end Read;
    begin
-      Zlib.ZIP_End_Records.Locate (File, File_Size, Located);
+      Parts.Prefix := 0;
+      if not Parts.Items.Is_Empty then
+         Locate_Set (Parts, File, CD_Offset, CD_Size, CD_Count, Found);
+         if not Parts.Flat then
+            return;
+         end if;
+      end if;
+      Zlib.ZIP_End_Records.Locate (Read'Access, File_Size, Located);
       CD_Offset := Located.CD_Offset;
       CD_Size := Located.CD_Size;
       CD_Count := Located.Count;
-      Found := Located.Found
-        and then not Located.Shifted
-        and then not Located.Capped
-        and then Located.CD_Offset <= File_Size
-        and then Located.CD_Size <= File_Size - Located.CD_Offset;
+      Found := Located.Found and then not Located.Capped
+        and then Located.Prefix <= File_Size
+        and then CD_Offset <= File_Size - Located.Prefix
+        and then CD_Size <= File_Size - Located.Prefix - CD_Offset
+        and then Size_64 (CD_Count) <= CD_Size / 46;
+      if Found then
+         Parts.Prefix := Located.Prefix;
+         CD_Offset := CD_Offset + Located.Prefix;
+      end if;
    end Find_Central_Directory;
 
    ---------------------------------------------------------------------------
@@ -192,7 +226,7 @@ package body Zlib.ZIP_Streaming_Extraction is
    ---------------------------------------------------------------------------
 
    procedure Resolve_Sizes
-     (Central    : Byte_Array;
+     (Parts : Layout; Start : Natural; Central    : Byte_Array;
       Extra_First : Natural;
       Extra_Len  : Natural;
       Comp_32    : Interfaces.Unsigned_32;
@@ -203,6 +237,7 @@ package body Zlib.ZIP_Streaming_Extraction is
       Offset     : out Interfaces.Unsigned_64)
    is
       Pos : Natural := Extra_First;
+      Id : Disk_Id := Disk_Id (U16_At (Central, Start + 34));
    begin
       Comp := Interfaces.Unsigned_64 (Comp_32);
       Unc := Interfaces.Unsigned_64 (Unc_32);
@@ -232,13 +267,18 @@ package body Zlib.ZIP_Streaming_Extraction is
                  and then Field + 8 <= Pos + 4 + Data_Size
                then
                   Offset := U64_At (Central, Field);
+                  Field := Field + 8;
                end if;
-               return;
+               if Id = 65_535 and then Field + 4 <= Pos + 4 + Data_Size then
+                  Id := U32_At (Central, Field);
+               end if;
+               exit;
             end if;
 
             Pos := Pos + 4 + Data_Size;
          end;
       end loop;
+      Offset := Absolute (Parts, Id, Offset);
    end Resolve_Sizes;
 
    ---------------------------------------------------------------------------
@@ -272,7 +312,8 @@ package body Zlib.ZIP_Streaming_Extraction is
       Expected_CRC : Interfaces.Unsigned_32;
       Target_Path : String;
       Cancel      : not null access function return Boolean;
-      Status      : out Status_Code)
+      Status      : out Status_Code; Payload_Only, Skip_CRC : Boolean := False;
+      Parts : access Layout := null; Link : Boolean := False; Relative : String := "")
    is
       Header     : Byte_Array (0 .. 29);
       Header_Ok  : Boolean;
@@ -295,30 +336,34 @@ package body Zlib.ZIP_Streaming_Extraction is
       Status := Ok;
       CryptoLib.Checksums.CRC32_Reset (CRC);
 
-      if Local_Offset + 30 > File_Size then
-         Status := Unexpected_End_Of_Input;
-         return;
+      if Payload_Only then
+         Data_Start := 0;
+      else
+         if Local_Offset + 30 > File_Size then
+            Status := Unexpected_End_Of_Input;
+            return;
+         end if;
+
+         Read_At (Parts, File, Local_Offset, Header, Header_Ok);
+         if not Header_Ok or else U32_At (Header, 0) /= Local_Signature then
+            Status := Unexpected_End_Of_Input;
+            return;
+         end if;
+
+         --  The local header repeats the name and extra fields with their own
+         --  lengths; only the lengths matter here, because the central directory
+         --  already supplied the authoritative name and sizes.
+         Data_Start := Local_Offset + 30
+           + Interfaces.Unsigned_64 (U16_At (Header, 26))
+           + Interfaces.Unsigned_64 (U16_At (Header, 28));
+
       end if;
-
-      Read_At (File, Local_Offset, Header, Header_Ok);
-      if not Header_Ok or else U32_At (Header, 0) /= Local_Signature then
-         Status := Unexpected_End_Of_Input;
-         return;
-      end if;
-
-      --  The local header repeats the name and extra fields with their own
-      --  lengths; only the lengths matter here, because the central directory
-      --  already supplied the authoritative name and sizes.
-      Data_Start := Local_Offset + 30
-        + Interfaces.Unsigned_64 (U16_At (Header, 26))
-        + Interfaces.Unsigned_64 (U16_At (Header, 28));
-
       if Data_Start + Comp_Size > File_Size then
          Status := Unexpected_End_Of_Input;
          return;
       end if;
 
-      Zlib.Staged_Output.Create (Output, Target_Path);
+      Zlib.Staged_Output.Create (Output, Target_Path, True);
 
       if Method = Method_Deflate then
          Zlib.Inflate_Init (Filter, Zlib.Raw_Deflate);
@@ -339,7 +384,7 @@ package body Zlib.ZIP_Streaming_Extraction is
             In_Bytes : Byte_Array renames Input_Buffer.Data (0 .. Want - 1);
             Read_Ok  : Boolean;
          begin
-            Read_At (File, Data_Start + (Comp_Size - Remaining), In_Bytes, Read_Ok);
+            Read_At (Parts, File, Data_Start + (Comp_Size - Remaining), In_Bytes, Read_Ok);
             if not Read_Ok then
                Status := Unexpected_End_Of_Input;
                exit;
@@ -478,7 +523,7 @@ package body Zlib.ZIP_Streaming_Extraction is
       if Status = Ok then
          if Produced /= Unc_Size then
             Status := Unexpected_End_Of_Input;
-         elsif CryptoLib.Checksums.CRC32_Value (CRC) /= Expected_CRC then
+         elsif not Skip_CRC and then CryptoLib.Checksums.CRC32_Value (CRC) /= Expected_CRC then
             Status := Invalid_Checksum;
          end if;
       end if;
@@ -487,7 +532,8 @@ package body Zlib.ZIP_Streaming_Extraction is
       --  was there before: a member that failed or was cancelled only ever
       --  wrote its temporary, which goes.
       if Status = Ok then
-         Zlib.Staged_Output.Commit (Output);
+         Archive_Metadata.Publish
+           (Output, Target_Path, Relative, Link, Unc_Size, Status);
       else
          Zlib.Staged_Output.Discard (Output);
       end if;
@@ -518,9 +564,6 @@ package body Zlib.ZIP_Streaming_Extraction is
          Status := Unexpected_End_Of_Input;
    end Extract_Member;
 
-   --  A member this package cannot stream is rebuilt as a single-entry image
-   --  holding only its own compressed bytes and handed to the codec bridge, so
-   --  the cost is that member rather than the whole archive.
    procedure Extract_Foreign_Member
      (File         : in out SIO.File_Type;
       File_Size    : Interfaces.Unsigned_64;
@@ -529,32 +572,182 @@ package body Zlib.ZIP_Streaming_Extraction is
       Comp_Size    : Interfaces.Unsigned_64;
       Unc_Size     : Interfaces.Unsigned_64;
       Expected_CRC : Interfaces.Unsigned_32;
-      Entry_Name   : String;
+      Central_AES  : Zip_AES.AES_Params;
       Flags        : Interfaces.Unsigned_16;
       Password     : String;
       Target_Path  : String;
-      Extract_Image : not null access function
-        (Archive_Image : Byte_Array;
-         Entry_Name    : String;
-         Password      : String;
-         Status        : out Status_Code) return Byte_Array;
-      Status       : out Status_Code)
+      Cancel : not null access function return Boolean;
+      Status       : out Status_Code; Parts : access Layout;
+      Link : Boolean; Relative : String := "")
    is
       Header     : Byte_Array (0 .. 29);
       Header_Ok  : Boolean;
       Data_Start : Interfaces.Unsigned_64;
+      use type Zip_AES.AES_Params;
+      subtype U64 is Interfaces.Unsigned_64;
+      Temp : Staged_Output.Staged_File;
+      Bad_Read, Stopped : exception;
+      Position : U64;
+      procedure Read_Wire (Data : out Byte_Array) is
+         Good : Boolean;
+      begin
+         if Cancel.all then
+            raise Stopped;
+         end if;
+         Read_At (Parts, File, Position, Data, Good);
+         if not Good then
+            raise Bad_Read;
+         end if;
+         Position := Position + U64 (Data'Length);
+      end Read_Wire;
+
+      procedure Save (Data : Byte_Array) is
+      begin
+         Staged_Output.Write (Temp, Data);
+      end Save;
+
+      procedure Decode (Source : in out SIO.File_Type; Start, Size_In : U64;
+                        Actual : Interfaces.Unsigned_16; Skip_CRC : Boolean) is
+      begin
+         if Actual in 0 | 8 then
+            Extract_Member (Source, Size_In, 0, Actual, Size_In, Unc_Size, Expected_CRC,
+                            Target_Path, Cancel, Status, True, Skip_CRC, Link => Link, Relative => Relative);
+            return;
+         elsif Actual not in 1 .. 6 | 9 | 12 | 14 | 20 | 93 | 95 | 98 then
+            Status := Unsupported_Method;
+            return;
+         end if;
+         declare
+            Output : Staged_Output.Staged_File;
+            CRC : CryptoLib.Checksums.CRC32_State;
+            Left : Interfaces.Unsigned_64 := Size_In;
+            Produced : Interfaces.Unsigned_64 := 0;
+            Delivered : Interfaces.Unsigned_64;
+            Failure : Status_Code := Ok;
+            Abort_Member : exception;
+            Prefix : Byte_Array (1 .. 13);
+            Pending : Boolean := False;
+            procedure Read (Data : out Byte_Array; Count : out Natural) is
+               Good : Boolean;
+            begin
+               if Cancel.all then
+                  Failure := Cancelled;
+                  raise Abort_Member;
+               end if;
+               if Pending then
+                  Count := Prefix'Length;
+                  Data (Data'First .. Data'First + Count - 1) := Prefix;
+                  Pending := False;
+                  return;
+               end if;
+               Count := Natural (Interfaces.Unsigned_64'Min (Left, Interfaces.Unsigned_64 (Data'Length)));
+               if Count > 0 then
+                  Read_At ((if (Flags and 1) = 0 then Parts else null), Source,
+                           Start + (Size_In - Left), Data (Data'First .. Data'First + Count - 1), Good);
+                  if not Good then
+                     Failure := Unexpected_End_Of_Input;
+                     raise Abort_Member;
+                  end if;
+                  Left := Left - Interfaces.Unsigned_64 (Count);
+               end if;
+            end Read;
+            procedure Write (Data : Byte_Array) is
+            begin
+               if Cancel.all then
+                  Failure := Cancelled;
+                  raise Abort_Member;
+               elsif Interfaces.Unsigned_64 (Data'Length) > Unc_Size - Produced then
+                  Failure := Invalid_Checksum;
+                  raise Abort_Member;
+               end if;
+               for B of Data loop
+                  CryptoLib.Checksums.CRC32_Update (CRC, Ada.Streams.Stream_Element (B));
+               end loop;
+               Produced := Produced + Interfaces.Unsigned_64 (Data'Length);
+               Staged_Output.Write (Output, Data);
+            exception
+               when Staged_Output.Output_Failed =>
+                  Failure := Output_File_Error;
+                  raise;
+            end Write;
+            procedure Consume (Data : Byte_Array; Continue : in out Boolean) is
+            begin
+               Write (Data);
+               Continue := True;
+            end Consume;
+         begin
+            CryptoLib.Checksums.CRC32_Reset (CRC);
+            Staged_Output.Create (Output, Target_Path, True);
+            if Actual in 1 .. 6 then
+               ZIP_Legacy.Decode (Read'Access, Write'Access, Actual, Flags, Unc_Size, Status);
+            elsif Actual = 95 then
+               XZ_Wide_Stream (Read'Access, Consume'Access, Unc_Size, Delivered, Status, Unc_Size);
+            elsif Actual = 9 then
+               Deflate64.Decode (Read'Access, Write'Access, Unc_Size, Status);
+            elsif Actual = 98 then
+               PPMd8.Stream (Read'Access, Write'Access, False, Unc_Size, Status);
+            elsif Actual in 20 | 93 then
+               Zstd_Decompress_Stream (Read'Access, Consume'Access, Max_Output_Bytes => Unc_Size);
+            elsif Actual = 12 then
+               BZip2_Decoder.Decode_Wide_Stream (Read'Access, Consume'Access, Unc_Size, Delivered, Status);
+            else
+               declare
+                  Props : Byte_Array (1 .. 9);
+                  N : Natural;
+                  Size : Interfaces.Unsigned_64 :=
+                    (if (Flags and 2) /= 0 then Interfaces.Unsigned_64'Last else Unc_Size);
+               begin
+                  Read (Props, N);
+                  if N /= 9 or else Props (3 .. 4) /= [5, 0] then
+                     Status := Invalid_Header;
+                     return;
+                  end if;
+                  Prefix (1 .. 5) := Props (5 .. 9);
+                  for I in 6 .. 13 loop
+                     Prefix (I) := Byte (Size and 255);
+                     Size := Interfaces.Shift_Right (Size, 8);
+                  end loop;
+                  Pending := True;
+                  LZMA_Decoder.Decode_Wide_Stream (Read'Access, Consume'Access, Unc_Size, Delivered, Status);
+               end;
+            end if;
+            if Failure /= Ok then
+               Status := Failure;
+            elsif Status = Ok then
+               if Left /= 0 or else Produced /= Unc_Size
+                 or else (not Skip_CRC and then CryptoLib.Checksums.CRC32_Value (CRC) /= Expected_CRC)
+               then
+                  Status := Invalid_Checksum;
+               else
+                  Archive_Metadata.Publish
+                    (Output, Target_Path, Relative, Link, Unc_Size, Status);
+               end if;
+            end if;
+            return;
+         exception
+            when Abort_Member =>
+               Status := Failure;
+               return;
+            when Zlib_Error =>
+               Status := Invalid_Block_Type;
+               return;
+         end;
+      end Decode;
+
+      procedure Decode_Temp (Source : in out SIO.File_Type) is
+      begin
+         Decode (Source, 0, U64 (SIO.Size (Source)), (if Method = 99 then Central_AES.Actual_Method else Method),
+                 Method = 99 and then Central_AES.Version = 2 and then Expected_CRC = 0);
+      end Decode_Temp;
    begin
       Status := Ok;
 
-      if Local_Offset + 30 > File_Size
-        or else Comp_Size > Interfaces.Unsigned_64 (Natural'Last)
-        or else Unc_Size > Interfaces.Unsigned_64 (Interfaces.Unsigned_32'Last)
-      then
+      if Local_Offset > File_Size or else File_Size - Local_Offset < 30 then
          Status := Unexpected_End_Of_Input;
          return;
       end if;
 
-      Read_At (File, Local_Offset, Header, Header_Ok);
+      Read_At (Parts, File, Local_Offset, Header, Header_Ok);
       if not Header_Ok or else U32_At (Header, 0) /= Local_Signature then
          Status := Unexpected_End_Of_Input;
          return;
@@ -564,92 +757,94 @@ package body Zlib.ZIP_Streaming_Extraction is
         + Interfaces.Unsigned_64 (U16_At (Header, 26))
         + Interfaces.Unsigned_64 (U16_At (Header, 28));
 
-      if Data_Start + Comp_Size > File_Size then
+      if U16_At (Header, 8) /= Method or else U16_At (Header, 6) /= Flags then
+         Status := Invalid_Header;
+         return;
+      end if;
+      if Data_Start > File_Size or else Comp_Size > File_Size - Data_Start then
          Status := Unexpected_End_Of_Input;
          return;
       end if;
 
-      declare
-         --  WinZip-AES (method 99) keeps the real compression method and key
-         --  strength in its 0x9901 extra field. That field is dropped from the
-         --  synthetic image for every other method, so carry the local extra
-         --  bytes through only here, where the codec bridge needs them to
-         --  decrypt. Empty for all other methods -> those images are unchanged.
-         Local_Extra_Off : constant Interfaces.Unsigned_64 :=
-           Local_Offset + 30 + Interfaces.Unsigned_64 (U16_At (Header, 26));
-         Local_Extra_Len : constant Natural :=
-           (if Method = 99 then Natural (U16_At (Header, 28)) else 0);
-         Extra_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Local_Extra_Len);
-         Extra : Byte_Array renames Extra_Store.Data.all;
-         Payload_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Natural (Comp_Size));
-         Payload : Byte_Array renames Payload_Store.Data.all;
-         Read_Ok : Boolean;
-      begin
-         if Local_Extra_Len > 0 then
-            Read_At (File, Local_Extra_Off, Extra, Read_Ok);
-            if not Read_Ok then
-               Status := Unexpected_End_Of_Input;
+      if (Flags and 1) = 0 then
+         Decode (File, Data_Start, Comp_Size, Method, False);
+         return;
+      elsif Password = "" then
+         Status := Password_Required;
+         return;
+      elsif (Flags and 64) /= 0 then
+         Status := Unsupported_Method;
+         return;
+      end if;
+
+      Position := Data_Start;
+      Staged_Output.Scratch (Temp);
+      if Method = 99 then
+         declare
+            N : constant Natural := Natural (U16_At (Header, 28));
+            Extra : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, N);
+            Good : Boolean;
+         begin
+            Read_At (Parts, File, Data_Start - U64 (N), Extra.Data.all, Good);
+            if not Good or else not Central_AES.Valid
+              or else Zip_AES.Parse_Extra (Extra.Data.all, 1, N) /= Central_AES
+            then
+               Status := Invalid_Header;
                return;
             end if;
-         end if;
-
-         Read_At (File, Data_Start, Payload, Read_Ok);
-         if not Read_Ok then
-            Status := Unexpected_End_Of_Input;
-            return;
-         end if;
-
-         declare
-            Image : constant Byte_Array :=
-              Single_Entry_Image
-                (Entry_Name    => Entry_Name,
-                 Flags         => Flags,
-                 Mod_Time      => U16_At (Header, 10),
-                 Method        => Method,
-                 CRC           => Expected_CRC,
-                 Payload       => Payload,
-                 Plain_Size    => Interfaces.Unsigned_32 (Unc_Size),
-                 Central_Extra => Extra);
-            Decoded : constant Byte_Array :=
-              Extract_Image (Image, Entry_Name, Password, Status);
-         begin
+            Zip_AES.Decrypt_Stream (Password, Central_AES.Strength, Comp_Size, Read_Wire'Access, Save'Access, Status);
             if Status /= Ok then
                return;
             end if;
-
-            --  The bridge decodes against the declared size, but the write is
-            --  bounded here too: nothing beyond what the member declares
-            --  reaches the disk.
-            if Interfaces.Unsigned_64 (Decoded'Length) > Unc_Size then
-               Status := Invalid_Checksum;
+         end;
+      else
+         declare
+            Crypto : Zip_AES.ZIP_Crypto_State := Zip_AES.ZIP_Initialized_Crypto (Password);
+            Prefix : Byte_Array (1 .. 12);
+            Buffer : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Chunk_Size);
+            Left : U64;
+         begin
+            if Comp_Size < 12 then
+               Status := Unexpected_End_Of_Input;
                return;
             end if;
-
-            --  Written straight from Decoded, a chunk at a time, through a
-            --  temporary renamed over Target_Path once complete: a write
-            --  that fails leaves nothing half written and whatever was at
-            --  Target_Path as it was.
-            declare
-               Output : Zlib.Staged_Output.Staged_File;
-            begin
-               Zlib.Staged_Output.Create (Output, Target_Path);
-               Zlib.Staged_Output.Write (Output, Decoded);
-               Zlib.Staged_Output.Commit (Output);
-            end;
+            Read_Wire (Prefix);
+            Zip_AES.ZIP_Decrypt_In_Place (Crypto, Prefix);
+            if Prefix (12) /= Byte (Expected_CRC / 2 ** 24)
+              and then ((Flags and 8) = 0 or else Prefix (12) /= Header (11))
+            then
+               Status := Invalid_Password;
+               return;
+            end if;
+            Left := Comp_Size - 12;
+            while Left > 0 loop
+               declare
+                  Data : Byte_Array renames Buffer.Data (1 .. Natural (U64'Min (Left, Chunk_Size)));
+               begin
+                  Read_Wire (Data);
+                  Zip_AES.ZIP_Decrypt_In_Place (Crypto, Data);
+                  Save (Data);
+                  Left := Left - U64 (Data'Length);
+               end;
+            end loop;
          end;
-      end;
+      end if;
+      Staged_Output.With_Input (Temp, Decode_Temp'Access);
    exception
-      when Zlib.Staged_Output.Output_Failed =>
+      when Bad_Read => Status := Unexpected_End_Of_Input;
+      when Stopped => Status := Cancelled;
+      when Staged_Output.Output_Failed | SIO.Use_Error | SIO.Device_Error | SIO.Name_Error =>
          Status := Output_File_Error;
-      when Storage_Error =>
-         Status := Insufficient_Memory;
-      when others =>
-         Status := Unsupported_Method;
+      when Storage_Error => Status := Insufficient_Memory;
+      when others => Status := Unsupported_Method;
    end Extract_Foreign_Member;
 
    ---------------------------------------------------------------------------
    --  Whole-archive extraction.
    ---------------------------------------------------------------------------
+
+   procedure Split
+     (Archive_Path, Output_Path : String; Volume_Size : Positive; Status : out Status_Code) is separate;
 
    procedure Extract_To_Directory
      (Archive_Path    : String;
@@ -657,15 +852,14 @@ package body Zlib.ZIP_Streaming_Extraction is
       Safe_Entry_Name : not null access function
         (Entry_Name : String) return Boolean;
       Password        : String;
-      Extract_Image   : not null access function
-        (Archive_Image : Byte_Array;
-         Entry_Name    : String;
-         Password      : String;
-         Status        : out Status_Code) return Byte_Array;
       Cancel          : not null access function return Boolean;
+      Limits          : Archive_Limits := (others => <>);
       Handled         : out Boolean;
-      Status          : out Status_Code)
+      Status          : out Status_Code;
+      Paths : Text_Array := [])
    is
+      Map       : aliased Layout;
+      Parts     : constant access Layout := Map'Access;
       File      : SIO.File_Type;
       Opened    : Boolean := False;
       File_Size : Interfaces.Unsigned_64;
@@ -683,36 +877,52 @@ package body Zlib.ZIP_Streaming_Extraction is
          return;
       end if;
 
-      Zlib.Native_Files.Open (File, SIO.In_File, Archive_Path, Form => "shared=no");
+      Open (Map, File, Archive_Path, Paths);
       Opened := True;
-      File_Size := Interfaces.Unsigned_64 (SIO.Size (File));
+      File_Size := Map.Total;
 
+      if File_Size > Limits.Max_Input_Bytes or else Limits.Max_Memory_Bytes < 262_144 then
+         SIO.Close (File);
+         Handled := True;
+         Status := Insufficient_Memory;
+         return;
+      end if;
       Find_Central_Directory
-        (File, File_Size, CD_Offset, CD_Size, CD_Count, Found);
-      if not Found then
+        (Parts, File, File_Size, CD_Offset, CD_Size, CD_Count, Found);
+      if Found and then (CD_Count > Limits.Max_Entries
+                         or else Size_64'Min (CD_Size, Max_Record) > (Limits.Max_Memory_Bytes - 262_144) / 2)
+      then
+         SIO.Close (File);
+         Handled := True;
+         Status := Insufficient_Memory;
+         return;
+      elsif not Found then
          SIO.Close (File);
          return;                      --  not a ZIP this reader recognizes
       end if;
 
-      --  The central directory is proportional to the number of members, not
-      --  to the archive size or to any member's size, so it is read whole.
       declare
-         Central_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Natural (CD_Size) - 1);
+         Central_Store : constant Heap_Bytes.Holder := Directory_Window (CD_Size);
          Central : Byte_Array renames Central_Store.Data.all;
-         Read_Ok : Boolean;
 
          --  Validate every path before creating the first output. Reuse the
          --  central directory so no second copy of the catalogue is needed.
          procedure Scan (Extract : Boolean) is
-            Pos     : Natural := 0;
+            Remaining : Interfaces.Unsigned_64 := Limits.Max_Output_Bytes;
+            Metadata : Interfaces.Unsigned_64 := Limits.Max_Metadata_Bytes;
+            Pending : Archive_Metadata.Directories.Map;
+            Reserved : Size_64 := 0;
+            Seen : Archive_Paths.Registry;
+            Path_Room : Size_64 := Limits.Max_Memory_Bytes - 262_144 - Size_64 (Central'Length);
+            State : Window;
+            Pos : Natural;
             --  Set when a record does not fit the directory the end record
             --  declares: the directory is damaged, and stopping there quietly
             --  would extract a prefix of the archive and call it complete.
             Broken  : Boolean := False;
          begin
             for I in 1 .. CD_Count loop
-               if Pos + 45 > Central'Last
-                 or else U32_At (Central, Pos) /= Central_Signature
+               if not Next_Record (Parts, File, CD_Offset, CD_Size, State, Central, Pos)
                then
                   Broken := True;
                   exit;
@@ -730,6 +940,7 @@ package body Zlib.ZIP_Streaming_Extraction is
                   Name_First : constant Natural := Pos + 46;
                   Comp, Unc, Local_Offset : Interfaces.Unsigned_64;
                   Name       : US.Unbounded_String;
+                  Fields     : US.Unbounded_String;
                begin
                   if Name_First + Name_Len + Extra_Len + Cmt_Len - 1 > Central'Last then
                      Broken := True;
@@ -741,14 +952,76 @@ package body Zlib.ZIP_Streaming_Extraction is
                      exit;
                   end if;
 
+                  Fields := Archive_Metadata.ZIP (Central, Pos);
+                  if Size_64 (Name_Len + US.Length (Fields)) > Metadata then
+                     Status := Insufficient_Memory;
+                     return;
+                  end if;
+                  Metadata := Metadata - Size_64 (Name_Len + US.Length (Fields));
                   for I in Name_First .. Name_First + Name_Len - 1 loop
                      US.Append (Name, Character'Val (Natural (Central (I))));
                   end loop;
 
                   Resolve_Sizes
-                    (Central, Name_First + Name_Len, Extra_Len,
+                    (Map, Name_First - 46, Central, Name_First + Name_Len, Extra_Len,
                      Comp_32, Unc_32, Off_32, Comp, Unc, Local_Offset);
 
+                  --  The directory window stays live while a single decoder
+                  --  and its staging buffers own the remaining reservation.
+                  if Limits.Max_Memory_Bytes /= Interfaces.Unsigned_64'Last then
+                     declare
+                        subtype U64 is Interfaces.Unsigned_64;
+                        Room : constant U64 := Limits.Max_Memory_Bytes - 262_144 - Size_64 (Central'Length);
+                        MiB : constant := 1_048_576;
+                        Scratch : U64;
+                        Actual : constant Interfaces.Unsigned_16 :=
+                          (if Method = 99 then Zip_AES.Parse_Extra
+                             (Central, Name_First + Name_Len, Extra_Len).Actual_Method else Method);
+                     begin
+                        if Actual = 98 and then (Flags and 1) = 0 then
+                           declare
+                              Header : Byte_Array (0 .. 29);
+                              Props : Byte_Array (0 .. 1);
+                              Good : Boolean;
+                           begin
+                              if Local_Offset > File_Size or else File_Size - Local_Offset < 30 or else Comp < 2 then
+                                 Status := Invalid_Header;
+                                 return;
+                              end if;
+                              Read_At (Parts, File, Local_Offset, Header, Good);
+                              if Good then
+                                 Read_At (Parts, File, Local_Offset + 30 + U64 (U16_At (Header, 26))
+                                          + U64 (U16_At (Header, 28)), Props, Good);
+                              end if;
+                              if not Good then
+                                 Status := Unexpected_End_Of_Input;
+                                 return;
+                              end if;
+                              Scratch := (U64 (U16_At (Props, 0) / 16 mod 256) + 2) * MiB;
+                           end;
+                        else
+                           Scratch := (case Actual is
+                                          when 98 => 258 * MiB,
+                                          when 12 => 5 * MiB,
+                                          when 14 | 95 => MiB + 2 * U64'Min (Unc, U64 (Natural'Last)),
+                                          when 20 | 93 => 35 * MiB,
+                                          when others => 2 * MiB);
+                        end if;
+                        if Reserved > Room or else Scratch > Room - Reserved then
+                           Status := Insufficient_Memory;
+                           return;
+                        end if;
+                     end;
+                  end if;
+                  if (Flags and 1) /= 0 and then Comp > Limits.Max_Temporary_Bytes then
+                     Status := Insufficient_Memory;
+                     return;
+                  end if;
+                  if Unc > Limits.Max_Entry_Bytes or else Unc > Remaining then
+                     Status := Insufficient_Memory;
+                     return;
+                  end if;
+                  Remaining := Remaining - Unc;
                   declare
                      Full : constant String := US.To_String (Name);
                      --  The path it goes to; the member is read by its name.
@@ -758,7 +1031,27 @@ package body Zlib.ZIP_Streaming_Extraction is
                      Is_Directory : constant Boolean :=
                        Path'Length > 0 and then Path (Path'Last) = '/';
                   begin
-                     if not Extract and then (Rel'Length = 0 or else not Safe_Entry_Name (Rel)) then
+                     if Is_Directory and then US.Length (Fields) > 0 then
+                        Reserved := Reserved + 512 + 2 * Size_64 (Name_Len + US.Length (Fields));
+                        if Reserved > Limits.Max_Memory_Bytes - 262_144 - Size_64 (Central'Length) then
+                           Status := Insufficient_Memory;
+                           return;
+                        end if;
+                     end if;
+                     if not Extract then
+                        --  This index is released before the decoding pass.
+                        if 512 + 2 * Size_64 (Name_Len) > Path_Room then
+                           Status := Insufficient_Memory;
+                           return;
+                        end if;
+                        Path_Room := Path_Room - 512 - 2 * Size_64 (Name_Len);
+                     end if;
+                     if Rel'Length = 0 or else not Safe_Entry_Name (Rel)
+                       or else (Is_Directory and then Unc /= 0)
+                       or else (not Extract and then not Archive_Paths.Register (Seen, Path, Is_Directory))
+                       or else not Archive_Metadata.Safe_Path (Destination_Dir, Rel)
+                       or else (Is_Directory and then Archive_Metadata.Is_Link (Fields))
+                     then
                         Status := Unsupported_Method;
                         exit;
                      end if;
@@ -770,7 +1063,7 @@ package body Zlib.ZIP_Streaming_Extraction is
                         begin
                            --  A folder that cannot be made is an output failure.
                            begin
-                              Zlib.Native_Files.Create_Path
+                              Zlib.Native_Files.Create_Extraction_Path
                                 (if Is_Directory then Target
                                  else Zlib.Native_Files.Containing_Directory (Target));
                            exception
@@ -783,13 +1076,17 @@ package body Zlib.ZIP_Streaming_Extraction is
                            if not Folder_Ok then
                               Status := Output_File_Error;
                               exit;
-                           elsif not Is_Directory then
+                           elsif Is_Directory then
+                              if US.Length (Fields) > 0 then
+                                 Pending.Include (Rel, Fields);
+                              end if;
+                           else
                               if (Flags and 1) = 0
                                 and then (Method = Method_Stored
                                           or else Method = Method_Deflate)
                               then
                                  Extract_Member
-                                   (File         => File,
+                                   (Parts => Parts, File => File,
                                     File_Size    => File_Size,
                                     Local_Offset => Local_Offset,
                                     Method       => Method,
@@ -797,45 +1094,44 @@ package body Zlib.ZIP_Streaming_Extraction is
                                     Unc_Size     => Unc,
                                     Expected_CRC => CRC,
                                     Target_Path  => Target,
+                                    Link => Archive_Metadata.Is_Link (Fields), Relative => Rel,
                                     Cancel       => Cancel,
                                     Status       => Status);
                               else
                                  Extract_Foreign_Member
-                                   (File         => File,
+                                   (Parts => Parts, File => File,
                                     File_Size    => File_Size,
                                     Local_Offset => Local_Offset,
                                     Method       => Method,
                                     Comp_Size    => Comp,
                                     Unc_Size     => Unc,
                                     Expected_CRC => CRC,
-                                    Entry_Name   => Full,
+                                    Central_AES  => Zip_AES.Parse_Extra
+                                      (Central, Name_First + Name_Len, Extra_Len),
                                     Flags        => Flags,
                                     Password     => Password,
                                     Target_Path  => Target,
-                                    Extract_Image => Extract_Image,
+                                    Link => Archive_Metadata.Is_Link (Fields), Relative => Rel,
+                                    Cancel => Cancel,
                                     Status       => Status);
                               end if;
                               exit when Status /= Ok;
+                              Archive_Metadata.Apply (Target, Fields);
                            end if;
                         end;
                      end if;
                   end;
 
-                  Pos := Name_First + Name_Len + Extra_Len + Cmt_Len;
                end;
             end loop;
 
             if Broken then
                Status := Invalid_Header;
+            elsif Extract and then Status = Ok then
+               Archive_Metadata.Finish (Destination_Dir, Pending);
             end if;
          end Scan;
       begin
-         Read_At (File, CD_Offset, Central, Read_Ok);
-         if not Read_Ok then
-            SIO.Close (File);
-            return;
-         end if;
-
          Handled := True;
          Status := Ok;
          Scan (Extract => False);
@@ -849,14 +1145,14 @@ package body Zlib.ZIP_Streaming_Extraction is
 
    exception
       when Storage_Error =>
-         if Opened then
+         if Opened and then SIO.Is_Open (File) then
             SIO.Close (File);
          end if;
          Handled := True;
          Status := Insufficient_Memory;
 
       when others =>
-         if Opened then
+         if Opened and then SIO.Is_Open (File) then
             SIO.Close (File);
          end if;
          Handled := True;
@@ -868,14 +1164,12 @@ package body Zlib.ZIP_Streaming_Extraction is
       Entry_Name   : String;
       Output_Path  : String;
       Password     : String;
-      Extract_Image : not null access function
-        (Archive_Image : Byte_Array;
-         Entry_Name    : String;
-         Password      : String;
-         Status        : out Status_Code) return Byte_Array;
       Handled      : out Boolean;
-      Status       : out Status_Code)
+      Status       : out Status_Code;
+      Paths : Text_Array := [])
    is
+      Map       : aliased Layout;
+      Parts     : constant access Layout := Map'Access;
       File      : SIO.File_Type;
       File_Size : Interfaces.Unsigned_64;
       CD_Offset : Interfaces.Unsigned_64;
@@ -898,32 +1192,25 @@ package body Zlib.ZIP_Streaming_Extraction is
          return;
       end if;
 
-      Zlib.Native_Files.Open (File, SIO.In_File, Archive_Path, Form => "shared=no");
-      File_Size := Interfaces.Unsigned_64 (SIO.Size (File));
+      Open (Map, File, Archive_Path, Paths);
+      File_Size := Map.Total;
       Find_Central_Directory
-        (File, File_Size, CD_Offset, CD_Size, CD_Count, Found);
+        (Parts, File, File_Size, CD_Offset, CD_Size, CD_Count, Found);
       if not Found then
          SIO.Close (File);
          return;
       end if;
 
       declare
-         Central_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Natural (CD_Size) - 1);
+         Central_Store : constant Heap_Bytes.Holder := Directory_Window (CD_Size);
          Central : Byte_Array renames Central_Store.Data.all;
-         Read_Ok : Boolean;
-         Pos     : Natural := 0;
+         State : Window;
+         Pos : Natural;
          Matched : Boolean := False;
          Broken  : Boolean := False;
       begin
-         Read_At (File, CD_Offset, Central, Read_Ok);
-         if not Read_Ok then
-            SIO.Close (File);
-            return;
-         end if;
-
          for I in 1 .. CD_Count loop
-            if Pos + 45 > Central'Last
-              or else U32_At (Central, Pos) /= Central_Signature
+            if not Next_Record (Parts, File, CD_Offset, CD_Size, State, Central, Pos)
             then
                Broken := True;
                exit;
@@ -955,7 +1242,7 @@ package body Zlib.ZIP_Streaming_Extraction is
                   Matched := True;
 
                   Resolve_Sizes
-                    (Central, Name_First + Name_Len, Extra_Len,
+                    (Map, Name_First - 46, Central, Name_First + Name_Len, Extra_Len,
                      Comp_32, Unc_32, Off_32, Comp, Unc, Local_Offset);
 
                   Handled := True;
@@ -964,7 +1251,7 @@ package body Zlib.ZIP_Streaming_Extraction is
                               or else Method = Method_Deflate)
                   then
                      Extract_Member
-                       (File         => File,
+                       (Parts => Parts, File => File,
                         File_Size    => File_Size,
                         Local_Offset => Local_Offset,
                         Method       => Method,
@@ -972,28 +1259,33 @@ package body Zlib.ZIP_Streaming_Extraction is
                         Unc_Size     => Unc,
                         Expected_CRC => CRC,
                         Target_Path  => Output_Path,
+                        Link => Archive_Metadata.Is_Link (Archive_Metadata.ZIP (Central, Pos)),
                         Cancel       => Never_Cancel'Access,
                         Status       => Status);
                   else
                      Extract_Foreign_Member
-                       (File         => File,
+                       (Parts => Parts, File => File,
                         File_Size    => File_Size,
                         Local_Offset => Local_Offset,
                         Method       => Method,
                         Comp_Size    => Comp,
                         Unc_Size     => Unc,
                         Expected_CRC => CRC,
-                        Entry_Name   => Entry_Name,
+                        Central_AES  => Zip_AES.Parse_Extra
+                          (Central, Name_First + Name_Len, Extra_Len),
                         Flags        => Flags,
                         Password     => Password,
                         Target_Path  => Output_Path,
-                        Extract_Image => Extract_Image,
+                        Link => Archive_Metadata.Is_Link (Archive_Metadata.ZIP (Central, Pos)),
+                        Cancel => Never_Cancel'Access,
                         Status       => Status);
+                  end if;
+                  if Status = Ok then
+                     Archive_Metadata.Apply (Output_Path, Archive_Metadata.ZIP (Central, Pos));
                   end if;
                   exit;
                end if;
 
-               Pos := Name_First + Name_Len + Extra_Len + Cmt_Len;
             end;
          end loop;
 
@@ -1016,9 +1308,15 @@ package body Zlib.ZIP_Streaming_Extraction is
 
    exception
       when Storage_Error =>
+         if SIO.Is_Open (File) then
+            SIO.Close (File);
+         end if;
          Handled := True;
          Status := Insufficient_Memory;
       when others =>
+         if SIO.Is_Open (File) then
+            SIO.Close (File);
+         end if;
          Handled := True;
          Status := Unsupported_Method;
    end Extract_Entry_To_File;
@@ -1026,10 +1324,13 @@ package body Zlib.ZIP_Streaming_Extraction is
    function List_Entries
      (Archive_Path : String;
       Handled      : out Boolean;
-      Status       : out Status_Code) return Archive_Entry_Array
+      Status       : out Status_Code;
+      Paths : Text_Array := []) return Archive_Entry_Array
    is
       None      : constant Archive_Entry_Array (1 .. 0) :=
         [others => (others => <>)];
+      Map       : aliased Layout;
+      Parts     : constant access Layout := Map'Access;
       File      : SIO.File_Type;
       File_Size : Interfaces.Unsigned_64;
       CD_Offset : Interfaces.Unsigned_64;
@@ -1046,20 +1347,20 @@ package body Zlib.ZIP_Streaming_Extraction is
          return None;
       end if;
 
-      Zlib.Native_Files.Open (File, SIO.In_File, Archive_Path, Form => "shared=no");
-      File_Size := Interfaces.Unsigned_64 (SIO.Size (File));
+      Open (Map, File, Archive_Path, Paths);
+      File_Size := Map.Total;
       Find_Central_Directory
-        (File, File_Size, CD_Offset, CD_Size, CD_Count, Found);
+        (Parts, File, File_Size, CD_Offset, CD_Size, CD_Count, Found);
       if not Found then
          SIO.Close (File);
          return None;
       end if;
 
       declare
-         Central_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Natural (CD_Size) - 1);
+         Central_Store : constant Heap_Bytes.Holder := Directory_Window (CD_Size);
          Central : Byte_Array renames Central_Store.Data.all;
-         Read_Ok : Boolean;
-         Pos     : Natural := 0;
+         State : Window;
+         Pos : Natural;
          Found_N : Natural := 0;
          Broken  : Boolean := False;
          subtype Entries is Archive_Entry_Array (1 .. CD_Count);
@@ -1067,15 +1368,8 @@ package body Zlib.ZIP_Streaming_Extraction is
          Store : Entry_Storage.Holder;
          Result : Entries renames Store.Data.all;
       begin
-         Read_At (File, CD_Offset, Central, Read_Ok);
-         SIO.Close (File);
-         if not Read_Ok then
-            return None;
-         end if;
-
          for I in 1 .. CD_Count loop
-            if Pos + 45 > Central'Last
-              or else U32_At (Central, Pos) /= Central_Signature
+            if not Next_Record (Parts, File, CD_Offset, CD_Size, State, Central, Pos)
             then
                Broken := True;
                exit;
@@ -1103,7 +1397,7 @@ package body Zlib.ZIP_Streaming_Extraction is
                end loop;
 
                Resolve_Sizes
-                 (Central, Name_First + Name_Len, Extra_Len,
+                 (Map, Name_First - 46, Central, Name_First + Name_Len, Extra_Len,
                   Comp_32, Unc_32, Off_32, Comp, Unc, Local_Offset);
 
                Found_N := Found_N + 1;
@@ -1117,12 +1411,12 @@ package body Zlib.ZIP_Streaming_Extraction is
                   Uncompressed_Size => Unc,
                   Compressed_Size   => Comp,
                   CRC_32            => CRC,
-                  Metadata          => <>);
+                  Metadata          => Archive_Metadata.ZIP (Central, Pos));
 
-               Pos := Name_First + Name_Len + Extra_Len + Cmt_Len;
             end;
          end loop;
 
+         SIO.Close (File);
          Handled := True;
          if Broken then
             --  A damaged directory is reported, not listed in part.
@@ -1135,10 +1429,16 @@ package body Zlib.ZIP_Streaming_Extraction is
 
    exception
       when Storage_Error =>
+         if SIO.Is_Open (File) then
+            SIO.Close (File);
+         end if;
          Handled := True;
          Status := Insufficient_Memory;
          return None;
       when others =>
+         if SIO.Is_Open (File) then
+            SIO.Close (File);
+         end if;
          Handled := True;
          Status := Unsupported_Method;
          return None;

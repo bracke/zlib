@@ -11,6 +11,10 @@ package Zlib.BZip2_Bit_Writer is
 
    type Writer is private;
 
+   procedure Append (W : in out Writer; Source : Writer);
+   procedure Drain (W : in out Writer; Write : not null access procedure (Data : Byte_Array));
+   --  Append unpadded bits and drain complete bytes without losing the partial byte.
+
    procedure Reset (W : out Writer);
    --  Empty W.
    --  @param W the writer to reset

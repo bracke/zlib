@@ -16,6 +16,10 @@
 --  Paths are UTF-8 text, the same as everywhere else in the crate. Failures
 --  raise the Ada.IO_Exceptions exceptions the matching Ada.Directories or
 --  Stream_IO call raises, so callers handle them as before.
+with Interfaces.C_Streams;
+with Ada.Finalization;
+with Ada.Containers.Vectors;
+with System;
 with Ada.Directories;
 with Ada.Streams.Stream_IO;
 with Ada.Calendar;
@@ -45,12 +49,32 @@ package Zlib.Native_Files is
    --  When the file or directory at Path was last modified. Raises Name_Error
    --  when nothing is there, Use_Error when the time cannot be read.
 
+   type Directory_Guard is limited private;
+   procedure Pin (Guard : in out Directory_Guard; Directory_Path : String; Create : Boolean := False);
+   function Child (Guard : Directory_Guard; Name : String) return String;
+   procedure Create_Extraction_Path (Directory_Path : String);
+
+   function Is_Link (Path : String) return Boolean;
+   function Link_Data (Path : String) return Byte_Array;
+   function Create_Link (Guard : Directory_Guard; Path, Target : String) return Boolean;
+   --  Create exclusively. Never replace an existing path or follow its leaf.
+
+   procedure Source_Attributes (Path : String; Item : in out Seven_Zip_Entry_Metadata);
+   --  Add source mode and precision available from the host, without
+   --  following a symbolic link to its referent.
+
    function Is_Owner_Writable (Path : String) return Boolean;
    --  Whether the file or directory at Path may be written by its owner (on
    --  Windows: whether it lacks the read-only attribute). False when missing.
 
-   procedure Set_Modification_Time (Path : String; Unix_Seconds : Long_Long_Integer);
-   --  Give the file or directory at Path the modification (and access) time
+   procedure Set_Permissions (Guard : Directory_Guard; Path : String; Mode : Natural);
+   --  Apply only the low nine Unix access bits. Windows maps a missing
+   --  owner write bit to the read-only attribute.
+
+   procedure Set_Modification_Time
+     (Guard : Directory_Guard; Path : String; Unix_Seconds : Long_Long_Integer; Fraction : Natural := 0);
+   --  Fraction is the number of 100 ns ticks after Unix_Seconds.
+   --  Give the file or directory at Path the modification time
    --  Unix_Seconds, whole seconds since 1970-01-01 UTC. Like
    --  GNAT.OS_Lib.Set_File_Last_Modify_Time_Stamp, a failure is silent. Taken
    --  as seconds, not an OS_Time: GNAT.OS_Lib.GM_Time_Of reads local time,
@@ -78,14 +102,13 @@ package Zlib.Native_Files is
    --  empty file, replacing any that was there. Raises Name_Error or
    --  Use_Error when it cannot be created.
 
-   procedure Create_New
-     (File : in out Ada.Streams.Stream_IO.File_Type;
-      Name : String;
-      Form : String := "shared=no");
-   --  Create the file Name for writing (Out_File) only if nothing is there:
-   --  the check and the creation are one system call (O_CREAT | O_EXCL), so
-   --  an existing file is never opened, truncated or followed. Raises
-   --  Use_Error when something already is at Name or it cannot be created.
+   --  Named spools and sequential archive inputs keep the native handle.
+   --  Wrapping it in Stream_IO allocates a second file control block whose
+   --  partial initialization cannot be unwound by the caller.
+   function Open_Reader (Name : String) return Interfaces.C_Streams.FILEs;
+   function Create_New (Guard : Directory_Guard; Name : String) return Interfaces.C_Streams.FILEs;
+   --  Create exclusively for writing and replay. On failure remove only a
+   --  file created by this call. The caller owns the returned stream.
 
    procedure Create_Directory (Path : String);
    --  Create the directory Path, whose parent must exist. Raises Use_Error
@@ -95,6 +118,9 @@ package Zlib.Native_Files is
    --  Create the directory Path together with every missing ancestor. Nothing
    --  happens when Path already is a directory; Use_Error is raised when it,
    --  or an ancestor, is something else or cannot be created.
+
+   procedure Remove_Temp (Guard : Directory_Guard; Path : String);
+   procedure Publish_Temp (Guard : Directory_Guard; Old_Path, New_Path : String);
 
    procedure Delete_File (Path : String);
    --  Delete the ordinary file Path. Raises Name_Error when it is not an
@@ -151,4 +177,12 @@ package Zlib.Native_Files is
    --  Name_Error when Path is not a directory, Use_Error when it cannot be
    --  read.
 
+private
+   package Handle_Lists is new Ada.Containers.Vectors (Positive, System.Address, System."=");
+   type Directory_Guard is new Ada.Finalization.Limited_Controlled with record
+      Path : Ada.Strings.Unbounded.Unbounded_String;
+      Handles : Handle_Lists.Vector;
+      FD : Integer := -1;
+   end record;
+   overriding procedure Finalize (Guard : in out Directory_Guard);
 end Zlib.Native_Files;

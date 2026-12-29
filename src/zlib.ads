@@ -155,8 +155,12 @@ package Zlib is
       --  IA-64 BCJ executable-code pre-filter.
       Seven_Zip_Filter_RISCV_BCJ,
       --  RISC-V BCJ executable-code pre-filter.
-      Seven_Zip_Filter_Delta);
+      Seven_Zip_Filter_Delta,
       --  Byte-wise Delta pre-filter with distance 1.
+      Seven_Zip_Filter_Swap2,
+      --  Reverse each complete two-byte word.
+      Seven_Zip_Filter_Swap4);
+      --  Reverse each complete four-byte word. Both swaps preserve a partial final word.
    --  Public 7z pre-filter selector for compressed filtered archive writers.
    --  Filters are applied before the terminal compression coder and reversed
    --  after decompression by 7z extractors.
@@ -170,8 +174,10 @@ package Zlib is
       --  LZMA terminal 7z coder.
       Seven_Zip_Codec_LZMA2,
       --  LZMA2 terminal 7z coder.
-      Seven_Zip_Codec_PPMd);
+      Seven_Zip_Codec_PPMd,
       --  PPMd terminal 7z coder.
+      Seven_Zip_Codec_Deflate64);
+      --  Deflate64 terminal coder with a 64 KiB history window.
    --  Public terminal codec selector for compressed filtered 7z writers.
 
    type Seven_Zip_Graph_Method is
@@ -205,8 +211,14 @@ package Zlib is
       --  IA-64 BCJ filter.
       Seven_Zip_Graph_RISCV_BCJ,
       --  RISC-V BCJ filter.
-      Seven_Zip_Graph_BCJ2);
+      Seven_Zip_Graph_BCJ2,
       --  x86 BCJ2 graph coder with four input streams.
+      Seven_Zip_Graph_Deflate64,
+      --  Deflate64 coder for a caller-supplied packed stream.
+      Seven_Zip_Graph_Swap2,
+      --  Two-byte swap filter.
+      Seven_Zip_Graph_Swap4);
+      --  Four-byte swap filter.
    --  Public non-encrypted 7z graph method selector.
 
    type Seven_Zip_Graph_Coder is record
@@ -326,27 +338,237 @@ package Zlib is
    --  @param Status set to Ok on success or a deterministic failure code
    --  @return inflated bytes when Status is Ok; otherwise invalid partial data
 
+   procedure XZ_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Block_Bytes : Natural := Natural'Last; Max_Index_Bytes : Natural := Natural'Last);
+   --  Read XZ sequentially, delivering chunks before block and index verification.
+   --  Limits cover cumulative decoded bytes, decoded block size and index size.
+   --  Reject oversized declared output before decoding a block. Index size
+   --  includes the indicator, count, records, padding and CRC32.
+   --  Clear Continue to stop without reading the remaining blocks or footer.
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
+   --  @param Max_Block_Bytes maximum decoded size of one XZ block
+   --  @param Max_Index_Bytes maximum encoded index size per XZ stream
+
+   function XZ
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code) return Byte_Array;
+   --  Apply a cumulative decoded byte limit across all XZ streams and blocks.
+   --  Return Insufficient_Memory before decoding a block exceeding the limit.
+   --  @param Input source bytes
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Status Ok on success or the failure code
+   --  @return decoded bytes on success or an empty array on failure
+
    function XZ
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
-   --  Decode one complete XZ stream for the supported native layout set:
-   --  one stream, one or more LZMA2 blocks, no check, CRC32, or CRC64 check.
+   --  Decode concatenated XZ streams and optional four-byte stream padding.
+   --  LZMA2 blocks with no check, CRC32, CRC64 and SHA-256 are supported.
    --  Other XZ layouts fail closed with Unsupported_Method or Invalid_Header.
    --  @param Input complete XZ stream
    --  @param Status set to Ok on success or a deterministic failure code
    --  @return decoded bytes when Status is Ok; otherwise empty array
 
+   subtype Compression_Workers is Positive range 1 .. 16;
+   type Stream_Format is (LZ4_Frame, Brotli_Stream, BZip2_Stream, XZ_Stream);
+   --  Explicit compression format. BZip2 and XZ may contain consecutive streams.
+
+   type LZ4_Options is record
+      Linked_Blocks    : Boolean := False;
+      Block_Checksum   : Boolean := True;
+      Content_Checksum : Boolean := False;
+      Content_Size     : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+   end record;
+   --  Content_Size = Unsigned_64'Last omits the field. Otherwise the supplied
+   --  size must equal the bytes read. Linked blocks run serially.
+
+   procedure Deflate_Raw_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Bytes : Byte_Array);
+      Status : out Status_Code; Workers : Compression_Workers := 1; Mode : Compression_Mode := Auto;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null);
+   --  Encode one raw Deflate stream. Each worker receives the preceding
+   --  32 KiB as match history. Non-final blocks end at a sync flush.
+   --  A zero count means EOF. Only the calling task invokes callbacks.
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Write receives consecutive compressed slices in order
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum concurrent jobs, one for serial processing
+   --  @param Mode Deflate block selection policy
+   --  @param Max_Memory_Bytes reserve 8 MiB per configured worker before reading
+   --  @param Cancel optional predicate polled on the caller task before reads and writes
+
+   subtype Brotli_Window_Log is Positive range 10 .. 24;
+
+   type Codec_Limits is record
+      Max_Input_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Block_Bytes : Natural := Natural'Last;
+      Max_Index_Bytes : Natural := Natural'Last;
+   end record;
+   type Codec_Usage is record
+      Input_Bytes, Output_Bytes, Reserved_Bytes, Peak_Reserved_Bytes : Interfaces.Unsigned_64 := 0;
+   end record;
+   procedure Process_Stream
+     (Format : Stream_Format; Encoding : Boolean;
+      Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Limits : Codec_Limits; Usage : out Codec_Usage; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Options : LZ4_Options := (others => <>);
+      Brotli_Window : Brotli_Window_Log := 16; Cancel : access function return Boolean := null;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+   --  Run the callback codecs with cumulative 64-bit input and output limits.
+   --  Reserve codec workspace and queued jobs before reading. Report the
+   --  peak reservation separately from bytes transferred. The reservation
+   --  excludes caller buffers and runtime overhead. Block and index caps
+   --  apply to XZ decoding. Cancel returns Cancelled. Clearing Continue
+   --  returns Ok and stops without validating unread input.
+   --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
+   --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
+   --  @param Format explicit framing and codec selection
+   --  @param Encoding true to compress, false to decompress
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Limits operation quotas, including scratch and worker reservations
+   --  @param Usage transfer counts and workspace reservation in bytes
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum concurrent jobs, one for serial processing
+   --  @param Options LZ4 framing, checksums and block dependency settings
+   --  @param Brotli_Window base-two logarithm of the advertised Brotli window
+   --  @param Cancel optional cancellation predicate
+
+   procedure Compress_Stream
+     (Format : Stream_Format;
+      Read   : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Write  : not null access procedure (Bytes : Byte_Array);
+      Status : out Status_Code; Workers : Compression_Workers := 1;
+      Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+   --  Read up to 64 KiB at a time. Return Count = 0 at EOF. Write consumes
+   --  each chunk synchronously. Workers parallelize independent LZ4 blocks
+   --  and XZ or BZip2 blocks. XZ writes one stream, spilling long indexes
+   --  to temporary storage. Brotli keeps one continuous bit stream.
+   --  Callbacks run on the calling task. Storage_Error maps to Insufficient_Memory.
+   --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
+   --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
+   --  @param Format explicit framing and codec selection
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Write receives consecutive compressed slices in order
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum concurrent jobs, one for serial processing
+   --  @param Options LZ4 framing, checksums and block dependency settings
+   --  @param Brotli_Window base-two logarithm of the advertised Brotli window
+
+   procedure Compress_File
+     (Format : Stream_Format; Input_Path, Output_Path : String;
+      Max_Input_Bytes : Interfaces.Unsigned_64; Status : out Status_Code; Workers : Compression_Workers := 1;
+      Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+   --  Compress with bounded reads and publish the file only on success.
+   --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
+   --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
+   --  @param Format explicit framing and codec selection
+   --  @param Input_Path file to read
+   --  @param Output_Path destination file replaced on successful completion
+   --  @param Max_Input_Bytes cumulative input byte limit
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum concurrent jobs, one for serial processing
+   --  @param Options LZ4 framing, checksums and block dependency settings
+   --  @param Brotli_Window base-two logarithm of the advertised Brotli window
+
+   function LZ4_Compress
+     (Input : Byte_Array; Status : out Status_Code; Options : LZ4_Options := (others => <>);
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0) return Byte_Array;
+   --  Encode a frame with 64 KiB blocks. Independent blocks and block checksums are the defaults.
+   --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
+   --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
+   --  @param Input source bytes
+   --  @param Status Ok on success or the failure code
+   --  @param Options LZ4 framing, checksums and block dependency settings
+   --  @return encoded bytes on success or an empty array on failure
+
+   function Brotli_Compress
+     (Input : Byte_Array; Status : out Status_Code; Brotli_Window : Brotli_Window_Log := 16) return Byte_Array;
+   --  Encode with a window log of 10 through 24, default 16. Use literal
+   --  contexts, backward copies, dictionary words and uncompressed fallback.
+   --  @param Input source bytes
+   --  @param Status Ok on success or the failure code
+   --  @param Brotli_Window base-two logarithm of the advertised Brotli window
+   --  @return encoded bytes on success or an empty array on failure
+
    function LZ4
      (Input            : Byte_Array;
       Status           : out Status_Code;
-      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array;
+      Max_Output_Bytes : Natural := Natural'Last;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0) return Byte_Array;
    --  Decode one complete LZ4 frame in process. Independent and dependent
    --  blocks, optional content size, block checksums, and content checksums
    --  are supported. Each decoded block must fit the declared block limit.
-   --  Empty raw blocks are allowed. Dictionary frames are rejected explicitly.
+   --  Empty raw blocks are allowed. Dictionary IDs require a matching preset.
+   --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
+   --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
    --  @param Input complete LZ4 frame
    --  @param Status set to Ok on success or a deterministic failure code
    --  @param Max_Output_Bytes maximum decoded bytes retained
    --  @return decoded bytes when Status is Ok; otherwise empty array
+
+   procedure LZ4_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+   --  Deliver a block at a time, retaining linked history and verifying the
+   --  content checksum at end of frame. Clear Continue for early termination.
+   --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
+   --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
+
+   procedure Brotli_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code);
+   --  Decode one stream with a bounded history ring. Set Continue to False
+   --  to stop early. Decoded_Size counts delivered bytes including the last callback.
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
+
+   procedure BZip2_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code);
+   --  Deliver CRC-verified blocks. Later stream checksum errors are reported
+   --  after the preceding blocks have been consumed.
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
 
    function Brotli
      (Input            : Byte_Array;
@@ -362,6 +584,40 @@ package Zlib is
    --  fails with Insufficient_Memory
    --  @return decoded bytes when Status is Ok; otherwise empty array
 
+   function LZMA_Alone_Compress (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
+   --  Encode one legacy .lzma stream with a known size, a 64 KiB dictionary
+   --  and no end marker. The header records the original byte count.
+   --  @param Input uncompressed bytes
+   --  @param Status Ok on success or Insufficient_Memory on allocation failure
+   --  @return complete stream on success, otherwise an empty array
+
+   procedure LZMA_Alone_Compress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Bytes : Byte_Array);
+      Status : out Status_Code);
+   --  Encode an unknown-size .lzma stream with a 64 KiB dictionary and an end marker.
+   --  Discard partial output on failure. Callback exceptions other than Storage_Error propagate.
+   --  @param Read fills the supplied slice, returning zero bytes at EOF
+   --  @param Count number of bytes supplied by Read, zero at EOF
+   --  @param Write receives nonempty header and range-coded slices synchronously
+   --  @param Status Ok, Input_File_Error for an excessive count, or Insufficient_Memory
+
+   procedure LZMA_Alone_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Window_Bytes : Natural := Natural'Last);
+   --  Decode a known-size or end-marker LZMA-alone stream using a history ring.
+   --  The effective dictionary must fit Max_Window_Bytes.
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Count number of bytes read, zero at end of input
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
+   --  @param Max_Window_Bytes maximum dictionary size in bytes
+
    function LZMA_Alone
      (Input            : Byte_Array;
       Status           : out Status_Code;
@@ -376,6 +632,24 @@ package Zlib is
    procedure BZip2_File_To_Consumer
      (Input_Path      : String;
       Max_Input_Bytes : Natural;
+      Max_Output_Bytes : Natural;
+      Consumer        : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Decoded_Size    : out Interfaces.Unsigned_64;
+      Status          : out Status_Code);
+   --  Limit both input and decoded output before delivering data.
+   --  @param Input_Path file to read
+   --  @param Max_Input_Bytes cumulative input byte limit
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
+
+   procedure BZip2_File_To_Consumer
+     (Input_Path      : String;
+      Max_Input_Bytes : Natural;
       Consumer        : not null access procedure
         (Bytes    : Byte_Array;
          Continue : in out Boolean);
@@ -383,8 +657,8 @@ package Zlib is
       Status          : out Status_Code);
    --  Decode a complete bzip2 file and deliver decoded bytes to Consumer.
    --  Max_Input_Bytes bounds the compressed file image accepted by this helper.
-   --  The current native bzip2 decoder remains complete-stream internally, but
-   --  this facade centralizes bounded file handling and callback delivery.
+   --  Each verified block is delivered before reading the rest of the stream.
+   --  A later combined CRC failure can follow callbacks. Clear Continue to stop.
    --  @param Input_Path compressed bzip2 input path
    --  @param Max_Input_Bytes maximum compressed bytes to read
    --  @param Consumer callback that receives decoded bytes
@@ -859,6 +1133,24 @@ package Zlib is
    procedure XZ_File_To_Consumer
      (Input_Path      : String;
       Max_Input_Bytes : Natural;
+      Max_Output_Bytes : Natural;
+      Consumer        : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Decoded_Size    : out Interfaces.Unsigned_64;
+      Status          : out Status_Code);
+   --  Limit both input and decoded output before delivering data.
+   --  @param Input_Path file to read
+   --  @param Max_Input_Bytes cumulative input byte limit
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Consumer receives consecutive output slices synchronously
+   --  @param Continue clear to stop without checking the unread suffix
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
+
+   procedure XZ_File_To_Consumer
+     (Input_Path      : String;
+      Max_Input_Bytes : Natural;
       Consumer        : not null access procedure
         (Bytes    : Byte_Array;
          Continue : in out Boolean);
@@ -866,8 +1158,7 @@ package Zlib is
       Status          : out Status_Code);
    --  Decode a complete XZ file and deliver decoded bytes to Consumer.
    --  Max_Input_Bytes bounds the compressed file image accepted by this helper.
-   --  The current native XZ decoder remains complete-stream internally, but
-   --  this facade centralizes bounded file handling and callback delivery.
+   --  Chunks may precede the block check. The index and footer are validated last.
    --  @param Input_Path compressed XZ input path
    --  @param Max_Input_Bytes maximum compressed bytes to read
    --  @param Consumer callback that receives decoded bytes
@@ -883,9 +1174,12 @@ package Zlib is
         (Bytes    : Byte_Array;
          Continue : in out Boolean);
       Decoded_Size      : out Interfaces.Unsigned_64;
-      Status            : out Status_Code);
+      Status            : out Status_Code;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
    --  Decode a complete LZ4 frame and deliver decoded bytes to Consumer.
-   --  Both compressed input and decoded output are bounded before delivery.
+   --  Verify and deliver one block at a time. Final content checks follow delivery.
+   --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
+   --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
    --  @param Input_Path compressed LZ4 input path
    --  @param Max_Input_Bytes maximum compressed bytes to read
    --  @param Max_Output_Bytes maximum decoded bytes to retain
@@ -918,11 +1212,7 @@ package Zlib is
       Max_Input_Bytes : Natural;
       Status          : out Status_Code);
    --  Encode Input_Path as a complete bzip2 stream at Output_Path.
-   --  Max_Input_Bytes bounds the plain input file image accepted by this
-   --  helper. The current native bzip2 encoder remains complete-stream
-   --  internally, but this facade centralizes bounded file handling and
-   --  output publication for callers that should not depend on child
-   --  encoder packages.
+   --  Read bounded chunks, combine block CRCs and publish the staged file on success.
    --  @param Input_Path plain input path
    --  @param Output_Path path that receives bzip2 output
    --  @param Max_Input_Bytes maximum plain bytes to read
@@ -947,11 +1237,8 @@ package Zlib is
       Output_Path     : String;
       Max_Input_Bytes : Natural;
       Status          : out Status_Code);
-   --  Encode Input_Path as the supported native XZ/LZMA2 subset at
-   --  Output_Path. Max_Input_Bytes bounds the plain input file image accepted
-   --  by this helper. The current native XZ encoder remains complete-stream
-   --  internally, but this facade centralizes bounded file handling and
-   --  output publication for callers.
+   --  Write one XZ stream in bounded LZMA2 blocks. Large indexes use a
+   --  temporary file. Publish the staged output after the final footer.
    --  @param Input_Path plain input path
    --  @param Output_Path path that receives XZ output
    --  @param Max_Input_Bytes maximum plain bytes to read
@@ -1096,7 +1383,7 @@ package Zlib is
    --  big-endian DICTID equal to Adler-32(Dictionary). Raw Deflate and gzip
    --  do not use this zlib wrapper mechanism.
    --  @param Input uncompressed bytes
-   --  @param Dictionary preset dictionary bytes advertised by the zlib wrapper
+   --  @param Dictionary preset bytes whose last 32 KiB seed the compression history
    --  @param Mode compression mode or Auto policy
    --  @param Status set to Ok or a deterministic failure code
    --  @return zlib stream when Status is Ok; otherwise empty array
@@ -1324,11 +1611,7 @@ package Zlib is
    --  Encode a file as a deterministic minimal gzip stream using broad
    --  compression Level.
    --
-   --  With no header metadata to emit, this streams the input through
-   --  GZip_File_Streaming instead of reading it into memory, so the input size
-   --  is not bounded by the calling task's stack. The emitted bytes are
-   --  unchanged. Requesting metadata takes the buffered path; see the
-   --  metadata-bearing overloads below.
+   --  Read in bounded chunks and publish the staged file after its trailer.
    --  @param Input_Path path to the uncompressed input file
    --  @param Output_Path path that receives the gzip stream
    --  @param Level broad compression-effort policy
@@ -1341,9 +1624,7 @@ package Zlib is
       Metadata    : GZip_Metadata;
       Status      : out Status_Code);
    --  Encode a file as a gzip stream using broad compression Level and
-   --  optional header metadata. Metadata is emitted through the buffered path,
-   --  which reads the whole input into memory; No_GZip_Metadata streams
-   --  instead and emits the same bytes.
+   --  optional header metadata. Both header and body are streamed.
    --  @param Input_Path path to the uncompressed input file
    --  @param Output_Path path that receives the gzip stream
    --  @param Level broad compression-effort policy
@@ -1370,9 +1651,7 @@ package Zlib is
       Metadata    : GZip_Metadata;
       Status      : out Status_Code);
    --  Encode a file as a gzip stream using Mode and optional header metadata.
-   --  Metadata is emitted through the buffered path, which reads the whole
-   --  input into memory; No_GZip_Metadata streams instead and emits the same
-   --  bytes.
+   --  Stream the header and body and publish the staged file on success.
    --  @param Input_Path path to the uncompressed input file
    --  @param Output_Path path that receives the gzip stream
    --  @param Mode compression mode or Auto policy
@@ -1402,6 +1681,36 @@ package Zlib is
    --  @param Mode Stored, Fixed, Dynamic, or Auto for raw output
    --  @param Status set to Ok on success
    --  @return raw Deflate stream when Status is Ok; otherwise empty array
+
+   type XZ_Check is (XZ_None, XZ_CRC32, XZ_CRC64, XZ_SHA256);
+
+   type XZ_Filter_Kind is (XZ_Delta, XZ_X86, XZ_PPC, XZ_IA64, XZ_ARM, XZ_Thumb, XZ_SPARC, XZ_ARM64, XZ_RISCV);
+   type XZ_Filter is record
+      Kind : XZ_Filter_Kind;
+      Distance : Positive range 1 .. 256 := 1;
+      Start_Offset : Interfaces.Unsigned_32 := 0;
+   end record;
+   type XZ_Filter_Array is array (Positive range <>) of XZ_Filter;
+
+   function XZ_LZMA2
+     (Input : Byte_Array; Filters : XZ_Filter_Array; Check : XZ_Check; Status : out Status_Code) return Byte_Array;
+   --  Apply up to three prefilters before LZMA2. Branch offsets default to zero.
+   --  Delta uses Distance and requires a zero Start_Offset. Branch start
+   --  offsets must align to the instruction size (Thumb and RISC-V 2, IA64 16, x86 1,
+   --  other supported architectures 4). Misalignment returns Unsupported_Method.
+   --  @param Input source bytes
+   --  @param Filters prefilters in encoding order
+   --  @param Check block integrity algorithm
+   --  @param Status Ok on success or the failure code
+   --  @return encoded bytes on success or an empty array on failure
+
+   function XZ_LZMA2
+     (Input : Byte_Array; Check : XZ_Check; Status : out Status_Code) return Byte_Array;
+   --  Write an XZ stream with the selected block integrity check.
+   --  @param Input source bytes
+   --  @param Check block integrity algorithm
+   --  @param Status Ok on success or the failure code
+   --  @return encoded bytes on success or an empty array on failure
 
    function XZ_LZMA2
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array;
@@ -1519,7 +1828,7 @@ package Zlib is
    --  dictionary mechanism through the streaming compression API.
    --  @param Input_Path path to the uncompressed input file
    --  @param Output_Path path that receives zlib-wrapped compressed output
-   --  @param Dictionary preset dictionary bytes advertised by the zlib wrapper
+   --  @param Dictionary preset bytes whose last 32 KiB seed the compression history
    --  @param Mode compression mode or Auto policy
    --  @param Status set to Ok or a deterministic failure code
    procedure GZip_File_Streaming
@@ -1597,6 +1906,78 @@ package Zlib is
    --  @param Status set to Ok, Input_File_Error, Output_File_Error, or a
    --  deterministic compression failure code
 
+   type Archive_Limits is record
+      Max_Input_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Entries : Natural := Natural'Last;
+      Max_Metadata_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Entry_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Temporary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+   end record;
+   --  Operation limits for ZIP, 7z, CAB and RAR. Metadata counts name and metadata
+   --  string bytes. Memory limits include codec and worker reservations.
+   --  Max_Temporary_Bytes limits intermediate writer and extraction spools.
+   --  The pending output file uses the separate entry and output budgets.
+
+   type ZIP_Method is
+     (ZIP_Store, ZIP_Deflate, ZIP_BZip2, ZIP_LZMA, ZIP_Zstandard, ZIP_PPMd,
+      ZIP_Shrink, ZIP_Reduce_1, ZIP_Reduce_2, ZIP_Reduce_3, ZIP_Reduce_4,
+      ZIP_Implode, ZIP_Deflate64, ZIP_XZ, ZIP_Zstandard_Legacy);
+   --  ZIP_Zstandard_Legacy selects the deprecated method number 20 for older readers.
+   --  The four Reduce variants select factors 1 through 4. Implode uses two trees.
+   type ZIP_Method_Array is array (Positive range <>) of ZIP_Method;
+   --  Methods 0, 8, 12, 14, 93 and 98. Deflate uses the Auto policy.
+
+   function ZIP
+     (Input : Byte_Array; Entry_Name : String; Method : ZIP_Method; Status : out Status_Code;
+      Password : String := "") return Byte_Array;
+   --  Write one ZIP32 member with an explicit compression method.
+   --  A nonempty Password encrypts each file with WinZip AES-256 (AE-2).
+   --  @param Password password bytes, or empty for unencrypted output
+   --  @param Input source bytes
+   --  @param Entry_Name safe relative path inside the archive
+   --  @param Method compression method for the file
+   --  @param Status Ok on success or the failure code
+   --  @return encoded bytes on success or an empty array on failure
+
+   procedure ZIP_File
+     (Input_Path, Output_Path, Entry_Name : String; Method : ZIP_Method; Status : out Status_Code;
+      Password : String := "");
+   --  Archive one file with an explicit compression method.
+   --  A nonempty Password encrypts each file with WinZip AES-256 (AE-2).
+   --  @param Password password bytes, or empty for unencrypted output
+   --  @param Input_Path file to read
+   --  @param Output_Path destination file replaced on successful completion
+   --  @param Entry_Name safe relative path inside the archive
+   --  @param Method compression method for the file
+   --  @param Status Ok on success or the failure code
+
+   procedure ZIP_Files
+     (Input_Paths : Text_Array; Output_Path : String; Entry_Names : Text_Array;
+      Status : out Status_Code; Methods : ZIP_Method_Array;
+      Force_ZIP64 : Boolean := False; Directory_Names : Text_Array := [];
+      Workers : Compression_Workers := 1; Limits : Archive_Limits := (others => <>);
+      Cancel : access function return Boolean := null;
+      Password : String := ""; Preserve_POSIX : Boolean := False);
+   --  Preserve_POSIX adds Linux ownership, user xattrs, ACLs and hard-link groups.
+   --  Methods correspond positionally to the files. Directories always use Stored.
+   --  Up to Workers members are prepared in parallel and published in input order.
+   --  Each worker spools its encoded payload beside the staged archive.
+   --  A nonempty Password encrypts each file with WinZip AES-256 (AE-2).
+   --  @param Password password bytes, or empty for unencrypted output
+   --  @param Input_Paths files to read in archive order
+   --  @param Output_Path destination file replaced on successful completion
+   --  @param Entry_Names safe archive names corresponding to Input_Paths
+   --  @param Status Ok on success or the failure code
+   --  @param Methods compression method for each input path
+   --  @param Force_ZIP64 emit ZIP64 records even for small archives
+   --  @param Directory_Names additional directory entries stored without compression
+   --  @param Workers maximum concurrent jobs, one for serial processing
+   --  @param Limits operation quotas, including scratch and worker reservations
+   --  @param Cancel optional cancellation predicate
+   --  @param Preserve_POSIX store Linux numeric ownership, user xattrs, ACLs and hard-link groups
+
    function ZIP
      (Input      : Byte_Array;
       Entry_Name : String;
@@ -1632,11 +2013,14 @@ package Zlib is
       Mode        : Compression_Mode := Auto;
       Force_ZIP64 : Boolean := False;
       Status      : out Status_Code);
-   --  Encode several files as one deterministic ZIP archive. Input_Paths and
+   --  Encode several files as one ZIP archive. Input_Paths and
    --  Entry_Names are parallel arrays and must have the same nonzero length.
-   --  Entry names must be safe relative ZIP paths and distinct. The archive
-   --  uses method 0 Stored or method 8 Deflate with deterministic zero DOS
-   --  timestamps. When Force_ZIP64 is True, ZIP64 local/central extra fields
+   --  Entry names must be safe relative ZIP paths with distinct destinations.
+   --  A file cannot be a parent of another entry. The archive
+   --  uses method 0 Stored or method 8 Deflate. File-based ZIP and 7z writers
+   --  preserve available source modification times and Unix permissions.
+   --  Symbolic links store the target text without reading the referent.
+   --  When Force_ZIP64 is True, ZIP64 local/central extra fields
    --  plus ZIP64 end-of-central-directory records are emitted even for small
    --  test archives; otherwise ZIP32 records are emitted while values fit the
    --  public in-memory/file-size limits of this implementation.
@@ -1655,7 +2039,7 @@ package Zlib is
       Mode            : Compression_Mode := Auto;
       Force_ZIP64     : Boolean := False;
       Status          : out Status_Code);
-   --  Encode several files and directories as one deterministic ZIP archive.
+   --  Encode several files and directories as one ZIP archive.
    --  As the overload above, plus one member per Directory_Names element,
    --  written after the files: a zero-length Stored member named with a
    --  trailing "/" (give the name without it), the UTF-8 name flag (bit 11)
@@ -1689,9 +2073,11 @@ package Zlib is
    --  entries and 0 for 7z entries (whose coder is folder-level, not per file).
    --  Metadata carries format-specific fields the core record has no column for
    --  (owner, mode, timestamps, a header offset, ...) as a ";"-separated
-   --  "key=value" string; it is empty for the ZIP and 7z listers and populated
-   --  by the container readers (ar, cpio, ISO 9660, RAR) whose members carry
-   --  POSIX-style attributes.
+   --  "key=value" string. ZIP and 7z use decimal mtime (Unix seconds),
+   --  ticks (additional 100 ns units), mode (low nine Unix permission bits),
+   --  readonly (1 for read-only) and link (1 for a symbolic link).
+   --  Optional numeric uid and gid accompany a hexadecimal posix record.
+   --  Missing fields are omitted.
 
    type Archive_Entry_Array is array (Positive range <>) of Archive_Entry;
    --  A catalogue of archive members, in stored order.
@@ -1699,8 +2085,11 @@ package Zlib is
    function List_ZIP_Entries
      (Archive_Image : Byte_Array;
       Status        : out Status_Code) return Archive_Entry_Array;
+   --  Empty ZIP archives yield an empty catalogue with status Ok.
    --  Catalogue every member of a ZIP archive from its central directory
-   --  (ZIP32 and ZIP64), without decompressing payloads.
+   --  (ZIP32 and ZIP64), without decompressing payloads. Listing and
+   --  extraction account for a prefix before the first local record.
+   --  The end record and its declared comment must end at the input boundary.
    --  @param Archive_Image complete ZIP archive image
    --  @param Status Ok on success, otherwise a deterministic failure code
    --  @return one Archive_Entry per central-directory record when Status is Ok
@@ -1708,33 +2097,106 @@ package Zlib is
    function List_Seven_Zip_Entries
      (Archive_Image : Byte_Array;
       Status        : out Status_Code) return Archive_Entry_Array;
-   --  Catalogue every member of a .7z archive: decode the header (plain, or
-   --  LZMA/Copy-encoded) and recover each file's name, directory flag,
-   --  uncompressed size and CRC32. Use List_Archive_Entries with Password for
+   --  Validate both header CRCs and catalogue every member of a .7z archive.
+   --  A valid empty 7z yields an empty catalogue with status Ok. Directory
+   --  extraction of an empty ZIP or 7z succeeds without writing files.
+   --  Supply 7z passwords as UTF-8 for both header and payload encryption.
+   --  Return names as UTF-8 strings. Encoded headers can span multiple
+   --  folders and supported coder chains. Stream counts must match the files
+   --  with data. Recover each file's name, directory flag,
+   --  uncompressed size and CRC32. This includes external folder and name streams,
+   --  partial CRC masks and inherited folder checksums. Use List_Archive_Entries with Password for
    --  encrypted 7z headers. Compression is left 0 (7z coders are folder-level,
    --  not per file).
    --  @param Archive_Image complete .7z archive image
    --  @param Status Ok on success, otherwise a deterministic failure code
    --  @return one Archive_Entry per file when Status is Ok
 
+   function Discover_Archive_Volumes
+     (First_Path : String; Status : out Status_Code; Max_Volumes : Positive := 65_536) return Text_Array;
+   --  Find numbered siblings or match .cab siblings by set ID and cabinet index.
+   --  For split ZIP the final .zip path can also be supplied. No archive names are trusted.
+   --  @param First_Path existing first part or final .zip
+   --  @param Status Ok on success, Input_File_Error for a missing required file
+   --  @param Max_Volumes maximum number of paths to return
+   --  @return paths in disk order, empty on failure
+
+   procedure Split_ZIP_File
+     (Archive_Path, Output_Path : String; Volume_Size : Positive; Status : out Status_Code);
+   --  Split a single ZIP or ZIP64 file into sibling .z01, .z02, ... and .zip files.
+   --  Existing outputs are refused. Retain catalogue order, prefixes and ZIP64
+   --  extensible data. A split executable is a set of archive disks.
+   --  @param Archive_Path existing single-volume ZIP
+   --  @param Output_Path new final file with .zip suffix
+   --  @param Volume_Size maximum part size in bytes. Each header and the end records must fit.
+   --  @param Status result of the operation
+
+   function List_ZIP_File_Entries
+     (Volume_Paths : Text_Array; Status : out Status_Code) return Archive_Entry_Array;
+   --  Read the central directory across ordered split or byte-segmented ZIP files.
+   --  The reader uses a bounded record window. The returned list holds all entries.
+   --  @param Volume_Paths all disks from first to last
+   --  @param Status result of the operation
+   --  @return the catalogue, empty on failure
+
+   procedure Extract_ZIP_File_Entry_To_File
+     (Volume_Paths : Text_Array; Entry_Name, Output_Path : String; Status : out Status_Code;
+      Password : String := "");
+   --  Stream one member across disk boundaries.
+   --  @param Volume_Paths all disks from first to last
+   --  @param Entry_Name central directory name
+   --  @param Output_Path destination file
+   --  @param Status result of the operation
+   --  @param Password optional decryption password
+
+   procedure Extract_ZIP_File_To_Directory
+     (Volume_Paths : Text_Array; Destination_Dir : String; Status : out Status_Code;
+      Password : String := ""; Limits : Archive_Limits := (others => <>));
+   --  Extract a complete split ZIP using the usual path and resource checks.
+   --  @param Volume_Paths all disks from first to last
+   --  @param Destination_Dir output directory
+   --  @param Status result of the operation
+   --  @param Password optional decryption password
+   --  @param Limits archive and workspace budgets
+
+   function List_CAB_Entries
+     (Volume_Paths : Text_Array;
+      Status        : out Status_Code; Limits : Archive_Limits := (others => <>)) return Archive_Entry_Array;
+   --  Supply the complete ordered cabinet set. Embedded volume names are never opened.
+   --  @param Volume_Paths paths in cabinet order
+   --  @param Limits archive and workspace budgets
+   --  @param Status Ok on success or the failure code
+   --  @return combined catalogue
+
    function List_CAB_Entries
      (Archive_Image : Byte_Array;
       Status        : out Status_Code) return Archive_Entry_Array;
    --  Catalogue every member of a Microsoft Cabinet (.cab / MSCF) archive,
-   --  without decompressing payloads. Only the single-folder, single-block
-   --  layout with Store or MSZIP compression is supported; other layouts fail
-   --  closed (Unsupported_Method). Compression is 8 for MSZIP members and 0 for
-   --  stored members; the per-file CRC32 is left 0 (a cabinet checksums each
+   --  without decompressing payloads. Store, MSZIP, Quantum and LZX folders can
+   --  span multiple blocks. For split cabinets use Volume_Paths.
+   --  Compression is 0 for Store, 8 for MSZIP, 2 for Quantum and 3 for LZX.
+   --  The per-file CRC32 is left 0 (a cabinet checksums each
    --  data block, not each file).
    --  @param Archive_Image complete .cab archive image
    --  @param Status Ok on success, otherwise a deterministic failure code
    --  @return one Archive_Entry per file when Status is Ok
 
+   procedure Restore_POSIX_Attributes
+     (Destination_Dir : String; Entries : Archive_Entry_Array; Status : out Status_Code);
+   --  On Linux only, apply trusted ownership, POSIX ACLs, user extended
+   --  attributes and hard links after extracting the same archive into a
+   --  private directory. Use the complete catalogue from List_Archive_Entries
+   --  or List_Archive_File_Entries. Ordinary extraction never applies these.
+   --  @param Destination_Dir directory containing the verified files
+   --  @param Entries trusted archive listing for that directory
+   --  @param Status Ok, Unsupported_Method, Invalid_Header or a resource or output failure
+
    function List_Archive_Entries
      (Archive_Image : Byte_Array;
       Password      : String;
       Status        : out Status_Code) return Archive_Entry_Array;
-   --  Auto-detect ZIP or 7z by signature and catalogue every member, without
+   --  Auto-detect ZIP or 7z, including archives with a prepended stub.
+   --  Catalogue every member without
    --  decompressing payloads. Password is used only to decode 7z encrypted
    --  headers; pass "" when not needed.
    --  @param Archive_Image complete ZIP or .7z archive image
@@ -1749,16 +2211,16 @@ package Zlib is
       Password     : String;
       Status       : out Status_Code);
    --  Write one named member of an archive file to Output_Path.
+   --  Restore available timestamps and permissions on a best-effort basis.
+   --  Relative symbolic link targets must stay under the output parent.
    --
-   --  For a ZIP, only that member is read: it is streamed from the archive
-   --  file straight to Output_Path when its method allows, and otherwise
-   --  rebuilt as a single-entry image, so the cost is the member rather than
-   --  the archive.
+   --  ZIP extraction reads the central directory and the selected member.
+   --  Supported ZIP methods stream to a staged file. Encrypted members
+   --  use a temporary compressed stream. AES is verified before decoding.
    --
-   --  For a .7z, the header and the folders the request touches are read
-   --  rather than the archive, whether or not that header is compressed. The
-   --  remaining bound is the folder: a non-solid archive costs one member, a
-   --  solid one costs its whole decompressed content.
+   --  Native 7z extraction reads the header and selected folder. It spools
+   --  the decoded folder beside the destination, then verifies and publishes
+   --  the selected member. Complex graphs spool intermediate streams.
    --
    --  An encrypted member is decrypted with Password whatever its compression
    --  method, and costs that member rather than the archive. A wrong password
@@ -1790,12 +2252,9 @@ package Zlib is
    --  payloads.
    --
    --  A ZIP is catalogued from its central directory alone, and a .7z from its
-   --  signature header, its next header, and the packed stream of an encoded
-   --  header. Either way the cost is proportional to the number of members
-   --  rather than to the archive size, so a large archive can be listed
-   --  without holding it in memory. A ZIP needing a password still reads the
-   --  whole image. Password is used only to decode 7z encrypted headers; pass
-   --  "" when not needed.
+   --  signature and next headers plus any encoded or external metadata streams.
+   --  Both 7z header CRCs are verified. Password is used for encrypted 7z
+   --  metadata. Pass "" when not needed.
    --  @param Archive_Path path to a .zip or .7z file
    --  @param Password archive password, or "" if not needed
    --  @param Status Ok on success, otherwise a deterministic failure code
@@ -1808,8 +2267,8 @@ package Zlib is
       Status       : out Status_Code);
    --  The number of members a ZIP archive file states, read from its end of
    --  central directory record (the ZIP64 record when the archive has one)
-   --  in the file's last 64 KiB or so. The central directory is not walked,
-   --  so the cost does not grow with the archive or its member count.
+   --  using the file tail and ZIP64 locator. A displaced ZIP64 record can
+   --  require scanning backwards through the extensible data in bounded chunks.
    --
    --  The last end record whose comment fits the file and whose central
    --  directory lies before it is the archive's: a "PK 5 6" in a comment or
@@ -1845,21 +2304,52 @@ package Zlib is
    --  @return True when it may be extracted
 
    procedure Extract_Archive_To_Directory
+     (Archive_Image : Byte_Array; Destination_Dir, Password : String;
+      Limits : Archive_Limits; Status : out Status_Code);
+   --  Reject oversized images and catalogues before writing any member.
+   --  A limit violation returns Insufficient_Memory.
+   --  @param Archive_Image source archive bytes
+   --  @param Destination_Dir extraction root
+   --  @param Password decryption password or the empty string
+   --  @param Limits operation quotas, including scratch and worker reservations
+   --  @param Status Ok on success or the failure code
+
+   procedure Extract_Archive_To_Directory
      (Archive_Image   : Byte_Array;
       Destination_Dir : String;
       Password        : String;
       Status          : out Status_Code);
    --  Auto-detect ZIP or 7z, enumerate every member, and write each file under
    --  Destination_Dir (creating subdirectories), recreating directory entries.
+   --  Both image and file directory extraction restore available modification
+   --  times and ordinary Unix permissions where supported. Directories are
+   --  restored after their children. On Windows, modes without owner write
+   --  permission map to read-only. Filesystem metadata updates are best effort.
+   --  Symbolic links require relative targets confined to the extraction tree.
+   --  Confined link chains are allowed in targets. Output paths through
+   --  links and unsafe targets return Unsupported_Method. Modification
+   --  times apply to the link itself when the host supports it.
+   --  Use a private destination to prevent concurrent changes to checked paths.
    --  Entry paths (Entry_Path_Name) are validated as safe relative paths
    --  (Safe_Entry_Path: no absolute, "..", or Windows drive or stream) before
    --  any file is written. An empty Destination_Dir returns Output_File_Error.
-   --  Password is used for
-   --  7z (AES data and encrypted headers); pass "" when not needed.
+   --  Both forms reject duplicate destinations after Entry_Path_Name conversion
+   --  and files used as parent directories. Windows also folds ASCII case.
+   --  Pass Password for encrypted 7z data or headers, otherwise pass "".
    --  @param Archive_Image complete ZIP or .7z archive image
    --  @param Destination_Dir directory to extract into
    --  @param Password archive password, or "" if not encrypted
    --  @param Status Ok on success, otherwise a deterministic failure code
+
+   procedure Extract_Archive_File_To_Directory
+     (Archive_Path, Destination_Dir, Password : String;
+      Limits : Archive_Limits; Status : out Status_Code);
+   --  Apply catalogue limits while preserving seek-based ZIP and 7z reads.
+   --  @param Archive_Path archive file to read
+   --  @param Destination_Dir extraction root
+   --  @param Password decryption password or the empty string
+   --  @param Limits operation quotas, including scratch and worker reservations
+   --  @param Status Ok on success or the failure code
 
    procedure Extract_Archive_File_To_Directory
      (Archive_Path    : String;
@@ -1868,25 +2358,19 @@ package Zlib is
       Status          : out Status_Code);
    --  Read an archive file and Extract_Archive_To_Directory it.
    --
-   --  A ZIP whose members all use Stored or Deflate is streamed: only the
-   --  central directory is read, and each member goes from the archive file
-   --  straight to its output file. Working memory is then a small fixed amount
-   --  independent of the archive size and of the size of any member, so a large
-   --  archive does not need a correspondingly large task stack.
+   --  The seekable ZIP reader holds the directory and streams
+   --  Stored, Shrink, Reduce, Implode, Deflate, Deflate64, BZip2, LZMA, XZ, Zstandard and PPMd8 members to staged
+   --  output. Codec memory depends on block, model and dictionary sizes.
    --
-   --  A member using another method is not streamed, but is rebuilt as a
-   --  single-entry image of its own compressed bytes and decoded from that, so
-   --  it costs that member rather than the archive.
+   --  Native 7z extraction caches the current decoded folder on disk for
+   --  consecutive members. Single-coder folders and linear branch, Swap2, Swap4 and Delta
+   --  filters use bounded chunks, including a leading AES coder before Copy,
+   --  Deflate, Deflate64, BZip2, LZMA, LZMA2 or PPMd. BCJ2 and other supported
+   --  multi-stage graphs spool intermediate streams and merge bounded chunks.
    --
-   --  A .7z is catalogued from its header and then taken one member at a time,
-   --  so it is not read whole either, and a compressed header costs no more
-   --  than a plain one. Each member costs its folder, which is the format's own
-   --  bound: a non-solid archive costs one member, a solid one costs its whole
-   --  decompressed content.
-   --
-   --  An encrypted member is decrypted with Password whatever its compression
-   --  method, and costs that member rather than the archive like any other. A
-   --  wrong password is reported as Invalid_Checksum.
+   --  Encrypted ZIP extraction spools compressed data. Missing credentials
+   --  report Password_Required. Wrong passwords may produce Invalid_Password
+   --  or Invalid_Checksum, depending on the available verification fields.
    --
    --  A member's declared uncompressed size bounds what is written for it. A
    --  streamed ZIP member whose data decodes to more than it declares is
@@ -1926,15 +2410,9 @@ package Zlib is
    --  Extract_Archive_File_To_Directory, stopping early when Cancel answers
    --  True.
    --
-   --  Cancel is polled once before each member is extracted (directory
-   --  entries included), and, while a streamed ZIP member (Stored or Deflate)
-   --  is written, before each 64 KiB chunk of its compressed input is read
-   --  and after each chunk of its output is written, so even one large member
-   --  stops promptly. A member decoded in memory (a 7z member, an encrypted or
-   --  non-Deflate ZIP member, or any member of an archive read whole) is not
-   --  interrupted once begun. An archive read whole polls Cancel once more
-   --  before the file is read. Each poll is one call, so Cancel should be
-   --  cheap, such as reading an atomic flag.
+   --  Poll before members, including directories, and during streamed ZIP
+   --  transfers and 7z folder reads and writes. Image-based fallback decoders
+   --  can finish the current member before the next poll. Keep Cancel cheap.
    --
    --  When Cancel answers True extraction stops and Status is Cancelled.
    --  Members already written stay below Destination_Dir; the member being
@@ -1953,8 +2431,8 @@ package Zlib is
      (Archive_Image : Byte_Array;
       Entry_Name    : String;
       Status        : out Status_Code) return Byte_Array;
-   --  Extract one ZIP entry by name. Stored (method 0) and Deflate (method 8)
-   --  are decoded in-process; other methods are delegated to the codec bridge
+   --  Extract one ZIP entry by name. Methods 0 through 6, 8, 9 and 95
+   --  are decoded directly. Other supported methods use the codec bridge
    --  (Extract_ZIP_External_Entry). Encrypted entries fail closed. The
    --  uncompressed CRC32 is verified.
    --  @param Archive_Image complete ZIP archive image
@@ -1962,13 +2440,36 @@ package Zlib is
    --  @param Status Ok on success, otherwise a deterministic failure code
    --  @return extracted payload when Status is Ok
 
+   procedure Extract_CAB
+     (Volume_Paths : Text_Array; Entry_Name : String;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Status : out Status_Code; Limits : Archive_Limits := (others => <>));
+   --  Read one cabinet member in bounded chunks across cabinet boundaries.
+   --  @param Volume_Paths paths in cabinet order, starting with the first
+   --  @param Entry_Name member to extract
+   --  @param Consumer receives decoded file bytes in order
+   --  @param Continue set False to stop delivery
+   --  @param Status Ok on success or the failure code
+   --  @param Limits archive and workspace budgets
+
+   function Extract_CAB
+     (Volume_Paths : Text_Array;
+      Entry_Name    : String;
+      Status        : out Status_Code; Limits : Archive_Limits := (others => <>)) return Byte_Array;
+   --  Supply the complete ordered cabinet set. Embedded volume names are never opened.
+   --  @param Volume_Paths paths in cabinet order
+   --  @param Limits archive and workspace budgets
+   --  @param Entry_Name member to extract
+   --  @param Status Ok on success or the failure code
+   --  @return decoded file bytes
+
    function Extract_CAB
      (Archive_Image : Byte_Array;
       Entry_Name    : String;
       Status        : out Status_Code) return Byte_Array;
-   --  Extract one .cab member by name, decoding a Store or MSZIP folder in
-   --  process (MSZIP is raw Deflate behind a 'CK' block signature). Layouts
-   --  outside the supported single-folder, single-block set fail closed.
+   --  Extract one .cab member by name, decoding Store, MSZIP, Quantum or LZX in
+   --  process (MSZIP is raw Deflate behind a 'CK' block signature). MSZIP
+   --  retains up to 32 KiB of history between blocks of the same folder.
    --  @param Archive_Image complete .cab archive image
    --  @param Entry_Name member name to extract
    --  @param Status Ok on success, otherwise a deterministic failure code
@@ -2075,18 +2576,62 @@ package Zlib is
    --  @param Status Ok on success, otherwise a deterministic failure code
 
    function List_Rar_File_Entries
+     (Volume_Paths : Text_Array;
+      Status       : out Status_Code; Password : String := "";
+      Limits : Archive_Limits := (others => <>)) return Archive_Entry_Array;
+   --  Supply all RAR volumes in order. Links never access the host filesystem.
+   --  Hard links and copies resolve earlier members. Symbolic links and
+   --  junctions deliver their target names as UTF-8 bytes.
+   --  @param Volume_Paths paths in volume order starting with the first RAR volume
+   --  @param Limits archive input, catalogue, decoded size and workspace budgets
+   --  @param Password password for encrypted headers and payloads
+   --  @param Status Ok on success or the failure code
+   --  @return combined catalogue
+
+   function List_Rar_File_Entries
      (Archive_Path : String;
-      Status       : out Status_Code) return Archive_Entry_Array;
-   --  Catalogue every file header of a RAR 4.x archive by walking its block
+      Status       : out Status_Code; Password : String := "";
+      Limits : Archive_Limits := (others => <>)) return Archive_Entry_Array;
+   --  Catalogue every file header of a RAR 4.x or RAR5 archive by walking its block
    --  chain on disk (marker, headers, End_Of_Archive), reading only the
    --  headers. Compression is 0 for a stored ("Store", method 0x30) member and
    --  the raw RAR method id (0x31..0x35) for a compressed one; CRC_32 is the
    --  header's file CRC. Metadata carries "rar.version", "rar.method", and
-   --  "rar.header_offset", plus "rar.encrypted=1" for an encrypted member. RAR5
-   --  is reported as Unsupported_Method.
-   --  @param Archive_Path path to a RAR 4.x archive file
+   --  "rar.header_offset", plus "rar.encrypted=1" for an encrypted member.
+   --  RAR5 uses its own method numbers and verifies header CRC32 values.
+   --  Redirection metadata includes rar.redirect, rar.directory_target and
+   --  rar.target. Target text is untrusted and occupies the rest of Metadata.
+   --  Supply Password for encrypted RAR 4.x and RAR5 headers. A visible
+   --  catalogue can be listed without decrypting its members. Use Volume_Paths for split archives.
+   --  @param Limits archive input, catalogue, decoded size and workspace budgets
+   --  @param Password UTF-8 password for encrypted headers or file data
+   --  @param Archive_Path path to a RAR 4.x or RAR5 archive file
    --  @param Status Ok on success, otherwise a deterministic failure code
    --  @return one Archive_Entry per file header when Status is Ok
+
+   procedure Extract_Rar_File_Entry
+     (Volume_Paths : Text_Array;
+      Entry_Name   : String;
+      Consumer     : not null access procedure
+        (Bytes    : Byte_Array;
+         Continue : in out Boolean);
+      Status       : out Status_Code; Password : String := "";
+      Max_Temporary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Limits : Archive_Limits := (others => <>);
+      Allow_Unverified : Boolean := False);
+   --  Supply all RAR volumes in order. Links never access the host filesystem.
+   --  Hard links and copies resolve earlier members. Symbolic links and
+   --  junctions deliver their target names as UTF-8 bytes.
+   --  @param Volume_Paths paths in volume order starting with the first RAR volume
+   --  @param Entry_Name member to extract
+   --  @param Consumer receives file bytes or the symbolic link target text
+   --  @param Continue set False to stop delivery
+   --  @param Allow_Unverified accept encrypted data lacking both password check and CRC.
+   --  A wrong password can then yield incorrect bytes with Ok. Available checks always run.
+   --  @param Max_Temporary_Bytes upper bound for encrypted output staged before delivery
+   --  @param Limits archive input, catalogue, decoded size and workspace budgets
+   --  @param Password password for encrypted headers and payloads
+   --  @param Status Ok on success or the failure code
 
    procedure Extract_Rar_File_Entry
      (Archive_Path : String;
@@ -2094,15 +2639,27 @@ package Zlib is
       Consumer     : not null access procedure
         (Bytes    : Byte_Array;
          Continue : in out Boolean);
-      Status       : out Status_Code);
-   --  Stream one named RAR member's bytes to Consumer straight from its data
-   --  area, verifying the header CRC-32 (a mismatch reports Invalid_Checksum).
-   --  Only a stored, unencrypted regular file can be produced; a compressed,
-   --  encrypted, or directory member reports Unsupported_Method, and an unknown
-   --  name reports Invalid_Header. Setting Continue to False stops delivery and
-   --  leaves Status Ok (and skips the checksum), since a caller-requested stop
-   --  is not an error.
-   --  @param Archive_Path path to a RAR 4.x archive file
+      Status       : out Status_Code; Password : String := "";
+      Max_Temporary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Limits : Archive_Limits := (others => <>);
+      Allow_Unverified : Boolean := False);
+   --  Deliver one RAR member to Consumer. Encrypted output is staged in a
+   --  temporary file until password and available CRC checks succeed.
+   --  Supports Store, RAR 4.x LZ and PPMd (unpack versions 29 through 36)
+   --  and RAR5 compression versions 0 and 1, including solid history and Delta,
+   --  E8, E8E9 and ARM filters. Legacy RAR filters include Delta, x86,
+   --  RGB, audio and Itanium. Overlapping ranges apply in stream order.
+   --  File copies and hard links read earlier members. Symbolic links and
+   --  junctions deliver target bytes. Custom VM programs and unsupported
+   --  compression versions return Unsupported_Method. A missing name returns
+   --  Invalid_Header. Continue set to False stops delivery with Ok and
+   --  skips the remaining CRC check for unencrypted data.
+   --  @param Allow_Unverified accept encrypted data lacking both password check and CRC.
+   --  A wrong password can then yield incorrect bytes with Ok. Available checks always run.
+   --  @param Max_Temporary_Bytes upper bound for encrypted output staged before delivery
+   --  @param Limits archive input, catalogue, decoded size and workspace budgets
+   --  @param Password UTF-8 password for encrypted headers or file data
+   --  @param Archive_Path path to a RAR 4.x or RAR5 archive file
    --  @param Entry_Name member name to stream
    --  @param Consumer callback that receives payload byte chunks in order
    --  @param Continue callback flag; set False to stop delivery
@@ -2367,7 +2924,7 @@ package Zlib is
    --  Provide a preset dictionary for a streaming zlib compression session.
    --  The dictionary must be set before input data is compressed.
    --  @param Filter open compression filter before compressed data starts
-   --  @param Dictionary preset dictionary bytes advertised by the zlib wrapper
+   --  @param Dictionary preset bytes whose last 32 KiB seed the compression history
 
    procedure Deflate_Init
      (Filter   : in out Compression_Filter_Type;
@@ -2460,9 +3017,9 @@ package Zlib is
    --  ZIP codec bridge: bzip2 (12), LZMA (14), Zstandard (20/93), and PPMd
    --  (98). BZip2 ZIP creation and unencrypted extraction, ZIP-LZMA
    --  normal-distance creation/extraction, Zstandard ZIP creation and
-   --  unencrypted extraction, and the default-parameter PPMd bridge subset,
-   --  including ZIP64 size metadata, are handled in-process. Encrypted
-   --  entries fail closed with Unsupported_Method.
+   --  unencrypted extraction, and restart and cut-off PPMd8 decoding,
+   --  including ZIP64 size metadata, are handled in-process. Use the
+   --  password-aware extractor for encrypted entries.
    --  @param Method ZIP compression method id
    --  @return True when Extract_ZIP_External_Entry can attempt this method
 
@@ -2484,7 +3041,7 @@ package Zlib is
    --  Extract one ZIP entry for ZIP methods that are outside Deflate. BZip2
    --  entries are decoded in-process when they use classic or ZIP64 size
    --  metadata. ZIP-LZMA entries emitted by this library, Zstandard entries,
-   --  and default-parameter ZIP PPMd entries are also decoded in-process when
+   --  and restart or cut-off ZIP PPMd8 entries are also decoded in-process when
    --  they use classic or ZIP64 size metadata. Traditional PKZIP encryption is
    --  supported for those methods when Password is supplied. WinZip-AES
    --  (method 99) entries are also decrypted when Password is supplied: the
@@ -2596,9 +3153,11 @@ package Zlib is
       Entry_Name : String;
       Status     : out Status_Code) return Byte_Array;
    --  Encode Input as a native .7z archive containing one stored file entry.
+   --  Supply 7z entry names as UTF-8. Writers encode them as UTF-16LE
+   --  including surrogate pairs. Readers compare names without normalization.
    --  This writer is fully in-process and does not invoke a local 7z
    --  executable. This release supports the 7z container with the Copy coder,
-   --  Deflate coder, BZip2 coder, LZMA coder, LZMA2 chunks, and the native
+   --  Deflate, Deflate64, BZip2, LZMA, LZMA2 chunks, and the native
    --  native PPMd writer. Explicit metadata overloads emit supported
    --  modification times and Windows attributes for file entries; the stored
    --  metadata overload also emits header-only directory entries. Solid
@@ -2853,6 +3412,23 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
    --  @return .7z archive image when Status is Ok
 
+   function Seven_Zip_Compress_Graph
+     (Input : Byte_Array;
+      Entry_Name : String;
+      Coders : Seven_Zip_Graph_Coder_Array;
+      Bind_Pairs : Seven_Zip_Bind_Pair_Array;
+      Status : out Status_Code;
+      Metadata : Seven_Zip_Entry_Metadata := No_Seven_Zip_Entry_Metadata) return Byte_Array;
+   --  Execute a connected folder graph in reverse from its single unbound output.
+   --  The writer infers packed stream order, lengths and checksums from the plain bytes.
+   --  @param Input uncompressed entry
+   --  @param Entry_Name archive path
+   --  @param Coders decoder descriptors in folder order
+   --  @param Bind_Pairs zero-based decoder input and output connections
+   --  @param Status Ok on success, Unsupported_Method for invalid graphs, or a codec error
+   --  @param Metadata optional entry metadata, directories ignore the graph
+   --  @return complete archive on success or an empty array
+
    function Seven_Zip_Method_Graph
      (Packed_Data    : Byte_Array;
       Entry_Name     : String;
@@ -2986,7 +3562,9 @@ package Zlib is
    --  Encode several paths as one native .7z archive containing stored file
    --  entries and no-stream directory entries. Input_Paths and Entry_Names
    --  are parallel arrays and must have the same nonzero length, and entry
-   --  names must be distinct. Ordinary files are written in-process as one
+   --  names must identify distinct paths after Entry_Path_Name conversion.
+   --  Only directories may end in a path separator. Files cannot be parents
+   --  of other entries. Ordinary files are written in-process as one
    --  solid 7z Copy-coder folder with one substream per file; compressed
    --  LZMA/LZMA2 and encryption are not emitted by this writer. Supported
    --  source modification times and Windows attributes are preserved when
@@ -2995,6 +3573,26 @@ package Zlib is
    --  @param Output_Path path that receives the .7z archive
    --  @param Entry_Names archive entry names, without NUL characters
    --  @param Status set to Ok on success, otherwise a deterministic failure code
+
+   procedure Seven_Zip_Files
+     (Input_Paths : Text_Array;
+      Output_Path : String;
+      Entry_Names : Text_Array;
+      Codec       : Seven_Zip_Codec_Method;
+      Status      : out Status_Code;
+      Workers     : Compression_Workers := 1; Limits : Archive_Limits := (others => <>);
+      Cancel      : access function return Boolean := null; Preserve_POSIX : Boolean := False);
+   --  Write independent folders in input order. Each worker spools its packed
+   --  output until the ordered merge. The header and catalogue stay in memory.
+   --  @param Input_Paths files to read in archive order
+   --  @param Output_Path destination file replaced on successful completion
+   --  @param Entry_Names safe archive names corresponding to Input_Paths
+   --  @param Codec compression method for each 7z folder
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum concurrent jobs, one for serial processing
+   --  @param Limits operation quotas, including scratch and worker reservations
+   --  @param Cancel optional cancellation predicate checked between batches and before publication
+   --  @param Preserve_POSIX store Linux numeric ownership, user xattrs, ACLs and hard-link groups
 
    procedure Seven_Zip_Deflate_Files
      (Input_Paths : Text_Array;
@@ -3222,7 +3820,7 @@ package Zlib is
    --  Extract one file from a native .7z archive that uses the Copy-coder
    --  layout emitted by Seven_Zip_Stored/Seven_Zip_Stored_Files or the
    --  Deflate layout emitted by Seven_Zip_Deflate/Seven_Zip_Deflate_Files,
-   --  native BZip2 streams, native LZMA streams, native LZMA2
+   --  Deflate64 streams, native BZip2 streams, native LZMA streams, native LZMA2
    --  compressed/uncompressed chunk streams, and the supported native PPMd
    --  extraction subset for empty streams with or without range headers,
    --  repeated-symbol, simple root-symbol, periodic-prefix, stock-7z
@@ -3254,9 +3852,11 @@ package Zlib is
       Entry_Name    : String;
       Status        : out Status_Code) return Byte_Array;
    --  Neutral extractor name. It extracts the supported native Copy-coder,
-   --  Deflate, BZip2, LZMA, LZMA2, supported native PPMd, solid substream,
-   --  BCJ2 graph layouts with supported main-stream pre-coders, and bounded
-   --  supported linear filter-chain layouts recognized by the native 7z extractor, including
+   --  Deflate, Deflate64, BZip2, LZMA, LZMA2, supported native PPMd, solid substream,
+   --  multiple connected BCJ2 merges with supported coders before and after them,
+   --  and linear filter chains.
+   --  The reader resolves external folder and file metadata and partial CRC masks.
+   --  The supported bindings include
    --  standard zero-based, reverse-linear, reordered zero-based, and legacy
    --  one-based linear bind pairs. Broader
    --  unsupported 7z methods fail closed with a non-Ok status.
@@ -3283,7 +3883,7 @@ package Zlib is
       Password   : String;
       Status     : out Status_Code) return Byte_Array;
    --  Encode Input as a one-file .7z whose payload is LZMA-compressed then
-   --  AES-256 (7zAES) encrypted with the given password. The result is read by
+   --  AES-256 (7zAES) encrypted with the given UTF-8 password. The result is read by
    --  stock 7z (and by Extract_Seven_Zip with the password).
    --  @param Input uncompressed file payload
    --  @param Entry_Name archive entry name, without NUL characters
@@ -3326,12 +3926,29 @@ package Zlib is
    --  @param Volume_Size maximum bytes per volume
    --  @param Status Ok on success, otherwise a deterministic failure code
 
+   function List_Seven_Zip_Volumes
+     (Volume_Paths : Text_Array; Password : String; Status : out Status_Code) return Archive_Entry_Array;
+   --  Read the catalogue across volume boundaries.
+   --  @param Volume_Paths all parts in order
+   --  @param Password archive password or empty
+   --  @param Status result of the operation
+   --  @return archive catalogue
+
+   procedure Extract_Seven_Zip_Volumes_To_File
+     (Volume_Paths : Text_Array; Entry_Name, Output_Path, Password : String; Status : out Status_Code);
+   --  Extract a member from an ordered set without joining the volumes.
+   --  @param Volume_Paths all parts in order
+   --  @param Entry_Name archive member name
+   --  @param Output_Path staged destination file
+   --  @param Password archive password or empty
+   --  @param Status result of the operation
+
    function Extract_Seven_Zip_Volumes
      (First_Volume_Path : String;
       Entry_Name        : String;
       Password          : String;
       Status            : out Status_Code) return Byte_Array;
-   --  Join the volumes starting at First_Volume_Path and extract Entry_Name.
+   --  Seek across numbered volumes and return only the selected member.
    --  Pass "" as Password for unencrypted archives.
    --  @param First_Volume_Path path of the first volume (suffix ".001")
    --  @param Entry_Name expected archive entry name
@@ -3371,7 +3988,7 @@ package Zlib is
       Output_Path : String;
       Entry_Name  : String;
       Status      : out Status_Code);
-   --  Extract one file from a supported native Copy-coder, Deflate, BZip2,
+   --  Extract one file from a supported native Copy-coder, Deflate, Deflate64, BZip2,
    --  LZMA, LZMA2, or supported native PPMd .7z archive into Output_Path. This
    --  is the file helper for Extract_Seven_Zip_Stored. Directory entries
    --  create Output_Path as a directory. Missing parent directories for
@@ -3431,6 +4048,12 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
 
 private
+   procedure XZ_Wide_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64;
+      Status : out Status_Code;
+      Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last);
    type Zstd_Context is abstract tagged limited null record;
    type Zstd_Context_Access is access Zstd_Context'Class;
    type Zstd_Dictionary_Set is new Ada.Finalization.Controlled with record
@@ -3498,8 +4121,9 @@ private
    --  700 KiB -- most of a 1 MiB thread stack -- and each block clear 700 KiB.
    for Dynamic_Bit_Buffer'Component_Size use 1;
 
-   type Compression_Scratch is record
-      Block : Byte_Array (1 .. Max_Compress_Block_Size);
+   History_Size : constant := 32_768;
+   type Compression_Scratch (First : Positive) is record
+      Block : Byte_Array (First .. History_Size + Max_Compress_Block_Size);
       Dynamic_Bits : Dynamic_Bit_Buffer;
    end record;
    type Scratch_Access is access Compression_Scratch;
@@ -3509,7 +4133,8 @@ private
    package Scratch_Storage with SPARK_Mode => On is
       type Scratch_Owner is tagged limited private;
       function Data (Owner : Scratch_Owner) return Scratch_Access with SPARK_Mode => Off, Inline;
-      procedure Ensure_Allocated (Owner : in out Scratch_Owner) with SPARK_Mode => Off;
+      procedure Ensure_Allocated (Owner : in out Scratch_Owner; History : Boolean := False)
+        with SPARK_Mode => Off;
       procedure Release (Owner : in out Scratch_Owner) with SPARK_Mode => Off;
    private
       pragma SPARK_Mode (Off);
@@ -3582,6 +4207,7 @@ private
       Level                : Compression_Level := Default_Level;
       Stored_Next          : Stored_Compress_State := Need_Zlib_Header_0;
       Scratch              : Scratch_Storage.Scratch_Owner;
+      History_Count        : Natural range 0 .. History_Size := 0;
       Block_Count          : Natural := 0;
       Data_Index           : Natural := 0;
       Current_Final        : Boolean := False;

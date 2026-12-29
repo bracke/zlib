@@ -10,6 +10,9 @@ is
          when Seven_Zip_Copy =>
             return (ID_Length => 1, ID => [1 => 16#00#], others => <>);
 
+         when Seven_Zip_Deflate64_Method =>
+            return (ID_Length => 3, ID => [16#04#, 16#01#, 16#09#], others => <>);
+
          when Seven_Zip_Deflate_Method =>
             return
               (ID_Length => 3,
@@ -30,6 +33,9 @@ is
 
          when Seven_Zip_LZMA2_Method =>
             return (ID_Length => 1, ID => [1 => 16#21#], others => <>);
+
+         when Swap_Method =>
+            return (ID_Length => 3, ID => [2, 3, Byte (Word_Size (Method))], others => <>);
 
          when Seven_Zip_Delta_Method =>
             return (ID_Length => 1, ID => [1 => 16#03#], others => <>);
@@ -146,11 +152,13 @@ is
                return Unknown_Method_Code;
          end case;
       elsif ID_Length = 3 then
-         if ID (ID'First) = 16#04#
+         if ID (ID'First) = 2 and then ID (ID'First + 1) = 3 and then ID (ID'First + 2) in 2 | 4 then
+            return (if ID (ID'First + 2) = 2 then 19 else 20);
+         elsif ID (ID'First) = 16#04#
            and then ID (ID'First + 1) = 16#01#
-           and then ID (ID'First + 2) = 16#08#
+           and then ID (ID'First + 2) in 16#08# .. 16#09#
          then
-            return 2;
+            return (if ID (ID'First + 2) = 16#08# then 2 else 18);
          elsif ID (ID'First) = 16#04#
            and then ID (ID'First + 1) = 16#02#
            and then ID (ID'First + 2) = 16#02#
@@ -266,6 +274,10 @@ is
             Method := Seven_Zip_PPMd_Method;
          when 17 =>
             Method := Seven_Zip_AES_Method;
+         when 18 =>
+            Method := Seven_Zip_Deflate64_Method;
+         when 19 => Method := Seven_Zip_Swap2_Method;
+         when 20 => Method := Seven_Zip_Swap4_Method;
          when Unknown_Method_Code =>
             return False;
       end case;
@@ -294,6 +306,8 @@ is
             return Seven_Zip_BCJ_IA64_Method;
          when Seven_Zip_Filter_RISCV_BCJ =>
             return Seven_Zip_BCJ_RISCV_Method;
+         when Seven_Zip_Filter_Swap2 => return Seven_Zip_Swap2_Method;
+         when Seven_Zip_Filter_Swap4 => return Seven_Zip_Swap4_Method;
          when Seven_Zip_Filter_Delta =>
             return Seven_Zip_Delta_Method;
       end case;
@@ -304,6 +318,8 @@ is
    is
    begin
       case Codec is
+         when Seven_Zip_Codec_Deflate64 =>
+            return Seven_Zip_Deflate64_Method;
          when Seven_Zip_Codec_Deflate =>
             return Seven_Zip_Deflate_Method;
          when Seven_Zip_Codec_BZip2 =>
@@ -324,6 +340,8 @@ is
       case Method is
          when Seven_Zip_Graph_Copy =>
             return Seven_Zip_Copy;
+         when Seven_Zip_Graph_Deflate64 =>
+            return Seven_Zip_Deflate64_Method;
          when Seven_Zip_Graph_Deflate =>
             return Seven_Zip_Deflate_Method;
          when Seven_Zip_Graph_BZip2 =>
@@ -334,6 +352,8 @@ is
             return Seven_Zip_LZMA2_Method;
          when Seven_Zip_Graph_PPMd =>
             return Seven_Zip_PPMd_Method;
+         when Seven_Zip_Graph_Swap2 => return Seven_Zip_Swap2_Method;
+         when Seven_Zip_Graph_Swap4 => return Seven_Zip_Swap4_Method;
          when Seven_Zip_Graph_Delta =>
             return Seven_Zip_Delta_Method;
          when Seven_Zip_Graph_X86_BCJ =>
@@ -361,9 +381,9 @@ is
      (Method : Seven_Zip_Coder_Method) return Boolean is
    begin
       return Method in Seven_Zip_Copy
-                       | Seven_Zip_Deflate_Method
+                       | Seven_Zip_Deflate_Method | Seven_Zip_Deflate64_Method
                        | Seven_Zip_BZip2_Method
-                       | Seven_Zip_BCJ_X86_Method
+                       | Seven_Zip_BCJ_X86_Method | Swap_Method
                        | Seven_Zip_BCJ_ARM_Method
                        | Seven_Zip_BCJ_ARMT_Method
                        | Seven_Zip_BCJ_ARM64_Method
@@ -389,12 +409,12 @@ is
      (Method : Seven_Zip_Coder_Method) return Boolean is
    begin
       return Method in Seven_Zip_Copy
-                       | Seven_Zip_Deflate_Method
+                       | Seven_Zip_Deflate_Method | Seven_Zip_Deflate64_Method
                        | Seven_Zip_BZip2_Method
                        | Seven_Zip_LZMA_Method
                        | Seven_Zip_LZMA2_Method
                        | Seven_Zip_Delta_Method
-                       | Seven_Zip_BCJ_X86_Method
+                       | Seven_Zip_BCJ_X86_Method | Swap_Method
                        | Seven_Zip_BCJ_ARM_Method
                        | Seven_Zip_BCJ_ARMT_Method
                        | Seven_Zip_BCJ_PPC_Method

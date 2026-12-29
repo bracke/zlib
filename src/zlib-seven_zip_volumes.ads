@@ -24,23 +24,4 @@ package Zlib.Seven_Zip_Volumes is
       Status      : out Status_Code);
    --  Split Archive into Base_Path.001, Base_Path.002, ...
 
-   function Extract
-     (First_Volume_Path : String;
-      Entry_Name        : String;
-      Password          : String;
-      Read_File         : not null access function
-        (Path : String; Status : out Status_Code) return Byte_Array;
-      Extract_Entry     : not null access function
-        (Archive_Image : Byte_Array;
-         Entry_Name    : String;
-         Status        : out Status_Code) return Byte_Array;
-      Extract_Entry_With_Password : not null access function
-        (Archive_Image : Byte_Array;
-         Entry_Name    : String;
-         Password      : String;
-         Status        : out Status_Code) return Byte_Array;
-      Status            : out Status_Code) return Byte_Array;
-   --  Join split volumes, then extract Entry_Name with the selected password
-   --  policy through caller-supplied archive extraction callbacks.
-
 end Zlib.Seven_Zip_Volumes;

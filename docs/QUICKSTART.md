@@ -92,7 +92,10 @@ Decoded : constant Zlib.Byte_Array :=
 
 Brotli streams, such as the table data of a WOFF2 font, use the equivalent
 bounded `Brotli` function. Pass only the bytes of that stream. Extra bytes
-after the last meta-block cause `Invalid_Block_Type`. Legacy LZMA-alone files use the equivalent bounded `LZMA_Alone` and
+after the last meta-block cause `Invalid_Block_Type`. For legacy .lzma output use
+[`LZMA_Alone_Compress`](../examples/lzma_alone_roundtrip.adb) on the complete input.
+For a callback source use `LZMA_Alone_Compress_Stream (Read, Write, Status)`.
+Decode with bounded `LZMA_Alone` or
 `LZMA_Alone_File_To_Consumer` entry points.
 
 Use `Compression_Level` when you want broad effort policy instead of exact block
@@ -277,4 +280,38 @@ implementation details.
   explicit through `GZip_Member_Mode`. Multi-member gzip output is explicit
   through `GZip_Members` and `GZip_File_Members`.
 - ZIP output is explicit through `ZIP`, `ZIP_File`, and `ZIP_Files`; `ZIP_Files`
-  supports multi-entry archives and explicit ZIP64 metadata.
+  supports multi-entry archives and explicit ZIP64 metadata. With a typed
+  compression method, pass `Password => Secret` to encrypt the file contents
+  with WinZip AES-256. Names stay visible. Use a nonempty secret.
+
+To split a ZIP, call `Split_ZIP_File (Source, "out.zip", 65_536, Status)`
+with a new destination. Smaller disks work if each header and the end
+records fit. Include any ZIP64 extension and archive comment when sizing
+the final disk. Check for `Ok` before using the disks.
+Pass ZIP and 7z files with a prepended executable directly to the archive
+helpers. Use UTF-8 for 7z passwords and member names.
+An empty ZIP or 7z lists zero entries and extracts successfully without
+writing files. Reuse the name from the catalogue
+to preserve the exact spelling and Unicode representation.
+
+ZIP and 7z file writers preserve source timestamps, Unix permissions and
+symbolic links where supported. Extract into a fresh private directory.
+Link targets must be relative and stay inside the destination. Link timestamps
+and confined link chains are supported. For trusted backups see
+[optional Linux metadata](API.md#trusted-linux-metadata).
+
+For multipart 7z use `List_Seven_Zip_Volumes` and
+`Extract_Seven_Zip_Volumes_To_File` with the paths in order.
+
+For split ZIP, 7z, RAR or CAB files, use `Discover_Archive_Volumes (First_Path,
+Status)` for numbered siblings or a CAB set, or pass all paths in order as `Volume_Paths`
+using a `Zlib.Text_Array`. Check the status before using the paths. See [archive extraction](API.md) for link handling
+and `Max_Temporary_Bytes` when disk space is limited.
+
+## Writing LZ4, Brotli and XZ
+
+See [codec_writers.adb](../examples/codec_writers.adb) for checked
+round trips, an encrypted BZip2 ZIP member and a bounded `Process_Stream` call. For files, use
+`Zlib.Compress_File (Zlib.XZ_Stream, Source, Target, Max_Input_Bytes, Status)`.
+Check `Status = Zlib.Ok` before using the target. For a compressed TAR
+archive use the [Tarlib adapters](../tar_streams/README.md).

@@ -93,24 +93,69 @@ package body Zlib.ZIP_End_Records is
       File_Size : Interfaces.Unsigned_64;
       Result    : out End_Record)
    is
+      procedure Read (Offset : Interfaces.Unsigned_64; Into : out Byte_Array; Ok : out Boolean) is
+      begin
+         Read_At (File, Offset, Into, Ok);
+      end Read;
+   begin
+      Locate (Read'Access, File_Size, Result);
+   end Locate;
+
+   procedure Locate
+     (Read : not null access procedure (Offset : Interfaces.Unsigned_64; Into : out Byte_Array; Ok : out Boolean);
+      File_Size : Interfaces.Unsigned_64;
+      Result    : out End_Record)
+   is
       Window_Length : constant Interfaces.Unsigned_64 :=
         Interfaces.Unsigned_64'Min (File_Size, Tail_Window);
       --  File position of the window's first byte.
       Start  : constant Interfaces.Unsigned_64 := File_Size - Window_Length;
-      Window_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Natural (Window_Length) - 1);
+      Window_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, Natural'Max (1, Natural (Window_Length)) - 1);
       Window : Byte_Array renames Window_Store.Data.all;
       Ok     : Boolean;
 
-      --  The ZIP64 record the locator before the end record at Window (At)
-      --  points to: in the window where stated, else right before the
-      --  locator (where every writer puts it; a stub in front shifts the
-      --  stated offset), else read where stated. Result.Found stays False
-      --  when there is no valid locator or record.
+      subtype Size is Interfaces.Unsigned_64;
+
+      --  A prepended executable can shift both the directory and the
+      --  ZIP64 record. The variable-size record must end at the locator.
       procedure Read_Zip64 (At_Index : Natural) is
-         Header  : Byte_Array (0 .. Zip64_Length - 1);
-         Shifted : Boolean := False;
+         Header : Byte_Array (0 .. Zip64_Length - 1);
          Locator : Natural;
-         Stated  : Interfaces.Unsigned_64;
+         Stated, Actual, Stop : Size;
+
+         function Matches (Position : Size) return Boolean is
+         begin
+            Read (Position, Header, Ok);
+            return Ok and then U32_At (Header, 0) = Z64_EOCD_Signature
+              and then U64_At (Header, 4) = Stop - Position - 12;
+         end Matches;
+
+         function Find_Shifted return Boolean is
+            Block : constant Heap_Bytes.Holder := Heap_Bytes.Create (0, 65_538);
+            High : Size := Stop - Zip64_Length + 1;
+         begin
+            while High > Stated loop
+               declare
+                  N : constant Natural := Natural (Size'Min (High - Stated, 65_536));
+                  Low : constant Size := High - Size (N);
+               begin
+                  Read (Low, Block.Data (0 .. N + 2), Ok);
+                  if not Ok then
+                     return False;
+                  end if;
+                  for J in reverse 0 .. N - 1 loop
+                     if U32_At (Block.Data.all, J) = Z64_EOCD_Signature
+                       and then Matches (Low + Size (J))
+                     then
+                        Actual := Low + Size (J);
+                        return True;
+                     end if;
+                  end loop;
+                  High := Low;
+               end;
+            end loop;
+            return False;
+         end Find_Shifted;
       begin
          if At_Index < Locator_Length then
             return;
@@ -119,23 +164,13 @@ package body Zlib.ZIP_End_Records is
          if U32_At (Window, Locator) /= Locator_Signature then
             return;
          end if;
+         Stop := Start + Size (Locator);
          Stated := U64_At (Window, Locator + 8);
-         if Stated >= Start
-           and then Stated - Start + Zip64_Length <= Interfaces.Unsigned_64 (Locator)
-           and then U32_At (Window, Natural (Stated - Start)) = Z64_EOCD_Signature
-         then
-            Header := Window (Natural (Stated - Start) .. Natural (Stated - Start) + Zip64_Length - 1);
-         elsif Locator >= Zip64_Length
-           and then U32_At (Window, Locator - Zip64_Length) = Z64_EOCD_Signature
-         then
-            Header := Window (Locator - Zip64_Length .. Locator - 1);
-            Shifted := True;
-         elsif Stated <= File_Size and then File_Size - Stated >= Zip64_Length then
-            Read_At (File, Stated, Header, Ok);
-            if not Ok or else U32_At (Header, 0) /= Z64_EOCD_Signature then
-               return;
-            end if;
-         else
+         if Stop < Zip64_Length or else Stated > Stop - Zip64_Length then
+            return;
+         end if;
+         Actual := Stated;
+         if not Matches (Actual) and then not Find_Shifted then
             return;
          end if;
          declare
@@ -149,7 +184,9 @@ package body Zlib.ZIP_End_Records is
                Capped    => Over,
                CD_Size   => U64_At (Header, 40),
                CD_Offset => U64_At (Header, 48),
-               Shifted   => Shifted);
+               Shifted   => Actual /= Stated,
+               Prefix    => Actual - Stated,
+               Extension => Stop - Actual - Zip64_Length);
          end;
       end Read_Zip64;
    begin
@@ -157,14 +194,16 @@ package body Zlib.ZIP_End_Records is
       if File_Size < Record_Length then
          return;
       end if;
-      Read_At (File, Start, Window, Ok);
+      Read (Start, Window, Ok);
       if not Ok then
          return;
       end if;
 
       for P in reverse Window'First .. Window'Last - (Record_Length - 1) loop
+         --  A stored ZIP inside a 7z also has a plausible prefix. Its
+         --  comment ends before the outer archive's next header.
          if U32_At (Window, P) = EOCD_Signature
-           and then P + Record_Length + Natural (U16_At (Window, P + 20)) <= Window'Length
+           and then P + Record_Length + Natural (U16_At (Window, P + 20)) = Window'Length
          then
             declare
                Count16  : constant Interfaces.Unsigned_16 := U16_At (Window, P + 10);
@@ -190,7 +229,9 @@ package body Zlib.ZIP_End_Records is
                      Capped    => False,
                      CD_Offset => Interfaces.Unsigned_64 (Off32),
                      CD_Size   => Interfaces.Unsigned_64 (Size32),
-                     Shifted   => False);
+                     Shifted   => False,
+                     Prefix    => Position - Size (Off32) - Size (Size32),
+                     Extension => 0);
                   return;
                end if;
             end;

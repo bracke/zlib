@@ -8,7 +8,19 @@ package body Zlib.LZMA_Range_Decoders is
       Status : in out Status_Code) return Interfaces.Unsigned_32
    is
    begin
-      if D.Pos >= Stream'Length then
+      if D.Source /= null then
+         declare
+            B : Byte;
+            Success : Boolean;
+         begin
+            D.Source (B, Success);
+            if not Success then
+               Status := Unexpected_End_Of_Input;
+               return 0;
+            end if;
+            return Interfaces.Unsigned_32 (B);
+         end;
+      elsif D.Pos >= Stream'Length then
          Status := Unexpected_End_Of_Input;
          return 0;
       end if;

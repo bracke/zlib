@@ -9,7 +9,7 @@ array can still exhaust the task stack.
 ## Release measurements
 
 Linux x86-64, GNAT 15.2, 0.1.0-dev, release library with `-O3 -gnatn -gnata`.
-The [78 probe results](stack_usage.csv) include two main sizes, two data
+The [82 probe results](stack_usage.csv) include two main sizes, two data
 patterns, an idle baseline, selected Zstandard levels and three extra
 arena cases. Each row is a separate process.
 
@@ -20,28 +20,33 @@ bytes and zero secondary bytes. The Zstandard level is 3 where applicable.
 
 | Operation | Task before | Task after | Secondary before | Secondary after |
 |---|---:|---:|---:|---:|
-| Deflate | 170,612 | 17,652 | 3,147,584 | 820,672 |
-| Inflate, zlib | 1,050,508 | 13,384 | 2,107,424 | 1,058,832 |
+| Deflate | 170,612 | 17,748 | 3,147,584 | 820,672 |
+| Inflate, zlib | 1,050,508 | 13,432 | 2,107,424 | 1,058,832 |
 | Deflate_Stored (repeating) | 1,050,460 | 4,012 | 1,058,928 | 1,058,928 |
-| Deflate filter | 162,020 | 9,060 | 2,098,992 | 0 |
+| Deflate filter | 162,020 | 9,156 | 2,098,992 | 0 |
 | Inflate filter | 68,812 | 4,012 | 0 | 0 |
-| Zstd compress | 245,708 | 44,164 | 796,896 | 796,896 |
-| Zstd decompress | 200,684 | 69,804 | 1,058,832 | 1,058,832 |
-| Zstd compress into workspace | 240,076 | 38,500 | 32 | 32 |
-| Zstd decompress into workspace | 163,964 | 33,068 | 0 | 0 |
-| Zstd decompress arena (repeating) | 201,996 | 70,956 | 0 | 0 |
+| Zstd compress | 245,708 | 44,212 | 796,896 | 796,896 |
+| Zstd decompress | 200,684 | 69,820 | 1,058,832 | 1,058,832 |
+| Zstd compress into workspace | 240,076 | 38,548 | 32 | 32 |
+| Zstd decompress into workspace | 163,964 | 33,132 | 0 | 0 |
+| Zstd decompress arena (repeating) | 201,996 | 70,988 | 0 | 0 |
 
-On repeating data the 64 KiB and 1 MiB fast Inflate calls used **13,716**
-and **13,804** task bytes respectively. Their secondary peaks rose with the
+On repeating data the 64 KiB and 1 MiB fast Inflate calls used **13,764**
+and **13,852** task bytes respectively. Their secondary peaks rose with the
 returned array. For incremental consumption use `Inflate_Init` and `Translate`
 with bounded caller buffers. Both filters gave the same peaks with whole
 buffers and 4 KiB input and output slices wherever both were tested.
 The Inflate filter stayed within the idle watermark.
 
+The LZMA-alone writer used 4,844 task bytes for both repeating input
+sizes. Its 1 MiB case used 33,584 secondary bytes. The decoder used 15,692
+task bytes and 1,058,832 secondary bytes for the same input.
+
 ## Memory ownership and limits
 
 * Deflate filters own heap storage for the input block and pending bits.
-  The matcher transfers its token allocation to the scorer and emitter.
+  Installing a preset dictionary grows scratch by 32 KiB before input
+  starts. Only the tail is retained. The matcher transfers its token allocation to the scorer and emitter.
   Closing a filter releases its buffers. Scope exit also releases them.
   One-shot wrappers borrow contiguous input as a read-only stream view.
 * Zstandard encoders reuse a single backward writer across literals and
@@ -53,9 +58,10 @@ The Inflate filter stayed within the idle watermark.
   possible. With insufficient free history the arena path can still use
   up to **128 KiB of task stack** for literals plus decoder state and callees.
   The `UNZSTD_ARENA_EXACT` cases decode normal Huffman-coded frames into
-  exactly 65,536, 131,071 and 131,072 bytes. All three measured 69,276 task
+  exactly 65,536, 131,071 and 131,072 bytes. All three measured 69,308 task
   bytes and zero secondary bytes with a fresh 128 KiB history ring.
-* Archive payloads, central directories, file lists and 7z coder tables
+* ZIP file readers scan central records in a heap window of at most
+  196,651 bytes. Returned catalogues, archive payloads and 7z coder tables
   can require substantial heap storage. Controlled holders release these
   buffers on normal and exceptional exits. Whole-member extraction still
   needs memory proportional to member size. Use streaming where available.
@@ -65,14 +71,15 @@ The Inflate filter stayed within the idle watermark.
   A zero secondary reading says nothing about direct heap allocations.
 * Budget parallel workers separately. `src/zlib-zstd_frames.adb` requests
   2 MiB per decoder and 4 MiB per encoder. `src/zlib-zstd_jobs.adb` requests
-  4 MiB per job worker. These are reservations. The probe measures its own
-  task only.
+  4 MiB per job worker. These are reservations. The [worker probe](HEAP_USAGE.md#worker-batches) measures
+  task and secondary stack peaks across the batch. The ZIP, 7z, LZ4, XZ, Deflate and BZip2 batch workers use the runtime's
+  default task stack size. Each batch has at most 16 jobs.
 
 ## Compiler survey
 
-The GNAT 15 release library produced 6,815 records including generated code
-and fuzz helpers. GCC classified 6,414 as static, 356 as dynamic with a
-bound and 45 as dynamic without a reported bound. The [individual frame
+The GNAT 15 release library produced 11,929 records including generated code
+and fuzz helpers. GCC classified 11,345 as static, 507 as dynamic with a
+bound and 77 as dynamic without a reported bound. The [individual frame
 review](DYNAMIC_FRAMES.md) covers all 52 from the preceding survey. See
 [heap usage](HEAP_USAGE.md) for allocation measurements and failure tests.
 
@@ -84,11 +91,11 @@ variable storage. Callers and callees may be active at the same time.
 | Raw_Inflate.Decode | 199,664 | 400 | static |
 | Zstd_Decompress_Arena | 167,520 | 36,480 | static |
 | Compress_With_Header | 161,712 | 8,704 | static |
-| BZip2_Decoder.Run | 154,640 | 3,648 | dynamic |
-| Deflate_File_Streaming_Internal | 154,320 | 1,312 | static |
+| BZip2_Decoder.Run | 154,640 | 3,664 | dynamic |
+| Deflate_File_Streaming_Internal | 154,320 | 1,488 | static |
 | Zstd_Encoder.Encode_Block | 131,168 | 176 | dynamic, bounded |
-| Seven_Zip_Listing.List_From_Parts | 98,848 | 18,176 | dynamic, bounded |
-| ZIP_Streaming_Extraction.Extract_Member | 66,000 | 784 | dynamic, bounded |
+| Seven_Zip_Listing.List_From_Parts | 98,848 | 12,176 | dynamic, bounded |
+| ZIP_Streaming_Extraction.Extract_Member | 66,000 | 912 | dynamic, bounded |
 | Huffman.Clear | 65,568 | 8 | static |
 
 ## Reproduce from the repository root
@@ -99,6 +106,7 @@ The nested build selects release inside the Alire GNAT 15 environment.
 ```sh
 alr exec -- sh -c '
   alr build --release -- --subdirs=stack_audit -j3 -cargs:Ada -fstack-usage -fcallgraph-info=su,da &&
+  grep -E "Build_Profile.*:=.*release" config/zlib_config.gpr &&
   gprbuild -P tools/stack_audit/audit.gpr -p -j3 --subdirs=stack_audit -cargs:Ada -fstack-usage -fcallgraph-info=su,da
 '
 sh tools/stack_audit/frames.sh > /tmp/frames.tsv

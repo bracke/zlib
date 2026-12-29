@@ -6,6 +6,49 @@ on:
   workflow_dispatch:
 
 jobs:
+  linux-resources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: zlib
+      - uses: bracke/project_tools/.github/actions/checkout-ada-siblings@main
+        with:
+          root: zlib
+      - uses: alire-project/setup-alire@v6
+        with:
+          toolchain: gnat_native=15.2.1 gprbuild
+      - name: Check release stack, heap and worker bounds
+        working-directory: zlib
+        run: sh tools/check_resources.sh
+      - name: Test release package in a fresh consumer
+        working-directory: zlib
+        run: sh tools/check_release_consumer.sh candidate
+      - name: Run stack-checked release tests
+        working-directory: zlib/tests
+        run: alr --non-interactive build --release && ./bin/tests
+
+  compressed-tar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: zlib
+      - uses: bracke/project_tools/.github/actions/checkout-ada-siblings@main
+        with:
+          root: zlib/tar_streams
+      - uses: alire-project/setup-alire@v6
+        with:
+          toolchain: gnat_native=15.2.1 gprbuild
+      - name: Exercise all four compressed TAR adapters
+        working-directory: zlib/tar_streams
+        run: |
+          for dep in tarlib hostkit cryptolib; do test -f "../../$dep/alire.toml"; done
+          alr --non-interactive build
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          ./bin/check_tar_streams "$work/sample.tar."
+
   linux-release-check:
     name: Linux release checklist
     runs-on: ubuntu-latest
@@ -65,6 +108,20 @@ jobs:
       - name: Build aggregate release checker
         working-directory: zlib/tools
         run: alr --non-interactive build
+      - name: Check ZIP and 7z file attributes and extraction paths
+        working-directory: zlib
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acl attr zip unzip 7zip xz-utils gzip bzip2 lz4 brotli libarchive-tools zstd
+          sh tools/check_archive_attributes.sh
+      - name: Compare native codecs and archives with reference tools
+        working-directory: zlib
+        run: |
+          mkdir -p "$RUNNER_TEMP/reference"
+          sh tools/build_hwzip.sh "$RUNNER_TEMP/reference"
+          export PATH="$RUNNER_TEMP/reference:$PATH"
+          command -v hwzip
+          sh tools/check_reference_tools.sh
       - name: Check Zstandard compatibility and speed
         working-directory: zlib
         run: |
@@ -119,6 +176,16 @@ jobs:
           alr --non-interactive build
           ./bin/tests.exe
 
+      - name: Check Windows archive links and junctions
+        working-directory: zlib
+        shell: pwsh
+        run: |
+          Push-Location tools
+          alr --non-interactive build -- codec_interop_check.adb
+          if ($LASTEXITCODE) { throw 'Cannot build archive check' }
+          Pop-Location
+          ./tools/check_archive_attributes.ps1
+
   macos-tests:
     # The POSIX file layer on macOS, Intel and Apple silicon alike; the
     # release checklist runs on Linux.
@@ -170,10 +237,10 @@ jobs:
         run: |
           set -euo pipefail
           find . -name alire.toml -not -path "*/alire/*" -print0 |
-            xargs -0 grep -l 'gnat_native = "=15.2.1"' |
-            while read -r manifest; do
-              sed -i '' 's/gnat_native = "=15.2.1"/gnat_native = "=15.3.1"/' "$manifest"
-              echo "pinned 15.3.1 in $manifest"
+            while IFS= read -r -d '' manifest; do
+              if grep -q 'gnat_native = "=15.2.1"' "$manifest"; then
+                sed -i '' 's/gnat_native = "=15.2.1"/gnat_native = "=15.3.1"/' "$manifest"
+              fi
             done
           # GCC otherwise links against the Command Line Tools SDK, whose
           # library stubs name architectures (arm64e.x1) the selected Xcode's
@@ -204,6 +271,12 @@ jobs:
         run: |
           alr --non-interactive build
           ./bin/tests
+
+      - name: Check archive link times, chains and directory replacement
+        working-directory: zlib
+        run: |
+          (cd tools && alr --non-interactive build -- codec_interop_check.adb)
+          sh tools/check_archive_attributes.sh
 
       - name: Check Zstandard on Apple silicon
         if: matrix.os == 'macos-latest'

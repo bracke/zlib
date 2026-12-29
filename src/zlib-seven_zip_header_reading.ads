@@ -25,8 +25,8 @@ package Zlib.Seven_Zip_Header_Reading is
          PPMd_Memory    : Interfaces.Unsigned_32;
          Status         : out Status_Code) return Byte_Array;
       Fetch_Packed  : access function
-        (First : Natural; Last : Natural) return Byte_Array := null;
-      Pack_Pos      : out Natural;
+        (First, Last : Interfaces.Unsigned_64) return Byte_Array := null;
+      Pack_Pos      : out Interfaces.Unsigned_64;
       Status        : out Status_Code) return Byte_Array;
    --  Decode kEncodedHeader into plain kHeader bytes and report the packed
    --  offset so callers can rebuild the logical archive payload prefix.

@@ -8,6 +8,28 @@ Build:
 alr exec -- gprbuild -P tools/tools.gpr
 ```
 
+## Codec interoperability
+
+Run `sh tools/check_reference_tools.sh` to require the Linux CI tool set
+and run the 7z corpus in both directions. The CI selection sets
+`ZLIB_CHECK_RISCV=0`. Use the separate [worker probes](../docs/HEAP_USAGE.md#worker-batches)
+and [codec matrix](../docs/BENCHMARKS.md#cross-codec-matrix) for release measurements.
+
+Run `sh tools/check_codec_interop.sh` after building the tools. It calls
+`codec_interop_check` for deterministic LZ4 and Brotli boundary inputs
+(seed 0x49A383C1), native archive round trips and independent decoding.
+It also checks XZ headers, filter properties, index and footer errors.
+The no-argument tool run injects consumer failures and checks backpressure
+and cancellation after worker batches. The shell checks include stock ZIP
+and 7z writers, solid filters and native writer output read by 7-Zip.
+The ZIP tests use `zipnote` for large central records and HWZip for
+legacy methods when available. Set `LARGE_ARCHIVES=1` for 7z offsets above
+2 GiB and `LARGE_RAR=1` for a 5 GiB dictionary with UnRAR 7 or newer.
+Allow about 8 GiB of RAM for the latter.
+Set `XZ_MATRIX=1` for the full XZ filter order and integrity check sweep.
+See [testing](../docs/TESTING.md#optional-codec-interoperability) for the
+external programs and skipped cases.
+
 ## Zstandard
 
 ```sh

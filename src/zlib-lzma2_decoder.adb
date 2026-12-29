@@ -1,6 +1,6 @@
+with Zlib.Heap_Objects;
 with Zlib.Heap_Bytes;
 with Zlib.LZMA_Range_Decoders;
-with Zlib.LZMA2_Framing;
 
 package body Zlib.LZMA2_Decoder is
    use type Zlib.LZMA2_Framing.Control_Kind;
@@ -34,12 +34,13 @@ package body Zlib.LZMA2_Decoder is
    is
    begin
       Ctx.Dict_Base := Out_Pos;
+      Ctx.Prev := 0;
+      Ctx.Props_Seen := False;
    end Reset_Dictionary;
 
    procedure Reset_State (Ctx : in out Context) is
    begin
       Ctx.State := 0;
-      Ctx.Prev := 0;
       --  Standard LZMA initial reps: 0-based 0 == distance 1 (our 1-based
       --  convention). Only used by an early rep before any normal match.
       Ctx.Rep0 := 1;
@@ -85,7 +86,7 @@ package body Zlib.LZMA2_Decoder is
 
       while Status = Ok and then Out_Pos < Target_Pos loop
          declare
-            Pos_State : constant Natural := Out_Pos mod Pos_States;
+            Pos_State : constant Natural := (Out_Pos - Ctx.Dict_Base) mod Pos_States;
             Match_Bit : constant Natural :=
               Zlib.LZMA_Range_Decoders.Decode_Bit
                 (D, Stream,
@@ -101,7 +102,7 @@ package body Zlib.LZMA2_Decoder is
                declare
                   Context_Index : constant Natural :=
                     Zlib.LZMA_Core.Literal_Context
-                      (Ctx.LC, Ctx.LP, Out_Pos, Ctx.Prev);
+                      (Ctx.LC, Ctx.LP, Out_Pos - Ctx.Dict_Base, Ctx.Prev);
                   Symbol        : Natural := 1;
                begin
                   if Ctx.State >= 7
@@ -213,7 +214,7 @@ package body Zlib.LZMA2_Decoder is
                      end if;
 
                      if Distance = 0
-                       or else Distance > Out_Pos - Ctx.Dict_Base
+                       or else Distance > Natural'Min (Ctx.Window, Out_Pos - Ctx.Dict_Base)
                        or else Len > Target_Pos - Out_Pos
                      then
                         Status := Unsupported_Method;
@@ -243,7 +244,7 @@ package body Zlib.LZMA2_Decoder is
                         exit;
                      end if;
 
-                     if Distance > Out_Pos - Ctx.Dict_Base
+                     if Distance > Natural'Min (Ctx.Window, Out_Pos - Ctx.Dict_Base)
                        or else Len > Target_Pos - Out_Pos
                      then
                         Status := Unsupported_Method;
@@ -272,10 +273,176 @@ package body Zlib.LZMA2_Decoder is
       end if;
    end Decode_Compressed_Chunk;
 
+   procedure Decode_Chunk
+     (Ctx : in out Context; Info : LZMA2_Framing.Control_Info;
+      Payload : Byte_Array; Plain : in out Byte_Array; Used : in out Natural;
+      Length, Window : Natural; Status : out Status_Code)
+   is
+      Start : Natural := Payload'First;
+   begin
+      Ctx.Window := Window;
+      if Info.Reset_Dict then
+         Reset_Dictionary (Ctx, Used);
+      end if;
+      if Info.Kind = LZMA2_Framing.Uncompressed then
+         Plain (Used + 1 .. Used + Length) := Payload;
+         Used := Used + Length;
+         Ctx.Prev := Plain (Used);
+         Ctx.Need_Reset := True;
+         Status := Ok;
+         return;
+      end if;
+      if Ctx.Need_Reset and then not Info.Reset_State then
+         Status := Invalid_Header;
+         return;
+      end if;
+      Ctx.Need_Reset := False;
+      if Info.Reset_State then
+         Reset_State (Ctx);
+      end if;
+      if Info.Need_Props then
+         if not Set_Properties (Ctx, Payload (Start)) then
+            Status := Unsupported_Method;
+            return;
+         end if;
+         Start := Start + 1;
+      elsif not Properties_Seen (Ctx) then
+         Status := Unsupported_Method;
+         return;
+      end if;
+      Status := Ok;
+      Decode_Compressed_Chunk (Ctx, Payload (Start .. Payload'Last), Plain, Used, Length, Status);
+   end Decode_Chunk;
+
+   procedure Decode_Stream
+     (Get : not null access function return Byte;
+      Write : not null access procedure (Data : Byte_Array);
+      Limit : Interfaces.Unsigned_64; Window : Natural; Packed : out Interfaces.Unsigned_64;
+      Size : out Interfaces.Unsigned_64; Status : out Status_Code)
+   is
+      package Framing renames LZMA2_Framing;
+      use type Interfaces.Unsigned_64;
+      First : Boolean := True;
+      Local : Status_Code;
+      Bad_Header, Over_Budget, Unsupported : exception;
+      Payload : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 65_537);
+      History : Heap_Bytes.Holder;
+      Capacity, Used : Natural := 0;
+      package Contexts is new Heap_Objects (Context);
+      Decoder : Contexts.Holder;
+      function Take return Byte is
+         B : constant Byte := Get.all;
+      begin
+         Packed := Packed + 1;
+         return B;
+      end Take;
+      procedure Reserve (Length : Positive; Reset : Boolean) is
+      begin
+         if Reset then
+            Used := 0;
+         elsif Capacity - Used < Length and then Used > Window then
+            --  Position contexts use the low four bits since dictionary reset.
+            declare
+               Drop : constant Natural := (Used - Window) / 16 * 16;
+            begin
+               Used := Used - Drop;
+               History.Data (1 .. Used) := History.Data (Drop + 1 .. Drop + Used);
+            end;
+         end if;
+         if Capacity - Used < Length then
+            declare
+               Old : Heap_Bytes.Holder;
+            begin
+               Old.Data := History.Data;
+               History.Data := null;
+               --  Retain at most the dictionary, one chunk and an alignment
+               --  tail, even when the folder is much larger than its window.
+               declare
+                  Ceiling : constant Natural :=
+                    Natural (Interfaces.Unsigned_64'Min
+                      (Limit, Interfaces.Unsigned_64'Min (Interfaces.Unsigned_64 (Natural'Last),
+                         Interfaces.Unsigned_64 (Window) + 2_097_152 + 15)));
+               begin
+                  Capacity := Natural'Max (Used + Length, Capacity + Natural'Min (Capacity, Ceiling - Capacity));
+               end;
+               Heap_Bytes.Allocate (History, Capacity);
+               if Used > 0 then
+                  History.Data (1 .. Used) := Old.Data (1 .. Used);
+               end if;
+            end;
+         end if;
+      end Reserve;
+   begin
+      Packed := 0;
+      Size := 0;
+      --  Parse chunk sizes before growing the block or allocating output.
+      loop
+         declare
+            Control : constant Byte := Take;
+            Info : constant Framing.Control_Info := Framing.Decode_Control (Control, First);
+            Hi, Lo : Byte;
+            Plain, Encoded : Natural;
+         begin
+            exit when Info.Kind = Framing.End_Marker;
+            if Info.Kind = Framing.Invalid or else (First and then not Info.Reset_Dict) then
+               raise Bad_Header;
+            end if;
+            Hi := Take;
+            Lo := Take;
+            if Info.Kind = Framing.Uncompressed then
+               Plain := Framing.Uncompressed_Size (Hi, Lo);
+               Encoded := Plain;
+            else
+               Plain := Framing.Compressed_Unpacked_Size (Control, Hi, Lo);
+               Hi := Take;
+               Lo := Take;
+               Encoded := Framing.Packed_Size (Hi, Lo) + Boolean'Pos (Info.Need_Props);
+            end if;
+            if Interfaces.Unsigned_64 (Plain) > Limit - Size then
+               raise Over_Budget;
+            end if;
+            Size := Size + Interfaces.Unsigned_64 (Plain);
+            Reserve (Plain, Info.Reset_Dict);
+            for J in 1 .. Encoded loop
+               Payload.Data (J) := Get.all;
+            end loop;
+            Packed := Packed + Interfaces.Unsigned_64 (Encoded);
+            LZMA2_Decoder.Decode_Chunk
+              (Decoder.Data.all, Info, Payload.Data (1 .. Encoded), History.Data.all, Used, Plain, Window, Local);
+            if Local = Insufficient_Memory then
+               raise Over_Budget;
+            elsif Local /= Ok then
+               raise Unsupported;
+            end if;
+            while Plain > 0 loop
+               declare
+                  N : constant Natural := Natural'Min (Plain, 16_384);
+               begin
+                  Write (History.Data (Used - Plain + 1 .. Used - Plain + N));
+                  Plain := Plain - N;
+               end;
+            end loop;
+            First := False;
+         end;
+      end loop;
+      Status := Ok;
+   exception
+      when Over_Budget | Storage_Error => Status := Insufficient_Memory;
+      when Bad_Header => Status := Invalid_Header;
+      when Unsupported => Status := Unsupported_Method;
+   end Decode_Stream;
+
    function Decode
      (Payload   : Byte_Array;
       Plain_Len : Natural;
-      Status    : out Status_Code) return Byte_Array
+      Status    : out Status_Code) return Byte_Array is
+     (Decode (Payload, Plain_Len, Status, Natural'Last));
+
+   function Decode
+     (Payload   : Byte_Array;
+      Plain_Len : Natural;
+      Status    : out Status_Code;
+      Window    : Natural) return Byte_Array
    is
       Empty   : constant Byte_Array (1 .. 0) := [others => 0];
       Plain_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Natural'Max (1, Plain_Len));
@@ -285,115 +452,52 @@ package body Zlib.LZMA2_Decoder is
       First   : Boolean := True;
       Ctx     : Context;
    begin
-      Status := Unsupported_Method;
-      Reset_State (Ctx);
-
       loop
          if Pos > Payload'Last then
             Status := Unexpected_End_Of_Input;
             return Empty;
          end if;
-
          declare
             Control : constant Byte := Payload (Pos);
-            Info    : constant Zlib.LZMA2_Framing.Control_Info :=
-              Zlib.LZMA2_Framing.Decode_Control (Control, First);
+            Info : constant LZMA2_Framing.Control_Info := LZMA2_Framing.Decode_Control (Control, First);
+            Size, Packed : Natural;
          begin
             Pos := Pos + 1;
-            if Info.Kind = Zlib.LZMA2_Framing.End_Marker then
-               exit;
-            end if;
-
-            if Info.Kind = Zlib.LZMA2_Framing.Uncompressed then
-               if Pos + 1 > Payload'Last then
+            exit when Info.Kind = LZMA2_Framing.End_Marker;
+            if Info.Kind = LZMA2_Framing.Invalid then
+               Status := Unsupported_Method;
+               return Empty;
+            elsif First and then not Info.Reset_Dict then
+               Status := Invalid_Header;
+               return Empty;
+            elsif Info.Kind = LZMA2_Framing.Uncompressed then
+               if Pos >= Payload'Last then
                   Status := Unsupported_Method;
                   return Empty;
                end if;
-
-               declare
-                  Chunk_Len : constant Natural :=
-                    Zlib.LZMA2_Framing.Uncompressed_Size
-                      (Payload (Pos), Payload (Pos + 1));
-               begin
-                  Pos := Pos + 2;
-                  if Chunk_Len > Plain_Len - Out_Pos
-                    or else Pos + Chunk_Len - 1 > Payload'Last
-                  then
-                     Status := Unexpected_End_Of_Input;
-                     return Empty;
-                  end if;
-
-                  for I in 1 .. Chunk_Len loop
-                     Plain (Out_Pos + I) := Payload (Pos + I - 1);
-                  end loop;
-                  Out_Pos := Out_Pos + Chunk_Len;
-                  Pos := Pos + Chunk_Len;
-                  if Info.Reset_Dict then
-                     Reset_Dictionary (Ctx, Out_Pos);
-                  end if;
-                  First := False;
-               end;
-            elsif Info.Kind = Zlib.LZMA2_Framing.Compressed then
-               if Pos + 3 + (if Info.Need_Props then 1 else 0) > Payload'Last then
+               Size := LZMA2_Framing.Uncompressed_Size (Payload (Pos), Payload (Pos + 1));
+               Packed := Size;
+               Pos := Pos + 2;
+            else
+               if Payload'Last - Pos < 3 then
                   Status := Unexpected_End_Of_Input;
                   return Empty;
                end if;
-
-               declare
-                  Chunk_Len    : constant Natural :=
-                    Zlib.LZMA2_Framing.Compressed_Unpacked_Size
-                      (Control, Payload (Pos), Payload (Pos + 1));
-                  Packed_Len   : constant Natural :=
-                    Zlib.LZMA2_Framing.Packed_Size
-                      (Payload (Pos + 2), Payload (Pos + 3));
-                  Props        : Byte := 0;
-                  Local_Status : Status_Code := Ok;
-               begin
-                  Pos := Pos + 4;
-
-                  if Info.Reset_Dict then
-                     Reset_Dictionary (Ctx, Out_Pos);
-                  end if;
-
-                  if Info.Reset_State then
-                     Reset_State (Ctx);
-                  end if;
-
-                  if Info.Need_Props then
-                     Props := Payload (Pos);
-                     Pos := Pos + 1;
-                     if not Set_Properties (Ctx, Props) then
-                        Status := Unsupported_Method;
-                        return Empty;
-                     end if;
-                  elsif not Properties_Seen (Ctx) then
-                     Status := Unsupported_Method;
-                     return Empty;
-                  end if;
-
-                  if Chunk_Len > Plain_Len - Out_Pos
-                    or else Pos + Packed_Len - 1 > Payload'Last
-                  then
-                     Status := Unexpected_End_Of_Input;
-                     return Empty;
-                  end if;
-
-                  Decode_Compressed_Chunk
-                    (Ctx, Payload (Pos .. Pos + Packed_Len - 1),
-                     Plain, Out_Pos, Chunk_Len, Local_Status);
-
-                  if Local_Status /= Ok then
-                     Status := Local_Status;
-                     return Empty;
-                  end if;
-
-                  Pos := Pos + Packed_Len;
-                  First := False;
-               end;
-            else
-               Status := Unsupported_Method;
+               Size := LZMA2_Framing.Compressed_Unpacked_Size (Control, Payload (Pos), Payload (Pos + 1));
+               Packed := LZMA2_Framing.Packed_Size (Payload (Pos + 2), Payload (Pos + 3))
+                 + Boolean'Pos (Info.Need_Props);
+               Pos := Pos + 4;
+            end if;
+            if Size > Plain_Len - Out_Pos or else Packed > Payload'Last - Pos + 1 then
+               Status := Unexpected_End_Of_Input;
                return Empty;
             end if;
+            Decode_Chunk (Ctx, Info, Payload (Pos .. Pos + Packed - 1), Plain, Out_Pos, Size, Window, Status);
+            if Status /= Ok then
+               return Empty;
+            end if;
+            Pos := Pos + Packed;
+            First := False;
          end;
       end loop;
 

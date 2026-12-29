@@ -23,6 +23,18 @@ Pass a prepared `Zstd_Workspace` as the first argument of the callback
 decoder for serial, allocation-free reuse. Earlier blocks may be delivered before the last checksum is known.
 See [Zstandard streaming](API.md#zstandard-streaming).
 
+For known-size legacy .lzma output, pass the complete input to
+[`LZMA_Alone_Compress`](API.md#standalone-lzma).
+For unknown input sizes, use `LZMA_Alone_Compress_Stream (Read, Write, Status)`.
+Return a zero count at EOF. The encoder emits an end marker. Discard partial output on failure.
+
+For LZ4, Brotli, BZip2, XZ and LZMA-alone see [callback codecs](API.md#callback-codecs).
+A short read supplies more data. Only a zero count signals EOF. A consumer
+can stop early by clearing `Continue`. Check the final status before trusting
+bytes that arrived ahead of a checksum or end marker. Use `Process_Stream`
+to combine 64-bit cumulative transfer limits, workspace reservations and cancellation. The
+read and consumer callbacks always run on the calling task.
+
 ## Task safety
 
 Streaming inflate is safe for parallel callers when each Ada task uses its own
@@ -53,7 +65,6 @@ Unsupported:
 
 Unsupported wrappers or malformed block types fail deterministically with
 `Zlib_Error`.
-
 
 ## Relationship to one-shot inflate
 
@@ -261,7 +272,10 @@ history only and are never emitted as output. If the zlib header does not set
 
 ## Streaming file APIs
 
-Bounded-memory file helpers are available for consumers that must process files without buffering the complete input or output in memory:
+File-to-file Deflate, gzip and Inflate helpers stage output beside the
+destination. They replace it only on success. Gzip header metadata and
+multiple gzip members use the same bounded buffers. The following
+helpers also expose explicit streaming modes.
 
 ```ada
 Inflate_File_Streaming
