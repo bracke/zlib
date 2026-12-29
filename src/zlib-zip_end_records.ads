@@ -13,6 +13,10 @@ with Interfaces;
 
 package Zlib.ZIP_End_Records is
 
+   function Valid_Tail (Header : Byte_Array; Remaining : Interfaces.Unsigned_64) return Boolean
+     with SPARK_Mode => On;
+   --  After the last member, allow only a complete central directory digital signature.
+
    type End_Record is record
       Found     : Boolean := False;
       --  A valid end record was found; the fields below describe it.

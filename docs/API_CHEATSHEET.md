@@ -109,7 +109,8 @@ synchronization.
 | Warm adjacent blocks | `XZ_Read_Shared` with `Read_Ahead => XZ_Auto_Read_Ahead` |
 | Profile decoding | Pass Observe to `XZ_Read_Ranges` or `XZ_Verify_All` |
 | Compare block filters | `XZ_Analyze_Block` or `XZ_Last_Block` for single-pass counters |
-| Save and reopen an index | `XZ_Save_Index`, `XZ_Load_Index` |
+| Save and reopen an index | `XZ_Save_Index`, `XZ_Load_Index` with a separate sidecar file |
+| Decode with a read callback | Excess counts return `Input_File_Error` for LZ4, Brotli, BZip2 and XZ |
 | Read remote data | `XZ_Open_Index` with `Read_At`, `Size` and optional borrowed tables |
 | Warm a range cache | `XZ_Set_Cache` with FIFO or LRU, then `XZ_Prefetch` |
 | Report all block errors | `XZ_Verify_All` with an open index |

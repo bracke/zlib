@@ -542,6 +542,7 @@ package Zlib is
    --  Reject oversized declared output before decoding a block. Index size
    --  includes the indicator, count, records, padding and CRC32.
    --  Clear Continue to stop delivery. Workers may already have read ahead.
+   --  A read count larger than the requested slice returns Input_File_Error.
    --  @param Workers maximum concurrent block decoders
    --  @param Max_Memory_Bytes combined parallel workspace and index budget
    --  @param Cancel optional predicate polled on the caller task
@@ -719,6 +720,7 @@ package Zlib is
      (Index : in out XZ_Seek_Index; Sidecar : String; Status : out Status_Code; Disk_Backed : Boolean := False;
       Paged : Boolean := False);
    --  Versions 3 through 5 fingerprint the full source with SHA-256. Default loading verifies the fingerprint.
+   --  A sidecar that refers to the open source file returns Invalid_Header without replacing it.
    --  Use Disk_Backed for both save and load to keep block records on disk.
    --  @param Index reusable XZ seek index
    --  @param Sidecar separate path for persistent index metadata
@@ -1103,6 +1105,7 @@ package Zlib is
       Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
    --  Deliver a block at a time, retaining linked history and verifying the
    --  content checksum at end of frame. Clear Continue for early termination.
+   --  A read count larger than the requested slice returns Input_File_Error.
    --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
    --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
    --  @param Read fills the supplied slice and sets Count
@@ -1119,6 +1122,7 @@ package Zlib is
       Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code);
    --  Decode one stream with a bounded history ring. Set Continue to False
    --  to stop early. Decoded_Size counts delivered bytes including the last callback.
+   --  A read count larger than the requested slice returns Input_File_Error.
    --  @param Read fills the supplied slice and sets Count
    --  @param Count number of bytes read, zero at end of input
    --  @param Consumer receives consecutive output slices synchronously
@@ -1133,6 +1137,7 @@ package Zlib is
       Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code);
    --  Deliver CRC-verified blocks. Later stream checksum errors are reported
    --  after the preceding blocks have been consumed.
+   --  A read count larger than the requested slice returns Input_File_Error.
    --  @param Read fills the supplied slice and sets Count
    --  @param Count number of bytes read, zero at end of input
    --  @param Consumer receives consecutive output slices synchronously
@@ -2782,6 +2787,7 @@ package Zlib is
       Directory_Write : access procedure (Data : Byte_Array) := null; Incremental : Boolean := False);
    --  Stage sparse snapshots every Spacing decoded bytes. Publish the
    --  directory file only after validation. Keep it private with its immutable source.
+   --  Using the same file for source and directory returns Invalid_Header.
    --  @param Path XZ source file path
    --  @param Directory private checkpoint file path
    --  @param Spacing decoded bytes between checkpoints
@@ -3674,6 +3680,7 @@ package Zlib is
      (Archive_Path, Destination_Dir, Password : String;
       Limits : Archive_Limits; Status : out Status_Code);
    --  Apply catalogue limits while preserving seek-based ZIP and 7z reads.
+   --  Extra ZIP member records beyond the declared count return Invalid_Header before extraction.
    --  @param Archive_Path archive file to read
    --  @param Destination_Dir extraction root
    --  @param Password decryption password or the empty string
@@ -5377,6 +5384,8 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
 
 private
+   Invalid_Read_Count : exception;
+   procedure Check_Read_Count (Count, Capacity : Natural);
    type XZ_Session_Data;
    type XZ_Session_Access is access XZ_Session_Data;
    type XZ_Session is new Ada.Finalization.Limited_Controlled with record

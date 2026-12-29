@@ -158,10 +158,8 @@ is
       if Pos > Last then
          Poll;
          Read (Chunk, Last);
+         Check_Read_Count (Last, Chunk'Length);
          Received := Received + U64 (Last);
-         if Last > Chunk'Length then
-            raise Bad_Header;
-         end if;
          Pos := 1;
       end if;
       return Pos <= Last;
@@ -625,6 +623,7 @@ begin
 exception
    when Interrupted => Status := Cancelled; Mark;
    when Stopped => Status := Ok; Mark;
+   when Invalid_Read_Count => Status := Input_File_Error; Mark;
    when Bad_Header | Constraint_Error => Status := Invalid_Header; Mark;
    when Bad_Check => Status := Invalid_Checksum; Mark;
    when Unsupported => Status := Unsupported_Method; Mark;

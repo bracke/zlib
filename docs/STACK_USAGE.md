@@ -77,8 +77,8 @@ task bytes and 1,058,832 secondary bytes for the same input.
 
 ## Compiler survey
 
-The GNAT 15 release library produced 12,193 records including generated code
-and fuzz helpers. GCC classified 11,519 as static, 592 as dynamic with a
+The GNAT 15 release library produced 12,241 records including generated code
+and fuzz helpers. GCC classified 11,564 as static, 595 as dynamic with a
 bound and 82 as dynamic without a reported bound. The [individual frame
 review](DYNAMIC_FRAMES.md) covers all 52 from the preceding survey. See
 [heap usage](HEAP_USAGE.md) for allocation measurements and failure tests.

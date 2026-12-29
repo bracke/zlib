@@ -124,6 +124,7 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - convenience wrapper-discriminating inflate through `Inflate_Auto`
 - decoded-size-bounded one-shot inflate through `Inflate_Limited`
 - LZ4 block-size and history checks and single-stream Brotli decoding
+- ZIP directory extraction checks the member count against the central directory before writing files
 - ZIP and 7z directory extraction rejects unsafe paths, duplicate destinations and files used as parents
 - one-shot zlib stored-block output through `Deflate_Stored`
 - one-shot zlib fixed-Huffman output through `Deflate_Fixed`

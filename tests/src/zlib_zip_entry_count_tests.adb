@@ -186,6 +186,43 @@ package body Zlib_ZIP_Entry_Count_Tests is
       end;
    end Test_Listing_Uses_Same_Record;
 
+   procedure Test_Directory_Extent (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Path : constant String := Work_Dir & "/extent.zip";
+      Destination : constant String := Work_Dir & "/incomplete";
+      Members : constant Member_List := [Stored ("a", ""), Stored ("b", "")];
+      Status : Status_Code;
+      procedure Reject (Data : String) is
+         Image : constant Byte_Array (17 .. Data'Length + 16) with Import, Address => Data'Address;
+      begin
+         Write (Path, Data);
+         Extract_Archive_File_To_Directory (Path, Destination, "", Status);
+         Assert (Status = Invalid_Header and then not Ada.Directories.Exists (Destination), "partial ZIP file");
+         Extract_Archive_To_Directory (Image, Destination, "", Status);
+         Assert (Status = Invalid_Header and then not Ada.Directories.Exists (Destination), "partial ZIP image");
+         Assert (List_Archive_File_Entries (Path, "", Status)'Length = 0 and then Status = Invalid_Header,
+                 "partial ZIP listing");
+      end Reject;
+      Data : String := Zip_Of (Members, "");
+   begin
+      Ada.Directories.Create_Path (Work_Dir);
+      Data (Data'Last - 13 .. Data'Last - 10) := U16 (1) & U16 (1);
+      Reject (Data);
+      Reject (Zip64_Of (Members, 1));
+      declare
+         Locals, Central : Unbounded_String;
+         Signature : constant String := "PK" & U16 (16#0505#) & U16 (3) & "abc";
+      begin
+         Build (Members, Locals, Central);
+         Write (Path, To_String (Locals) & To_String (Central) & Signature & "PK" & U16 (16#0605#)
+                & U32 (0) & U16 (2) & U16 (2) & U32 (Length (Central) + Signature'Length)
+                & U32 (Length (Locals)) & U16 (0));
+         Assert (List_Archive_File_Entries (Path, "", Status)'Length = 2 and then Status = Ok,
+                 "allow one complete digital signature record");
+      end;
+      Ada.Directories.Delete_File (Path);
+   end Test_Directory_Extent;
+
    overriding function Name (T : Test_Case) return AUnit.Message_String is
       pragma Unreferenced (T);
    begin
@@ -195,6 +232,7 @@ package body Zlib_ZIP_Entry_Count_Tests is
    overriding procedure Register_Tests (T : in out Test_Case) is
       use AUnit.Test_Cases.Registration;
    begin
+      Register_Routine (T, Test_Directory_Extent'Access, "reject uncounted ZIP members before extraction");
       Register_Routine (T, Test_Counts_From_End_Record'Access, "counts members from the end record");
       Register_Routine (T, Test_Listing_Uses_Same_Record'Access, "listing locates the same end record");
    end Register_Tests;

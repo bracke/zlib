@@ -25,6 +25,11 @@ and a 4,224-byte save helper. Saved reads use a bounded 4,992-byte frame
 and an 8,416-byte source fingerprint helper. Both keep snapshot and
 decoder arenas on the heap.
 
+On Linux x86-64, GNAT 15.2 reports 1,104 static bytes for the open-file identity
+check and 16 static bytes for the ZIP directory tail predicate. The POSIX check
+uses `Join_Strings` for the NUL-terminated destination path. The path length
+does not increase its task-stack frame.
+
 Six records from the earlier review appeared with
 the callback codecs and parallel archive writers.
 

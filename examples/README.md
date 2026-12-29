@@ -10,7 +10,8 @@ checks the selected settings by round trip and demonstrates push encoding,
 switching from adaptive worker and rate tuning to explicit settings after a flush, sharing one index with sized blocks, ending a padded stream and decoding, then reads across two concatenated XZ streams
 with two workers under a 4 MiB memory limit. It prefetches both blocks into an LRU cache while issuing a shared read with adaptive read-ahead,
 verifies one block and drains a reusable decoder through 13-byte output slices. It also checks input and output limits with
-`Process_Stream`. It uses only the public root package. For encrypted ZIP files, the
+`Process_Stream`. Its read callback caps each transfer at the requested slice length.
+It checks both accepted input and delivered output. It uses only the public root package. For encrypted ZIP files, the
 seekable reader stages decrypted compressed bytes on disk. Set
 `Archive_Limits.Max_Temporary_Bytes` when extracting to a directory.
 

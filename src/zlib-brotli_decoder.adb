@@ -113,9 +113,7 @@ package body Zlib.Brotli_Decoder is
             return Position <= Input'Last;
          elsif Position > Last then
             Read (Chunk, Last);
-            if Last > Chunk'Length then
-               raise Format_Error;
-            end if;
+            Check_Read_Count (Last, Chunk'Length);
             Position := 1;
          end if;
          return Position <= Last;
@@ -808,6 +806,9 @@ package body Zlib.Brotli_Decoder is
       end if;
       return Store.Data (0 .. Natural (Length) - 1);
    exception
+      when Invalid_Read_Count =>
+         Status := Input_File_Error;
+         return Empty;
       when Stopped => return Empty;
       when Truncated =>
          Status := Unexpected_End_Of_Input;

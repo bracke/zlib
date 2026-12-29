@@ -94,6 +94,13 @@ with Zlib.Heap_Bytes;
 
 package body Zlib is
 
+   procedure Check_Read_Count (Count, Capacity : Natural) is
+   begin
+      if Count > Capacity then
+         raise Invalid_Read_Count;
+      end if;
+   end Check_Read_Count;
+
    use type Ada.Exceptions.Exception_Id;
    use type Interfaces.Unsigned_16;
    use type Interfaces.Unsigned_32;
@@ -4914,7 +4921,7 @@ package body Zlib is
    function ZIP_Find_Central
      (Archive  : Byte_Array;
       CD_First : out Natural;
-      CD_Count : out Natural; Base : access Natural := null) return Boolean;
+      CD_Count : out Natural; Base : access Natural := null; CD_End : access Natural := null) return Boolean;
 
    type ZIP_Entry_Lookup is (ZIP_Entry_Found, ZIP_Entry_Absent, ZIP_Entry_Damaged);
    --  What a search of a ZIP's central directory for one member found: the
@@ -6662,7 +6669,7 @@ package body Zlib is
    function ZIP_Find_Central
      (Archive  : Byte_Array;
       CD_First : out Natural;
-      CD_Count : out Natural; Base : access Natural := null) return Boolean
+      CD_Count : out Natural; Base : access Natural := null; CD_End : access Natural := null) return Boolean
    is
       subtype Size is Interfaces.Unsigned_64;
       Length : constant Size := Archive'Length;
@@ -6690,6 +6697,9 @@ package body Zlib is
       end if;
       CD_Count := Located.Count;
       CD_First := Archive'First + Natural (Located.Prefix + Located.CD_Offset);
+      if CD_End /= null then
+         CD_End.all := CD_First + Natural (Located.CD_Size);
+      end if;
       if Base /= null then
          Base.all := Archive'First + Natural (Located.Prefix);
       end if;
@@ -6698,103 +6708,7 @@ package body Zlib is
 
    function List_ZIP_Entries
      (Archive_Image : Byte_Array;
-      Status        : out Status_Code) return Archive_Entry_Array
-   is
-      No       : constant Archive_Entry_Array (1 .. 0) :=
-        [others => (others => <>)];
-      CD_First : Natural := 0;
-      CD_Count : Natural := 0;
-   begin
-      Status := Invalid_Header;
-      if not ZIP_Find_Central (Archive_Image, CD_First, CD_Count)
-        or else CD_Count > Archive_Image'Length / 46
-      then
-         return No;
-      end if;
-
-      declare
-         subtype Entries is Archive_Entry_Array (1 .. CD_Count);
-         package Entry_Storage is new Heap_Objects (Entries);
-         Store : Entry_Storage.Holder;
-         Result : Entries renames Store.Data.all;
-         Pos    : Natural := CD_First;
-      begin
-         for I in 1 .. CD_Count loop
-            if Pos < Archive_Image'First
-              or else Pos + 45 > Archive_Image'Last
-              or else ZIP_U32_At (Archive_Image, Pos) /= 16#0201_4B50#
-            then
-               return No;
-            end if;
-            declare
-               Method   : constant Interfaces.Unsigned_16 :=
-                 ZIP_U16_At (Archive_Image, Pos + 10);
-               Crc      : constant Interfaces.Unsigned_32 :=
-                 ZIP_U32_At (Archive_Image, Pos + 16);
-               Comp_32  : constant Interfaces.Unsigned_32 :=
-                 ZIP_U32_At (Archive_Image, Pos + 20);
-               Unc_32   : constant Interfaces.Unsigned_32 :=
-                 ZIP_U32_At (Archive_Image, Pos + 24);
-               Name_Len : constant Natural :=
-                 Natural (ZIP_U16_At (Archive_Image, Pos + 28));
-               Extra_Len : constant Natural :=
-                 Natural (ZIP_U16_At (Archive_Image, Pos + 30));
-               Cmt_Len  : constant Natural :=
-                 Natural (ZIP_U16_At (Archive_Image, Pos + 32));
-               Off_32   : constant Interfaces.Unsigned_32 :=
-                 ZIP_U32_At (Archive_Image, Pos + 42);
-               Name_First : constant Natural := Pos + 46;
-               Comp, Unc, Off : Interfaces.Unsigned_64 := 0;
-            begin
-               if Name_First + Name_Len + Extra_Len + Cmt_Len - 1 >
-                    Archive_Image'Last
-               then
-                  return No;
-               end if;
-               if not Resolve_ZIP64_Central_Fields
-                 (Archive_Image, Name_First + Name_Len, Extra_Len,
-                  Comp_32, Unc_32, Off_32, Comp, Unc, Off)
-               then
-                  Comp := Interfaces.Unsigned_64 (Comp_32);
-                  Unc  := Interfaces.Unsigned_64 (Unc_32);
-               end if;
-               declare
-                  subtype Name_Buffer is String (1 .. Name_Len);
-                  package Name_Storage is new Heap_Objects (Name_Buffer);
-                  Text : Name_Storage.Holder;
-                  Name_Str : Name_Buffer renames Text.Data.all;
-               begin
-                  for J in 1 .. Name_Len loop
-                     Name_Str (J) :=
-                       Character'Val
-                         (Natural (Archive_Image (Name_First + J - 1)));
-                  end loop;
-                  Result (I) :=
-                    (Name              =>
-                       US.To_Unbounded_String (Name_Str),
-                     Is_Directory      =>
-                       Name_Len > 0 and then Name_Str (Name_Len) = '/',
-                     Compression       => Method,
-                     Uncompressed_Size => Unc,
-                     Compressed_Size   => Comp,
-                     CRC_32            => Crc,
-                     Metadata          => Archive_Metadata.ZIP (Archive_Image, Pos));
-               end;
-               Pos := Name_First + Name_Len + Extra_Len + Cmt_Len;
-            end;
-         end loop;
-         Status := Ok;
-         return Result;
-      end;
-   exception
-      --  A memory limit is not a data, method or file error.
-      when Storage_Error =>
-         Status := Insufficient_Memory;
-         return No;
-      when others =>
-         Status := Invalid_Header;
-         return No;
-   end List_ZIP_Entries;
+      Status        : out Status_Code) return Archive_Entry_Array is separate;
 
    function Extract_Checked
      (Archive_Image : Byte_Array;
@@ -14131,98 +14045,7 @@ package body Zlib is
      (Archive_Path : String;
       Password     : String;
       Handled      : out Boolean;
-      Status       : out Status_Code; Paths : Text_Array := []) return Archive_Entry_Array
-   is
-      No   : constant Archive_Entry_Array (1 .. 0) :=
-        [others => (others => <>)];
-      File : SIO.File_Type;
-
-      Map : aliased Archive_Parts.Layout;
-      function Read_Region (First, Last : File_Pos) return Byte_Array is
-        (Read_Seven_Zip_Range (Map'Access, File, First, Last));
-
-   begin
-      Handled := False;
-      Status := Unsupported_Method;
-
-      if not Zlib.Native_Files.Exists (Archive_Path) then
-         return No;
-      end if;
-
-      Archive_Parts.Open (Map, File, Archive_Path, Paths);
-
-      declare
-         File_Size : constant File_Pos := Map.Total;
-      begin
-         if File_Size < 32 then
-            SIO.Close (File);
-            return No;
-         end if;
-
-         declare
-            F : constant Natural := Seven_Zip_Start (Read_Region'Access, File_Size);
-            Base : constant File_Pos := File_Pos (F) + 32;
-            Signature : constant Byte_Array :=
-              (if F = Natural'Last then [] else Read_Region (File_Pos (F), Base - 1));
-         begin
-            if Signature'Length /= 32 then
-               SIO.Close (File);
-               return No;
-            end if;
-
-            Status := Seven_Zip_Container.Validate_Start (Signature);
-            if Status /= Ok then
-               Handled := True;
-               SIO.Close (File);
-               return No;
-            end if;
-            declare
-               NHO : constant File_Pos := Zlib.Seven_Zip_Numbers.U64_At (Signature, F + 12);
-               NHS : constant Natural :=
-                 Natural (Zlib.Seven_Zip_Numbers.U64_At (Signature, F + 20));
-            begin
-               if NHO > File_Size - Base or else File_Pos (NHS) > File_Size - Base - NHO then
-                  SIO.Close (File);
-                  Handled := True;
-                  Status := Invalid_Header;
-                  return No;
-               end if;
-
-               declare
-                  Next_Header : constant Byte_Array :=
-                    (if NHS = 0 then [] else Read_Region (Base + NHO, Base + NHO + File_Pos (NHS) - 1));
-                  Listed      : constant Archive_Entry_Array :=
-                    Zlib.Seven_Zip_Listing.List_From_Parts
-                      (Signature                  => Signature,
-                       Next_Header                => Next_Header,
-                       Password                   => Password,
-                       Decode_Header =>
-                         Decode_Header_Payload'Access,
-                       Fetch_Packed               => Read_Region'Access,
-                       Status                     => Status);
-               begin
-                  SIO.Close (File);
-                  Handled := True;
-                  return Listed;
-               end;
-            end;
-         end;
-      end;
-   exception
-      when Storage_Error =>
-         if SIO.Is_Open (File) then
-            SIO.Close (File);
-         end if;
-         Handled := True;
-         Status := Insufficient_Memory;
-         return No;
-      when others =>
-         if SIO.Is_Open (File) then
-            SIO.Close (File);
-         end if;
-         Handled := False;
-         return No;
-   end List_Seven_Zip_File_Entries;
+      Status       : out Status_Code; Paths : Text_Array := []) return Archive_Entry_Array is separate;
 
    function List_Seven_Zip_Volumes
      (Volume_Paths : Text_Array; Password : String; Status : out Status_Code) return Archive_Entry_Array is
@@ -14387,104 +14210,7 @@ package body Zlib is
       Password        : String;
       Limits          : Archive_Limits;
       Cancel          : not null access function return Boolean;
-      Status          : out Status_Code)
-   is
-      Is_7z : constant Boolean :=
-        Is_Seven_Zip_Image (Archive_Image);
-
-      function List_Seven_Zip_With_Password
-        (Image       : Byte_Array;
-         Password_In : String;
-         Status      : out Status_Code) return Archive_Entry_Array
-      is
-         No : constant Archive_Entry_Array (1 .. 0) :=
-           [others => (others => <>)];
-      begin
-         return List_Seven_Zip_Entries_With_Password (Image, Password_In, Status);
-      exception
-         when Storage_Error =>
-            Status := Insufficient_Memory;
-            return No;
-         when others =>
-            Status := Unsupported_Method;
-            return No;
-      end List_Seven_Zip_With_Password;
-
-      Cache : aliased Folder_Cache (Cancel);
-      function Extract_Seven_Zip_With_Password
-        (Image : Byte_Array; Entry_Name, Password_In, Target : String; Expected : Interfaces.Unsigned_64;
-         Published : out Boolean; Status : out Status_Code) return Byte_Array
-      is
-         Kind : Seven_Zip_Entry_Kind;
-         Meta : Seven_Zip_Entry_Metadata;
-         function Fetch (First, Last : File_Pos) return Byte_Array is
-           (Image (Natural (First) .. Natural (Last)));
-      begin
-         Cache.Target := US.To_Unbounded_String (Target);
-         Cache.Relative := US.To_Unbounded_String (Entry_Path_Name (Entry_Name));
-         Cache.Expected := Expected;
-         Cache.Published := False;
-         return Data : constant Byte_Array :=
-           Extract_Seven_Zip_Entry
-             (Image, Entry_Name, Password_In, Image, Fetch'Access, False, (others => <>),
-              Status, Kind, Meta, Cache'Access)
-         do
-            Published := Cache.Published;
-         end return;
-      end Extract_Seven_Zip_With_Password;
-
-      --  Extract_ZIP has no password of its own, so an encrypted member would
-      --  fail however the caller was called. The traditional-encryption entry
-      --  point handles both, and falls back to the plain one when there is no
-      --  password to apply.
-      function Extract_ZIP_With_Password
-        (Image      : Byte_Array;
-         Entry_Name : String;
-         Status     : out Status_Code) return Byte_Array
-      is
-      begin
-         if Password'Length = 0 then
-            return Extract_ZIP (Image, Entry_Name, Status);
-         end if;
-
-         return Extract_ZIP_External_Entry
-           (Image, Entry_Name, Password, Status);
-      end Extract_ZIP_With_Password;
-
-      procedure Release_Cache is
-      begin
-         Staged_Output.Discard (Cache.Spool);
-      end Release_Cache;
-   begin
-      if Destination_Dir'Length = 0 then
-         Status := Output_File_Error;
-         return;
-      end if;
-
-      Cache.Room := Limits.Max_Memory_Bytes;
-      Cache.Temporary := Limits.Max_Temporary_Bytes;
-      Zlib.Archive_Directory_Extraction.Extract_To_Directory
-        (Archive_Image       => Archive_Image,
-         Destination_Dir     => Destination_Dir,
-         Password            => Password,
-         Is_Seven_Zip        => Is_7z,
-         Limits              => Limits,
-         List_Seven_Zip      => List_Seven_Zip_With_Password'Access,
-         List_ZIP            => List_ZIP_Entries'Access,
-         Extract_Seven_Zip   => Extract_Seven_Zip_With_Password'Access,
-         Extract_ZIP         => Extract_ZIP_With_Password'Access,
-         Safe_Entry_Name     => Safe_Entry_Path'Access,
-         Write_File          => Write_Extracted'Access,
-         Release_Cache       => Release_Cache'Access,
-         Cancel              => Cancel,
-         Status              => Status);
-   exception
-      --  A memory limit is not a data, method or file error.
-      when Storage_Error =>
-         Status := Insufficient_Memory;
-      when others =>
-         Status := Unsupported_Method;
-   end Extract_Limited_Image;
+      Status          : out Status_Code) is separate;
 
    procedure Extract_Image_To_Directory
      (Archive_Image : Byte_Array; Destination_Dir, Password : String;
@@ -14526,191 +14252,7 @@ package body Zlib is
 
    procedure Extract_Limited_File
      (Archive_Path, Destination_Dir, Password : String; Limits : Archive_Limits;
-      Cancel : not null access function return Boolean; Status : out Status_Code)
-   is
-      Handled : Boolean := False;
-      procedure Extract_Image
-        (Image : Byte_Array; Destination, Key : String;
-         Stop : not null access function return Boolean; Result : out Status_Code) is
-      begin
-         if Interfaces.Unsigned_64 (Image'Length) > Limits.Max_Input_Bytes then
-            Result := Insufficient_Memory;
-            return;
-         end if;
-         Extract_Limited_Image (Image, Destination, Key, Limits, Stop, Result);
-      end Extract_Image;
-   begin
-      if Destination_Dir'Length = 0 then
-         Status := Output_File_Error;
-         return;
-      end if;
-
-      --  Prefer the seek-based ZIP reader: it streams each member from the
-      --  archive file straight to its output file, so a large archive no
-      --  longer has to fit in memory. Encrypted members use the image bridge.
-      --  The streaming reader decrypts through the same bridge, so a password
-      --  no longer forces the whole image.
-      begin
-         Zlib.ZIP_Streaming_Extraction.Extract_To_Directory
-           (Archive_Path    => Archive_Path,
-            Destination_Dir => Destination_Dir,
-            Safe_Entry_Name => Safe_Entry_Path'Access,
-            Password        => Password,
-            Cancel          => Cancel,
-            Limits          => Limits,
-            Handled         => Handled,
-            Status          => Status);
-         if Handled then
-            return;
-         end if;
-      end;
-
-      --  A native 7z is catalogued from its header and then taken one member
-      --  at a time, so the archive is never read whole. Each member still
-      --  costs its folder, which is the format's own bound.
-      declare
-         List_Handled : Boolean := False;
-         List_Status  : Status_Code := Ok;
-         Entries      : constant Archive_Entry_Array :=
-           List_Seven_Zip_File_Entries
-             (Archive_Path, Password, List_Handled, List_Status);
-         Pending : Archive_Metadata.Directories.Map;
-         All_Handled  : Boolean := True;
-         Cache : aliased Folder_Cache (Cancel);
-      begin
-         if List_Status = Insufficient_Memory then
-            Status := List_Status;
-            return;
-         elsif List_Handled and then List_Status = Ok then
-            if not Archive_Directory_Extraction.Within_Limits (Entries, Limits) then
-               Status := Insufficient_Memory;
-               return;
-            end if;
-            if not Archive_Directory_Extraction.Valid_Paths (Entries, Safe_Entry_Path'Access) then
-               Status := Unsupported_Method;
-               return;
-            end if;
-            Cache.Room := Limits.Max_Memory_Bytes;
-            Cache.Temporary := Limits.Max_Temporary_Bytes;
-            if Cache.Room /= Interfaces.Unsigned_64'Last then
-               for E of Entries loop
-                  Cache.Room := Cache.Room - 512 - 2 *
-                    (Interfaces.Unsigned_64 (US.Length (E.Name)) + Interfaces.Unsigned_64 (US.Length (E.Metadata)));
-               end loop;
-            end if;
-            for E of Entries loop
-               if Cancel.all then
-                  Status := Cancelled;
-                  return;
-               end if;
-
-               declare
-                  Name : constant String :=
-                    Ada.Strings.Unbounded.To_String (E.Name);
-                  --  The path it goes to; the member is read by its name.
-                  Path : constant String := Entry_Path_Name (Name);
-                  Rel : String renames Path
-                    (Path'First .. Path'Last - Boolean'Pos (Path'Length > 0 and then Path (Path'Last) = '/'));
-               begin
-                  declare
-                     Target : constant String :=
-                       Archive_Directory_Extraction.Joined (Destination_Dir, Rel);
-                     Folder : constant Boolean :=
-                       E.Is_Directory or else Path (Path'Last) = '/';
-                  begin
-                     if not Archive_Metadata.Safe_Path (Destination_Dir, Rel)
-                       or else (Folder and then Archive_Metadata.Is_Link (E.Metadata))
-                     then
-                        Status := Unsupported_Method;
-                        return;
-                     end if;
-                     --  A folder that cannot be made is an output failure.
-                     begin
-                        Zlib.Native_Files.Create_Extraction_Path
-                          (if Folder then Target
-                           else Zlib.Native_Files.Containing_Directory (Target));
-                     exception
-                        when Storage_Error =>
-                           raise;
-                        when others =>
-                           Status := Output_File_Error;
-                           return;
-                     end;
-
-                     if Folder then
-                        if US.Length (E.Metadata) > 0 then
-                           Pending.Include (Rel, E.Metadata);
-                        end if;
-                     else
-                        Cache.Target := US.To_Unbounded_String (Target);
-                        Cache.Relative := US.To_Unbounded_String (Rel);
-                        Cache.Published := False;
-                        Cache.Expected := E.Uncompressed_Size;
-                        declare
-                           Entry_Handled : Boolean := False;
-                           Entry_Kind    : Seven_Zip_Entry_Kind :=
-                             Seven_Zip_File_Entry;
-                           Entry_Meta    : Seven_Zip_Entry_Metadata;
-                           Payload       : constant Byte_Array :=
-                             Extract_Seven_Zip_File_Entry
-                               (Archive_Path, Name, Password, Entry_Handled,
-                                Status, Entry_Kind, Entry_Meta, Cache'Access);
-                           Write_Status  : Status_Code := Ok;
-                        begin
-                           --  Declining is a property of the archive, not
-                           --  of one member, so the whole extraction goes
-                           --  back to the image path.
-                           if not Entry_Handled then
-                              All_Handled := False;
-                              exit;
-                           end if;
-
-                           if Status /= Ok then
-                              return;
-                           end if;
-
-                           if not Cache.Published and then Interfaces.Unsigned_64 (Payload'Length) /=
-                             E.Uncompressed_Size
-                           then
-                              Status := Invalid_Header;
-                              return;
-                           end if;
-                           if not Cache.Published then
-                              if Archive_Metadata.Is_Link (E.Metadata) then
-                                 Archive_Metadata.Write_Link (Target, Rel, Payload, Write_Status);
-                              else
-                                 Write_Extracted (Target, Payload, Write_Status);
-                              end if;
-                           end if;
-                           if Write_Status /= Ok then
-                              Status := Write_Status;
-                              return;
-                           end if;
-                           Archive_Metadata.Apply (Target, E.Metadata);
-                        end;
-                     end if;
-                  end;
-               end;
-            end loop;
-
-            if All_Handled then
-               Staged_Output.Discard (Cache.Spool);
-               Archive_Metadata.Finish (Destination_Dir, Pending);
-               Status := Ok;
-               return;
-            end if;
-         end if;
-      end;
-
-      Zlib.Archive_Directory_Extraction.Extract_File_To_Directory
-        (Archive_Path, Destination_Dir, Password, Read_File'Access,
-         Extract_Image'Access, Cancel, Status);
-   exception
-      when Storage_Error =>
-         Status := Insufficient_Memory;
-      when others =>
-         Status := Unsupported_Method;
-   end Extract_Limited_File;
+      Cancel : not null access function return Boolean; Status : out Status_Code) is separate;
 
    procedure Extract_Archive_File_To_Directory
      (Archive_Path, Destination_Dir, Password : String;

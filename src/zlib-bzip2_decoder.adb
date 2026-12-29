@@ -487,6 +487,9 @@ package body Zlib.BZip2_Decoder is
       when Storage_Error =>
          Free (TT);
          Status := Insufficient_Memory;
+      when Invalid_Read_Count =>
+         Free (TT);
+         raise;
       when others =>
          Free (TT);
          Status := Invalid_Block_Type;
@@ -591,6 +594,8 @@ package body Zlib.BZip2_Decoder is
       end loop;
 
       Status := Ok;
+   exception
+      when Invalid_Read_Count => Status := Input_File_Error;
    end Run_Decoder;
 
    procedure Decode_Stream

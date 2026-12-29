@@ -4027,6 +4027,23 @@ with at most 10% spread (maximum divided by minimum at most 1.10) must
 retain at least 70%. Recheck failures on a quiet host. Hosted CI gates
 resources separately because timing varies across runners.
 
+### Candidate review after c114624
+
+The [review matrix](codec_review.csv) compares the fixes with `c114624` on a
+Ryzen 7 7840U running Linux x86-64 with GNAT 15.2. Both probes used the release
+library and dependencies built with the stack audit flags, the heap audit project
+at `-O3` and CPU affinity 2 and 3. The corpus, codec settings and worker counts
+follow the [cross-codec matrix](#cross-codec-matrix). Each case used 131,085 bytes,
+one heap audit and three timing runs per version. The runner alternated versions.
+Its standard 52-case comparison excludes the four standalone LZMA rows, which
+were measured only for the candidate.
+
+All 56 candidate cases passed byte comparison. Median candidate throughput was higher
+in 32 of 52 encoding cases and 29 of 52 decoding cases. Median paired throughput
+ratios were 1.009 for encoding and 1.015 for decoding. The performance checks
+passed. The host was only 63% idle during measurement, so the small differences
+are inconclusive.
+
 ### Follow-up measurements after XZ worker changes
 
 All three repeats used the same compiler, build profiles, corpus, modes, CPU affinity

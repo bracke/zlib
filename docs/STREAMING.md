@@ -3,6 +3,10 @@
 This document is the consumer-facing contract for `Filter_Type`,
 `Inflate_Init`, `Translate`, `Flush`, `Stream_End`, and `Close`.
 
+For LZ4, Brotli, BZip2 and XZ read callbacks, fill only the supplied slice.
+Return zero at EOF. Counts above the slice length return `Input_File_Error`.
+LZ4 counts delivered bytes only after a block passes the frame size check.
+
 Zstandard stream compression uses lazy search at levels 6 through 12 with
 the default strategy. See the [level table](API.md#levels-dictionaries-and-limits).
 For Zstandard decoding use `Zstd_Decompress_Stream` or `Zstd_File_To_Consumer_64`.

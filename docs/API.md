@@ -23,6 +23,10 @@ exercises both paths.
 
 ## Callback codecs
 
+For LZ4, Brotli, BZip2 and XZ stream decoding, a read count larger than the supplied
+slice returns `Input_File_Error`. The LZ4 delivery count excludes a block rejected
+for exceeding the declared frame size.
+
 `Compress_Stream (Format, Read, Write, Status, Workers => 1)` accepts
 `LZ4_Frame`, `Brotli_Stream`, `XZ_Stream` or `BZip2_Stream`. Supply a prefix of
 the requested byte array in `Read` and return its count. Zero signals EOF.
@@ -241,6 +245,9 @@ range. Default opening still hashes the entire source. Trusted opening
 requires a separately established binding to the same immutable source.
 
 By default `XZ_Save_Index` stages a version 3 binary sidecar. Use a distinct path.
+For file sources, saving an index or building checkpoints over the source returns
+`Invalid_Header` and preserves the source. When using callbacks, keep the metadata
+destination separate from the object supplying the compressed bytes.
 Saving and default v3 loading each read the full source for SHA-256.
 A changed payload with unchanged metadata returns `Invalid_Checksum`.
 Older sidecars have no source fingerprint.
@@ -1231,6 +1238,10 @@ limits. Typed `ZIP_Files` and `Seven_Zip_Files` writers charge worker spools
 while live. The 7z writer also reserves space for the packed stream during
 the merge, including the overlap with each worker file. In-memory ZIP
 extraction needs no intermediate disk space.
+
+ZIP directory extraction checks that the declared members occupy the central directory.
+An optional digital signature record may follow them. Extra members return
+`Invalid_Header` before any output is created. This structural check does not verify a signature.
 
 Both `Extract_Archive_To_Directory` and `Extract_Archive_File_To_Directory`
 require a nonempty destination. An empty path returns `Output_File_Error`.

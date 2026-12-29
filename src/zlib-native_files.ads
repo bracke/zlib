@@ -54,6 +54,9 @@ package Zlib.Native_Files is
    function Child (Guard : Directory_Guard; Name : String) return String;
    procedure Create_Extraction_Path (Directory_Path : String);
 
+   function Same_File (Source : Ada.Streams.Stream_IO.File_Type; Path : String) return Boolean;
+   --  Compare the open source with an existing destination, following aliases.
+
    function Is_Link (Path : String) return Boolean;
    function Link_Data (Path : String) return Byte_Array;
    function Create_Link (Guard : Directory_Guard; Path, Target : String) return Boolean;

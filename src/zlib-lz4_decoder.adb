@@ -117,7 +117,8 @@ package body Zlib.LZ4_Decoder is
       begin
          while Next <= Bytes'Last loop
             Read (Bytes (Next .. Bytes'Last), Got);
-            if Got = 0 or else Got > Bytes'Last - Next + 1 then
+            Check_Read_Count (Got, Bytes'Last - Next + 1);
+            if Got = 0 then
                raise Truncated;
             end if;
             Next := Next + Got;
@@ -344,12 +345,12 @@ package body Zlib.LZ4_Decoder is
                   if Has_Content_Checksum then
                      Update (State, Plain);
                   end if;
-                  Decoded_Size := Decoded_Size + Interfaces.Unsigned_64 (Plain'Length);
-                  if Has_Content_Size and then Decoded_Size > Content_Size then
+                  if Has_Content_Size and then Interfaces.Unsigned_64 (Plain'Length) > Content_Size - Decoded_Size then
                      Status := Invalid_Header;
                      return;
                   end if;
                   Consumer (Plain, Continue);
+                  Decoded_Size := Decoded_Size + Interfaces.Unsigned_64 (Plain'Length);
                   if not Continue then
                      Status := Ok;
                      return;
@@ -375,8 +376,10 @@ package body Zlib.LZ4_Decoder is
          end if;
       end if;
       Read (Word, Count);
+      Check_Read_Count (Count, Word'Length);
       Status := (if Count = 0 then Ok else Invalid_Header);
    exception
+      when Invalid_Read_Count => Status := Input_File_Error;
       when Truncated => Status := Unexpected_End_Of_Input;
       when Storage_Error => Status := Insufficient_Memory;
       when Constraint_Error => Status := Invalid_Block_Type;

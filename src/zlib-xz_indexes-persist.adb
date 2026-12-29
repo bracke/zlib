@@ -203,6 +203,9 @@ begin
          Native_Files.Open (Input.File, SIO.In_File, Sidecar, Form => "shared=no");
       end if;
    elsif Index.Ready then
+      if SIO.Is_Open (Index.File) and then Native_Files.Same_File (Index.File, Sidecar) then
+         return;
+      end if;
       Staged_Output.Create (Target, Sidecar);
    else
       return;

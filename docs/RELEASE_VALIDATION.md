@@ -4,7 +4,38 @@ This record covers local Linux x86-64 runs for the [six roadmap milestones](ROAD
 The working version remains 0.1.0-dev. The candidate uses Alire 2.1.0 and GNAT 15.2.
 RISC-V is excluded from the release criteria. Public Alire publication remains pending.
 
-## Validated candidate
+## Review of the candidate after c114624
+
+The [Linux checklist for c114624](https://github.com/bracke/zlib/actions/runs/52591918799)
+failed because the local package test used a parent traversal forbidden by `check_zlib`.
+The package test now resolves the sibling CryptoLib checkout for local testing.
+The published test action still resolves CryptoLib from Alire.
+
+On Linux x86-64 with GNAT 15.2 and Alire 2.1.0, the development, stack-checked
+release and extracted package suites each passed all 1,058 tests. The fresh
+consumer verified both LZMA writers. GNATprove at level 4 discharged 1,028 checks
+in the analyzed units, 311 by flow analysis and 717 by provers.
+The ZIP directory tail predicate accounted for six proved checks.
+The four new tests exercise XZ metadata destinations, ZIP and ZIP64 directory counts,
+oversized decoder callback counts and LZ4 delivery accounting. The Linux archive
+attribute checks passed. The reference checks included 228 selected 7z comparisons
+with no skips. Zstandard interoperability and all four 1,000-iteration soak seeds
+passed with no crashes.
+
+The isolated stack, worker and heap checks passed. All four compressed TAR adapters
+passed their checks, and GNU tar listed their outputs. Separate Linux checks
+confirmed that XZ index and checkpoint writes rejected a hard link, a symbolic
+link and a parent-directory alias of the source. The [paired benchmark](BENCHMARKS.md#candidate-review-after-c114624)
+passed the performance checks.
+
+For the exact release revision use the CI run for its commit. The
+[package workflow](../.github/workflows/release.yml) records the source commit
+and SHA-256 together. Reproduce the archive and consumer tests using the
+[release package instructions](TESTING.md#release-source-archive).
+
+## Earlier validated candidate at 565952a
+
+The following measurements and archive digest apply only to that earlier revision.
 
 All six jobs in [GitHub Actions run 52533210634](https://github.com/bracke/zlib/actions/runs/52533210634)
 passed for commit `565952a` on `release/0.1.0-candidate`. The run covered the Linux release

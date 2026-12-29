@@ -682,7 +682,7 @@ begin
       Alr,
       [new String'("build"), new String'("--"), new String'("-f")]);
    Run ("check_zlib build", Root & "/check_zlib", Alr, [1 => new String'("build")]);
-   Run ("check_zlib", Root & "/check_zlib", "./bin/check_zlib", []);
+   Run ("check_zlib", Root & "/check_zlib", "./bin/check_zlib", [1 => new String'("--contracts-only")]);
    Run ("smoke test", Root, "./tools/bin/smoke_test", []);
    Run ("codec boundaries", Root, "./tools/bin/codec_interop_check", []);
 

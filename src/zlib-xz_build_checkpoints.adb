@@ -96,6 +96,9 @@ begin
    end if;
    if Source_Read = null then
       Native_Files.Open (Source.File, SIO.In_File, Path, Form => "shared=no");
+      if Directory_Write = null and then Native_Files.Same_File (Source.File, Directory) then
+         return;
+      end if;
    end if;
    XZ_Filter_Start (S, False, XZ_Block_Size'Last, Max_Index_Bytes, Max_Output_Bytes,
                     Options => (3, Dictionary_Log), Early_Output => True);

@@ -210,6 +210,36 @@ package body Zlib.Native_Files is
          return False;
    end Attributes_Of;
 
+   function Same_File (Source : Ada.Streams.Stream_IO.File_Type; Path : String) return Boolean is
+      package IO renames Ada.Streams.Stream_IO;
+      function OS_Handle (FD : Interfaces.C.int) return System.Address
+        with Import, Convention => C, External_Name => "_get_osfhandle";
+      function Query (Handle, Info : System.Address) return Win_Bool
+        with Import, Convention => Stdcall, External_Name => "GetFileInformationByHandle";
+      --  BY_HANDLE_FILE_INFORMATION includes a volume serial number and a 64-bit file index.
+      type File_Info is array (0 .. 12) of DWord with Convention => C;
+      A, B : File_Info;
+      Name : aliased constant Wide_String := Wide (Path);
+      Handle : System.Address;
+      FD : constant Interfaces.C.int := Interfaces.C.int (Interfaces.C_Streams.fileno (IO.C_Streams.C_Stream (Source)));
+      Good : Boolean;
+   begin
+      if not Exists (Path) then
+         return False;
+      end if;
+      Handle := Create_File
+        (Name'Address, 0, File_Share_All, System.Null_Address, Open_Existing, 0, System.Null_Address);
+      if Handle = Invalid_Handle then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      Good := Query (OS_Handle (FD), A'Address) /= 0 and then Query (Handle, B'Address) /= 0;
+      Ignore (Close_Handle (Handle));
+      if not Good then
+         raise Ada.IO_Exceptions.Use_Error;
+      end if;
+      return A (7) = B (7) and then A (11 .. 12) = B (11 .. 12);
+   end Same_File;
+
    function Is_Link (Path : String) return Boolean is
       Name : constant Wide_String := Wide (Path);
       Flags : constant DWord := Get_File_Attributes (Name'Address);

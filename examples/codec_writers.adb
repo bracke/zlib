@@ -192,7 +192,9 @@ procedure Codec_Writers is
         (Zlib.Brotli_Stream, True, Read'Access, Consume'Access,
          (Max_Input_Bytes => Plain'Length, Max_Output_Bytes => 1_024, Max_Memory_Bytes => 8_388_608,
           others => <>), Usage, Status, Brotli_Window => 12);
-      if Status /= Zlib.Ok or else Natural (Usage.Output_Bytes) /= Received or else Received = 0 then
+      if Status /= Zlib.Ok or else Natural (Usage.Input_Bytes) /= Plain'Length
+        or else Natural (Usage.Output_Bytes) /= Received or else Received = 0
+      then
          raise Program_Error with "bounded compression failed";
       end if;
    end Check_Budget;

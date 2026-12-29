@@ -201,6 +201,13 @@ procedure Check_Zlib is
    end Require_Support_Level_Markers;
 
 begin
+   if Ada.Command_Line.Argument_Count > 1 or else
+     (Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) /= "--contracts-only")
+   then
+      Put_Line (Standard_Error, "Usage: check_zlib [--contracts-only]");
+      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      return;
+   end if;
    Require_Alire_GNAT_15;
 
    Project_Tools.Files.Require_Files
@@ -284,6 +291,12 @@ begin
    Require_All_Checked_Examples_Documented;
    Require_Support_Level_Markers;
 
+   --  The aggregate driver runs the build, proofs, tests and smoke test itself.
+   if Ada.Command_Line.Argument_Count = 1 then
+      Put_Line ("zlib contract checks passed.");
+      return;
+   end if;
+
    Project_Tools.Processes.Require_Command ("alr", "alr executable not found on PATH");
    Project_Tools.Processes.Require_Command ("gnatprove", "gnatprove executable not found on PATH");
 
@@ -301,5 +314,5 @@ begin
    Put_Line ("zlib release check passed.");
 exception
    when Program_Error =>
-      null;
+      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
 end Check_Zlib;

@@ -17,9 +17,7 @@ package body Zlib.BZip2_Bits is
       if R.Next_Byte > R.Last then
          R.Source (R.Buffer, R.Last);
          R.Next_Byte := 1;
-         if R.Last > R.Buffer'Length then
-            raise Constraint_Error;
-         end if;
+         Check_Read_Count (R.Last, R.Buffer'Length);
       end if;
       return R.Next_Byte <= R.Last;
    end Available;

@@ -45,7 +45,10 @@ The Ada smoke test must exercise `Deflate_Stored_File`, `Deflate_Fixed_File`,
 and `Deflate_Dynamic_File` through `Inflate_File` so the command-line wrappers remain
 wired into the release path.
 
-`tools/bin/check_all` runs this checklist and fails fast, including `check_zlib`.
+`tools/bin/check_all` runs this checklist and fails fast. It calls
+`check_zlib --contracts-only` for the manifest, source, documentation and example
+checks. The aggregate driver runs the build, GNATprove, tests and smoke test
+once. Standalone `check_zlib` without arguments still runs the full sequence.
 
 ## Test categories
 

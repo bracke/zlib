@@ -20,7 +20,8 @@ zlib = { path = ".." }
 MANIFEST
 case ${1:-} in
     --local-cryptolib)
-        echo 'cryptolib = { path = "../../cryptolib" }' >>"$work/alire.toml" ;;
+        dependency=$(cd ../cryptolib && pwd -P)
+        printf 'cryptolib = { path = "%s" }\n' "$dependency" >>"$work/alire.toml" ;;
     "") ;;
     *) echo "Unexpected argument: $1" >&2; exit 2 ;;
 esac

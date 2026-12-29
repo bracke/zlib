@@ -7,6 +7,13 @@ package body Zlib.ZIP_End_Records is
    use type Interfaces.Unsigned_32;
    use type Interfaces.Unsigned_64;
 
+   function Valid_Tail (Header : Byte_Array; Remaining : Interfaces.Unsigned_64) return Boolean is
+     (Remaining = 0 or else
+        (Header'Length >= 6 and then Header (Header'First .. Header'First + 3) = [16#50#, 16#4B#, 5, 5]
+         and then Remaining = 6 + Interfaces.Unsigned_64 (Header (Header'First + 4))
+           + 256 * Interfaces.Unsigned_64 (Header (Header'First + 5))))
+     with SPARK_Mode => On;
+
    --  The end record's fixed part, the ZIP64 locator's and record's, and the
    --  most of the tail they can sit in (a comment is at most 65_535 bytes;
    --  the locator and the ZIP64 record come before the end record).

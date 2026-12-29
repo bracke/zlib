@@ -1,3 +1,4 @@
+with Ada.Streams.Stream_IO.C_Streams;
 with Zlib_Config;
 with Zlib.Join_Strings;
 with Ada.IO_Exceptions;
@@ -100,6 +101,49 @@ package body Zlib.Native_Files is
    begin
       Pin (Guard, Directory_Path, True);
    end Create_Extraction_Path;
+
+   function Same_File (Source : Ada.Streams.Stream_IO.File_Type; Path : String) return Boolean is
+      use type Interfaces.C.int;
+      package IO renames Ada.Streams.Stream_IO;
+      FD : constant Interfaces.C.int := Interfaces.C.int (Interfaces.C_Streams.fileno (IO.C_Streams.C_Stream (Source)));
+      Name : constant String := Join_Strings (Path, [ASCII.NUL]);
+      A, B : Byte_Array (0 .. 511) with Alignment => 8;
+   begin
+      if not Exists (Path) then
+         return False;
+      elsif Linux then
+         declare
+            function Statx (Dir : Interfaces.C.int; File : System.Address; Flags : Interfaces.C.int;
+                            Mask : Interfaces.Unsigned_32; Info : System.Address) return Interfaces.C.int
+              with Import, Convention => C, External_Name => "statx";
+            Empty : constant String := [1 => ASCII.NUL];
+         begin
+            --  AT_EMPTY_PATH queries the open descriptor. Compare inode and device major/minor.
+            if Statx (FD, Empty'Address, 16#1000#, 16#100#, A'Address) /= 0
+              or else Statx (AT_FDCWD, Name'Address, 0, 16#100#, B'Address) /= 0
+            then
+               raise Ada.IO_Exceptions.Use_Error;
+            end if;
+            return A (32 .. 39) = B (32 .. 39) and then A (136 .. 143) = B (136 .. 143);
+         end;
+      elsif Zlib_Config.Alire_Host_OS in "macos" | "freebsd" then
+         declare
+            Intel : constant Boolean := Zlib_Config.Alire_Host_Arch = "x86_64";
+            function Fstat (File : Interfaces.C.int; Info : System.Address) return Interfaces.C.int
+              with Import, Convention => C, External_Name => (if Darwin and Intel then "fstat$INODE64" else "fstat");
+            function Stat (File, Info : System.Address) return Interfaces.C.int
+              with Import, Convention => C, External_Name => (if Darwin and Intel then "stat$INODE64" else "stat");
+            Last : constant Natural := (if Darwin then 3 else 7);
+         begin
+            if Fstat (FD, A'Address) /= 0 or else Stat (Name'Address, B'Address) /= 0 then
+               raise Ada.IO_Exceptions.Use_Error;
+            end if;
+            return A (0 .. Last) = B (0 .. Last) and then A (8 .. 15) = B (8 .. 15);
+         end;
+      else
+         return GNAT.OS_Lib.Normalize_Pathname (IO.Name (Source)) = GNAT.OS_Lib.Normalize_Pathname (Path);
+      end if;
+   end Same_File;
 
    function Is_Link (Path : String) return Boolean is (GNAT.OS_Lib.Is_Symbolic_Link (Path));
 

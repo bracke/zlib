@@ -2475,11 +2475,96 @@ package body Zlib_Streaming_File_Tests is
       Delete_If_Exists (Parallel);
    end Test_Codec_Writers;
 
+   procedure Test_XZ_Destinations (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use Zlib;
+      Path : constant String := "xz-source-preserved.xz";
+      Status : Status_Code;
+      Data : constant Byte_Array := XZ_LZMA2 ([1, 2, 3], Status);
+      Index : XZ_Seek_Index;
+      procedure Reject (Destination : String) is
+      begin
+         XZ_Open_Index (Index, Path, Status);
+         Assert (Status = Ok, "open source");
+         XZ_Save_Index (Index, Destination, Status);
+         XZ_Close_Index (Index);
+         Assert (Status = Invalid_Header and then Read_Bytes (Path) = Data, "index must preserve source");
+         XZ_Build_Checkpoints (Path, Destination, 2, 3, 4_000_000, Status);
+         Assert (Status = Invalid_Header and then Read_Bytes (Path) = Data, "checkpoints must preserve source");
+      end Reject;
+   begin
+      Assert (Status = Ok, "create XZ source");
+      Write_Bytes (Path, Data);
+      Reject (Path);
+      Reject ("./" & Path);
+      Reject (Ada.Directories.Full_Name (Path));
+      Delete_If_Exists (Path);
+   end Test_XZ_Destinations;
+
+   procedure Test_Read_Counts (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use Zlib;
+      Status : Status_Code;
+      Total : Interfaces.Unsigned_64;
+      procedure Excess (Data : out Byte_Array; Count : out Natural) is
+      begin
+         Data := [others => 0];
+         Count := Data'Length + 1;
+      end Excess;
+      procedure Unexpected (Data : Byte_Array; Continue : in out Boolean) is
+         pragma Unreferenced (Data, Continue);
+      begin
+         Assert (False, "unexpected callback");
+      end Unexpected;
+   begin
+      for Format in Stream_Format loop
+         case Format is
+            when LZ4_Frame => LZ4_Decompress_Stream (Excess'Access, Unexpected'Access, 32, Total, Status);
+            when Brotli_Stream => Brotli_Decompress_Stream (Excess'Access, Unexpected'Access, 32, Total, Status);
+            when BZip2_Stream => BZip2_Decompress_Stream (Excess'Access, Unexpected'Access, 32, Total, Status);
+            when XZ_Stream => XZ_Decompress_Stream (Excess'Access, Unexpected'Access, 32, Total, Status);
+         end case;
+         Assert (Status = Input_File_Error and then Total = 0, Format'Image & " oversized count " & Status'Image);
+      end loop;
+   end Test_Read_Counts;
+
+   procedure Test_LZ4_Delivery (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use Zlib;
+      Status : Status_Code;
+      Total : Interfaces.Unsigned_64;
+      Header_Status : Status_Code;
+      Small : constant Byte_Array := LZ4_Compress ([1, 2, 3], Header_Status, (Content_Size => 3, others => <>));
+      Frame : Byte_Array := LZ4_Compress ([1, 2, 3, 4], Status, (Content_Size => 4, others => <>));
+      Next : Natural := Frame'First;
+      Received : Natural := 0;
+      procedure Read (Data : out Byte_Array; Count : out Natural) is
+      begin
+         Count := Natural'Min (Frame'Last - Next + 1, Data'Length);
+         Data (Data'First .. Data'First + Count - 1) := Frame (Next .. Next + Count - 1);
+         Next := Next + Count;
+      end Read;
+      procedure Consume (Data : Byte_Array; Continue : in out Boolean) is
+      begin
+         Received := Received + Data'Length;
+         Continue := True;
+      end Consume;
+   begin
+      Assert (Header_Status = Ok and then Status = Ok, "LZ4 fixtures");
+      --  Keep a valid descriptor checksum while declaring one byte too few.
+      Frame (Frame'First .. Frame'First + 14) := Small (Small'First .. Small'First + 14);
+      LZ4_Decompress_Stream (Read'Access, Consume'Access, 4, Total, Status);
+      Assert (Status = Invalid_Header and then Total = 0 and then Received = 0, "rejected block was counted");
+   end Test_LZ4_Delivery;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
       use AUnit.Test_Cases;
    begin
+      Registration.Register_Routine (T, Test_XZ_Destinations'Access, "XZ metadata preserves the source");
+      Registration.Register_Routine (T, Test_Read_Counts'Access, "decoder callback counts");
+      Registration.Register_Routine (T, Test_LZ4_Delivery'Access, "LZ4 delivery accounting");
       Registration.Register_Routine (T, Test_Codec_Writers'Access, "codec writers and parallel ZIP");
       Registration.Register_Routine (T, Test_XZ_Streams'Access, "XZ checks and concatenation");
       Registration.Register_Routine

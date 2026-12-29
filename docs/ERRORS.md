@@ -25,6 +25,10 @@ or `Zlib_Error`.
 | `Invalid_Password` | A password was supplied and the encrypted data did not decrypt under it. |
 | `Cancelled` | A cancellation callback returned True or a codec work budget expired. |
 
+ZIP directory extraction reports `Invalid_Header` for uncounted member records.
+XZ index and checkpoint writers report the same status if their file destination
+refers to the compressed source. Both checks precede publication.
+
 `Status_Image` returns release-contract diagnostic text for each status.
 
 `Insufficient_Memory` does not implicate the input. A well-formed stream or

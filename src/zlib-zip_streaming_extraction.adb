@@ -108,6 +108,21 @@ package body Zlib.ZIP_Streaming_Extraction is
       return False;
    end Next_Record;
 
+   function Complete_Directory
+     (Parts : access Layout; File : in out SIO.File_Type; Start, Length, Consumed : Size_64) return Boolean
+   is
+      Header : Byte_Array (0 .. 5);
+      Good : Boolean;
+   begin
+      if Consumed = Length then
+         return True;
+      elsif Consumed > Length or else Length - Consumed < Header'Length then
+         return False;
+      end if;
+      Read_At (Parts, File, Start + Consumed, Header, Good);
+      return Good and then ZIP_End_Records.Valid_Tail (Header, Length - Consumed);
+   end Complete_Directory;
+
    procedure Locate_Set
      (Parts : access Layout; File : in out SIO.File_Type; Offset, Size : out Size_64;
       Count : out Natural; Found : out Boolean)
@@ -1125,7 +1140,9 @@ package body Zlib.ZIP_Streaming_Extraction is
                end;
             end loop;
 
-            if Broken then
+            if Broken or else (Status = Ok and then
+              not Complete_Directory (Parts, File, CD_Offset, CD_Size, State.Next))
+            then
                Status := Invalid_Header;
             elsif Extract and then Status = Ok then
                Archive_Metadata.Finish (Destination_Dir, Pending);
@@ -1416,6 +1433,7 @@ package body Zlib.ZIP_Streaming_Extraction is
             end;
          end loop;
 
+         Broken := Broken or else not Complete_Directory (Parts, File, CD_Offset, CD_Size, State.Next);
          SIO.Close (File);
          Handled := True;
          if Broken then
