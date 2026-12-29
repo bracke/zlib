@@ -2,7 +2,24 @@
 
 This record covers local Linux x86-64 runs for the [six roadmap milestones](ROADMAP.md).
 The working version remains 0.1.0-dev. The candidate uses Alire 2.1.0 and GNAT 15.2.
-Hosted workflows and publication remain pending. RISC-V is excluded from the release criteria.
+RISC-V is excluded from the release criteria. Public Alire publication remains pending.
+
+## Validated candidate
+
+All six jobs in [GitHub Actions run 52533210634](https://github.com/bracke/zlib/actions/runs/52533210634)
+passed for commit `565952a` on `release/0.1.0-candidate`. The run covered the Linux release
+checklist, Linux resource checks, compressed TAR adapters, Windows, Intel macOS and Apple silicon macOS.
+
+The local source archive for this commit passed all 1,054 packaged tests. A fresh consumer
+installed it from the temporary index and verified both LZMA writers. The following SHA-256
+identifies that exact archive, including its release manifest. Regenerate the checksum for any rebuild.
+
+```text
+7793b0d8b62dcfae61225da09c28ef1e3489cb91db73e84464fb73e3184d3b96  zlib-0.1.0.tar.gz
+```
+
+Verify the local copy from the repository root with
+`(cd obj/release-candidate && sha256sum -c SHA256SUMS)`.
 
 ## Build and public API
 
@@ -24,7 +41,7 @@ describes the separate checks.
   or unexpected errors. The examples, tools and smoke test built and ran as described in the roadmap.
 - GNATprove at level 4 discharged 1,021 checks in the analyzed units, with 310 by flow analysis
   and 711 by provers. None were justified or unproved.
-- Both `check_zlib` and the clean snapshot's `tools/bin/check_all` passed. The aggregate checker
+- The clean snapshot's `tools/bin/check_all` passed, including its built-in `check_zlib` step. It
   verified codec boundaries and ran 14 fuzz targets for 732 iterations without crashes.
   In [driver order](../tools/check_all.adb), the seeds were
   76, 74, 75, 63, 64, 65, 72, 634, 67, 68, 69, 73, 70, 71.

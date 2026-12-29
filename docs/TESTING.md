@@ -368,6 +368,11 @@ to check those helpers independently.
 The Zstandard suite includes one-byte filter buffers, flush and close
 behavior, cumulative output budgets, cross-block history, raw and trained
 dictionaries, ordered parallel frames, and seekable image and file reads.
+The CPU-budget tests wait for the calling thread's CPU clock to advance
+inside a probe that always returns False. This exercises budget exhaustion
+even when a short decode would fit between Windows clock ticks. The seek
+test deletes the file after one-shot reads, failed verification, reopening
+and explicit index closure. Windows rejects deletion if a reader still holds the file open.
 
 Standard test command:
 
@@ -657,9 +662,13 @@ the input. The script checks the zlib header, DICTID and trailer independently
 using awk. A stored prefix supplies dictionary history to gzip for an independent
 check of the raw Deflate blocks. A two-worker XZ test checks the number of blocks and streams with
 `xz --robot --list`. Both a native two-block image and a stock SHA-256
-image with 32 KiB blocks pass through the indexed decoder and range reader.
-The AUnit XZ cases check workspace growth, every level, cross-stream reads,
-invalid ranges, exact limits, corrupt blocks and damaged indexes.
+image with 32 KiB blocks pass through array and file range reads and a
+three-worker callback decoder. The native writer uses two workers, level 7,
+a 1 MiB dictionary and 96 KiB blocks. Stock XZ also decodes a repeated
+64 KiB input segment to exercise history across LZMA2 chunks.
+The AUnit XZ cases cover all nine levels, workspace growth, repeated file
+index reads, cross-stream ranges, cancellation, memory budgets, exact
+limits, corrupt blocks and damaged indexes. See [XZ errors](ERRORS.md#xz-decoding-and-indexed-reads).
 The program checks XZ filters in both directions with zero and nonzero branch offsets, decodes
 LZMA-alone with a 4 KiB dictionary and compares extracted bytes for each
 supported ZIP method. Stock 7-Zip supplies Stored, Deflate, Deflate64, BZip2,
@@ -693,8 +702,13 @@ After building tools, run `sh tools/check_archive_attributes.sh` on Linux,
 macOS or FreeBSD with Info-ZIP installed. Linux also needs `7z`, `acl` and
 `attr` and a filesystem supporting ACLs and user attributes. The script
 checks link order, link timestamps, parent replacement during extraction
-and Linux hard links, read-only files, ACLs and binary xattrs. Run
-`./tools/check_archive_attributes.ps1` from PowerShell on Windows with link
+and Linux hard links, read-only files, ACLs and binary xattrs.
+The native 7z writer creates a three-link chain for both file and in-memory
+extraction. The script repeats the test with `7zz` when available, falling
+back to `7z` outside macOS. Some macOS p7zip builds follow the links despite
+`-snl`, which leaves regular files in the test archive.
+
+Run `./tools/check_archive_attributes.ps1` from PowerShell on Windows with link
 creation enabled. It tests native links and rejects junction traversal.
 
 The interop script uses 7-Zip and Info-ZIP to check executable permissions,

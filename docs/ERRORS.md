@@ -1,9 +1,8 @@
 # Errors and status codes
 
-`Zlib` has two public error models:
-
-- one-shot APIs return `Status_Code`;
-- streaming APIs raise `Status_Error` or `Zlib_Error`.
+One-shot APIs and callback codecs such as `XZ_Decompress_Stream` report
+errors through `Status_Code`. Stateful stream filters raise `Status_Error`
+or `Zlib_Error`.
 
 ## One-shot `Status_Code`
 
@@ -24,7 +23,7 @@
 | `Insufficient_Memory` | Not enough memory to hold an intermediate or final result. |
 | `Password_Required` | The archive or member is encrypted and no password was supplied. |
 | `Invalid_Password` | A password was supplied and the encrypted data did not decrypt under it. |
-| `Cancelled` | The caller's cancel callback answered True and the operation stopped before it was complete. |
+| `Cancelled` | A cancellation callback returned True or a codec work budget expired. |
 
 `Status_Image` returns release-contract diagnostic text for each status.
 
@@ -43,6 +42,33 @@ For 7z there is no password check in the format, so `Invalid_Password` there
 means the AES folder did not decode under the supplied password. A damaged
 archive is indistinguishable from a wrong password and reports the same thing;
 stock 7z hedges the same way.
+
+## XZ decoding and indexed reads
+
+Check `Status` even when the result is empty. Failed indexed reads return
+an empty array, and a zero-length range at the decoded end of file returns
+an empty array with `Ok`. Offsets are zero-based.
+
+| Status | XZ condition |
+| --- | --- |
+| `Invalid_Header` | Malformed metadata, an out-of-bounds range or a read from a closed index. |
+| `Invalid_Checksum` | A stream metadata CRC or a selected block's integrity check failed. |
+| `Unsupported_Method` | The decoder encountered an unsupported filter, check or coding method. |
+| `Unexpected_End_Of_Input` | A callback source ended while the decoder still needed bytes. |
+| `Input_File_Error` | The indexed reader could not open or read the file. |
+| `Insufficient_Memory` | A size limit or the combined workspace budget was exceeded, or allocation failed. |
+| `Cancelled` | The caller's `Cancel` predicate returned True. |
+
+`XZ_Open_Index` releases the previous index before opening a file. A failed
+open leaves the index closed. Cancelling `XZ_Read_Indexed` leaves the open
+index reusable. A running batch finishes before cancellation returns.
+Range reads verify the stream metadata and decode each overlapping block
+in full. Damage in skipped blocks can go undetected.
+
+For `XZ_Decompress_Stream`, clearing `Continue` stops delivery with `Ok`
+and skips remaining validation. A later error can follow delivered bytes,
+so wait for final success before publishing output. See the
+[XZ API](API.md#xz-encoding-and-indexed-reads) and [memory budgets](CODEC_RESOURCES.md).
 
 ## Memory needed to decode
 
@@ -286,7 +312,10 @@ misuse.
 ### Archive header checks
 
 7z listing and extraction return `Invalid_Checksum` on a start or next
-header CRC mismatch. Listing does not read every member to verify its CRC.
+header CRC mismatch. For encrypted headers, the native writer also records
+the CRC32 of the unpacked header. A mismatch after decryption returns
+`Invalid_Password` because damaged data can look like a wrong password.
+Listing does not read every member to verify its CRC.
 ZIP splitting returns `Unsupported_Method` if a disk cannot hold the full
 end records, including a ZIP64 extension and any comment.
 
