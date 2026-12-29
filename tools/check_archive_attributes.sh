@@ -1,7 +1,6 @@
 #!/bin/sh
 # Native ZIP and 7z file metadata, independent of the larger codec fixtures.
 set -eu
-if test "$(uname -s)" = Darwin; then set -x; fi
 tool=${1:-tools/bin/codec_interop_check}
 case $tool in /*) ;; *) tool="$PWD/$tool" ;; esac
 dir=$(mktemp -d)
@@ -67,16 +66,27 @@ for order in 'first second' 'second first'; do
         cmp file "$out/second"
     done
 done
-if command -v 7z >/dev/null 2>&1; then
-    ln -s second earlier
-    7z a -snl links.7z earlier file first second >/dev/null
+check_chain() {
     for reader in directory image; do
-        out="links-$reader"
-        "$tool" --"$reader" links.7z "$out"
+        out="$1-$reader"
+        "$tool" --"$reader" "$1.7z" "$out"
         test "$(readlink "$out/earlier")" = second
         test "$(readlink "$out/second")" = first
+        test "$(readlink "$out/first")" = file
         cmp file "$out/earlier"
     done
+}
+ln -s second earlier
+"$tool" --link-chain native.7z
+check_chain native
+# Some macOS p7zip builds follow the links despite -snl. Prefer upstream
+# 7zz there and always exercise the same chain through the native writer.
+if command -v 7zz >/dev/null 2>&1; then
+    7zz a -snl links.7z earlier file first second >/dev/null
+    check_chain links
+elif test "$(uname -s)" != Darwin && command -v 7z >/dev/null 2>&1; then
+    7z a -snl links.7z earlier file first second >/dev/null
+    check_chain links
 fi
 mkdir out elsewhere
 ln -s ../elsewhere out/replacement

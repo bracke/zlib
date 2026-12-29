@@ -768,6 +768,17 @@ begin
          end;
       end;
       return;
+   elsif Ada.Command_Line.Argument_Count = 2 and then Ada.Command_Line.Argument (1) = "--link-chain" then
+      declare
+         use Ada.Strings.Unbounded;
+         Paths : constant Text_Array :=
+           [To_Unbounded_String ("earlier"), To_Unbounded_String ("file"),
+            To_Unbounded_String ("first"), To_Unbounded_String ("second")];
+      begin
+         Seven_Zip_Files (Paths, Ada.Command_Line.Argument (2), Paths, Seven_Zip_Codec_LZMA2, Status);
+         Check;
+      end;
+      return;
    elsif Ada.Command_Line.Argument_Count = 2 and then Ada.Command_Line.Argument (1) = "--rename-parent" then
       declare
          Moved : Boolean := False;
