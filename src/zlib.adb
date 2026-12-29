@@ -7409,8 +7409,14 @@ package body Zlib is
       end loop;
    end Append_ASCII;
 
-   function XZ_LZMA2_Encode is new
-     Zlib.LZMA2_Encoder (LZMA_Encode_Selected);
+   overriding procedure Finalize (Workspace : in out XZ_Workspace) is
+      procedure Free is new Ada.Unchecked_Deallocation (XZ_Positions, XZ_Positions_Access);
+   begin
+      Free (Workspace.Positions);
+   end Finalize;
+
+   function XZ_Pack (Input : Byte_Array; Workspace : in out XZ_Workspace; Options : XZ_Options)
+     return Byte_Array is separate;
 
    function U32_LE_At (Input : Byte_Array; Pos : Natural) return Interfaces.Unsigned_32 is
    begin
@@ -7644,6 +7650,21 @@ package body Zlib is
 
    end Append_XZ_Footer;
 
+   function XZ_Indexed
+     (Input : Byte_Array; Offset : Interfaces.Unsigned_64; Length : Natural; Full : Boolean;
+      Workers : Compression_Workers; Max_Block_Bytes : Natural; Status : out Status_Code)
+      return Byte_Array is separate;
+
+   function XZ
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
+      Workers : Compression_Workers) return Byte_Array is
+     (XZ_Indexed (Input, 0, Max_Output_Bytes, True, Workers, Max_Output_Bytes, Status));
+
+   function XZ_Read_Range
+     (Input : Byte_Array; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024) return Byte_Array is
+     (XZ_Indexed (Input, Offset, Length, False, Workers, Max_Block_Bytes, Status));
+
    function XZ_LZMA2
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array is
      (XZ_LZMA2 (Input, XZ_CRC32, Status));
@@ -7655,14 +7676,20 @@ package body Zlib is
    function XZ_LZMA2
      (Input : Byte_Array; Filters : XZ_Filter_Array; Check : XZ_Check; Status : out Status_Code) return Byte_Array
    is
+      Workspace : XZ_Workspace;
+   begin
+      return XZ_LZMA2 (Input, Workspace, Status, Filters => Filters, Check => Check);
+   end XZ_LZMA2;
+
+   function XZ_LZMA2
+     (Input : Byte_Array; Workspace : in out XZ_Workspace; Status : out Status_Code;
+      Options : XZ_Options := (others => <>); Filters : XZ_Filter_Array := [];
+      Check : XZ_Check := XZ_CRC32) return Byte_Array
+   is
       Output : Byte_Vectors.Vector;
       Block_Header : Byte_Vectors.Vector;
       Index : Byte_Vectors.Vector;
       Valid : constant Boolean := Filters'Length <= 3 and then (for all F of Filters => Valid_XZ_Offset (F));
-      LZMA2 : constant Byte_Array :=
-        (if not Valid then []
-         elsif Filters'Length = 0 and then Input'First = 1 then XZ_LZMA2_Encode (Input)
-         else XZ_LZMA2_Encode (XZ_Transform (Input, Filters, True)));
       Id : constant Byte := (case Check is
         when XZ_None => 0, when XZ_CRC32 => 1, when XZ_CRC64 => 4, when XZ_SHA256 => 10);
       Size : constant Natural := (case Check is
@@ -7700,13 +7727,19 @@ package body Zlib is
       end loop;
       Block_Header.Append (16#21#);
       Block_Header.Append (1);
-      Block_Header.Append (22);  --  8 MiB dictionary
+      Block_Header.Append (Byte (2 * (Options.Dictionary_Log - 12)));
       Append_Padding_4 (Block_Header);
       Block_Header.Replace_Element (0, Byte (Natural (Block_Header.Length) / 4));
-      Unpadded_Size := Interfaces.Unsigned_64 (Natural (Block_Header.Length) + 4 + LZMA2'Length + Size);
-      Append_Bytes (Output, To_Byte_Array (Block_Header));
-      Append_U32_LE (Output, Compute_CRC32 (To_Byte_Array (Block_Header)));
-      Append_Bytes (Output, LZMA2);
+      declare
+         LZMA2 : constant Byte_Array :=
+           (if Filters'Length = 0 then XZ_Pack (Input, Workspace, Options)
+            else XZ_Pack (XZ_Transform (Input, Filters, True), Workspace, Options));
+      begin
+         Unpadded_Size := Interfaces.Unsigned_64 (Natural (Block_Header.Length) + 4 + LZMA2'Length + Size);
+         Append_Bytes (Output, To_Byte_Array (Block_Header));
+         Append_U32_LE (Output, Compute_CRC32 (To_Byte_Array (Block_Header)));
+         Append_Bytes (Output, LZMA2);
+      end;
       Append_Padding_4 (Output);
       case Check is
          when XZ_None => null;

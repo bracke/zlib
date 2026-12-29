@@ -377,6 +377,32 @@ package Zlib is
    --  @return decoded bytes when Status is Ok; otherwise empty array
 
    subtype Compression_Workers is Positive range 1 .. 16;
+
+   function XZ
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
+      Workers : Compression_Workers) return Byte_Array;
+   --  Validate XZ indexes and decode independent blocks in bounded batches.
+   --  Includes concatenated streams and verifies every block before returning.
+   --  @param Input complete XZ image
+   --  @param Max_Output_Bytes cumulative decoded byte limit
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum number of concurrent decoders
+   --  @return decoded bytes on success or an empty array on failure
+
+   function XZ_Read_Range
+     (Input : Byte_Array; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024) return Byte_Array;
+   --  Read an exact range across indexed XZ blocks and concatenated streams.
+   --  All stream headers, indexes and footers are checked. Only overlapping
+   --  blocks are decoded and verified. Invalid ranges return Invalid_Header.
+   --  @param Input complete XZ image
+   --  @param Offset zero-based offset in the uncompressed data
+   --  @param Length requested byte count
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum number of concurrent decoders
+   --  @param Max_Block_Bytes decoded byte limit per selected block
+   --  @return requested bytes on success or an empty array on failure
+
    type Stream_Format is (LZ4_Frame, Brotli_Stream, BZip2_Stream, XZ_Stream);
    --  Explicit compression format. BZip2 and XZ may contain consecutive streams.
 
@@ -1691,6 +1717,30 @@ package Zlib is
       Start_Offset : Interfaces.Unsigned_32 := 0;
    end record;
    type XZ_Filter_Array is array (Positive range <>) of XZ_Filter;
+
+   type XZ_Options is record
+      Level : Positive range 1 .. 9 := 3;
+      Dictionary_Log : Positive range 12 .. 20 := 16;
+   end record;
+   --  Level controls hash-chain depth and lazy parsing. Dictionary size in
+   --  bytes is two raised to Dictionary_Log. These are native encoder settings.
+
+   type XZ_Workspace is limited private;
+   --  Reusable match tables, allocated on first use and released automatically.
+   --  Use a separate workspace for each concurrent operation.
+
+   function XZ_LZMA2
+     (Input : Byte_Array; Workspace : in out XZ_Workspace; Status : out Status_Code;
+      Options : XZ_Options := (others => <>); Filters : XZ_Filter_Array := [];
+      Check : XZ_Check := XZ_CRC32) return Byte_Array;
+   --  Encode one XZ block with reusable match tables. Each call resets the history.
+   --  @param Input uncompressed bytes
+   --  @param Workspace caller-owned reusable storage
+   --  @param Status Ok on success or the failure code
+   --  @param Options search effort and dictionary size
+   --  @param Filters up to three prefilters in encoding order
+   --  @param Check block integrity algorithm
+   --  @return encoded bytes on success or an empty array on failure
 
    function XZ_LZMA2
      (Input : Byte_Array; Filters : XZ_Filter_Array; Check : XZ_Check; Status : out Status_Code) return Byte_Array;
@@ -4048,6 +4098,13 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
 
 private
+   type XZ_Positions is array (Natural range <>) of Natural;
+   type XZ_Positions_Access is access XZ_Positions;
+   type XZ_Workspace is new Ada.Finalization.Limited_Controlled with record
+      Positions : XZ_Positions_Access;
+   end record;
+   overriding procedure Finalize (Workspace : in out XZ_Workspace);
+
    procedure XZ_Wide_Stream
      (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
       Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);

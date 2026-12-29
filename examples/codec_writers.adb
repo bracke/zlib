@@ -4,6 +4,7 @@ with Zlib;
 
 procedure Codec_Writers is
    use type Zlib.Status_Code;
+   use type Zlib.Stream_Format;
    use type Zlib.Byte_Array;
    Demo_Password : constant String := "example only";
    Plain : constant Zlib.Byte_Array (1 .. 512) := [others => 65];
@@ -27,6 +28,8 @@ procedure Codec_Writers is
       end if;
    end Verify;
 
+   XZ_State : Zlib.XZ_Workspace;
+
    procedure Roundtrip (Format : Zlib.Stream_Format) is
       Status : Zlib.Status_Code;
       function Make_Image return Zlib.Byte_Array is
@@ -34,7 +37,9 @@ procedure Codec_Writers is
          case Format is
             when Zlib.LZ4_Frame => return Zlib.LZ4_Compress (Plain, Status, Preset => [65], Dictionary_ID => 42);
             when Zlib.Brotli_Stream => return Zlib.Brotli_Compress (Plain, Status);
-            when Zlib.XZ_Stream => return Zlib.XZ_LZMA2 (Plain, Zlib.XZ_SHA256, Status);
+            when Zlib.XZ_Stream =>
+               return Zlib.XZ_LZMA2 (Plain, XZ_State, Status, (Level => 4, Dictionary_Log => 16),
+                                     Check => Zlib.XZ_SHA256);
             when Zlib.BZip2_Stream =>
                return Zlib.ZIP (Plain, "example", Zlib.ZIP_BZip2, Status, Password => Demo_Password);
          end case;
@@ -45,6 +50,17 @@ procedure Codec_Writers is
          raise Program_Error with Format'Image & " encode failed";
       end if;
       Verify (Image, Format);
+      if Format = Zlib.XZ_Stream then
+         declare
+            Pair : constant Zlib.Byte_Array := Image & Image;
+            Part : constant Zlib.Byte_Array :=
+              Zlib.XZ_Read_Range (Pair, 510, 4, Status, Workers => 2, Max_Block_Bytes => Plain'Length);
+         begin
+            if Status /= Zlib.Ok or else Part /= Plain (511 .. 512) & Plain (1 .. 2) then
+               raise Program_Error with "XZ range failed";
+            end if;
+         end;
+      end if;
    end Roundtrip;
 
    procedure Check_Budget is

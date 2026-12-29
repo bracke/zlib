@@ -2,6 +2,11 @@
 
 These command-line tools use only the public `Zlib` root package.
 
+Run `perl tools/compare_xz.pl` from the repository root with release builds
+of `codec_interop_check` and `zstd_file`. The script benchmarks both native
+codecs and the stock commands and verifies cross-decoding. See the
+[measurement procedure](../docs/BENCHMARKS.md#xz-encoder-and-indexed-decoder).
+
 Build:
 
 ```sh

@@ -1,3 +1,4 @@
+with GNAT.OS_Lib;
 with Ada.Environment_Variables;
 with Ada.Directories;
 with Ada.Unchecked_Deallocation;
@@ -572,6 +573,10 @@ procedure Codec_Interop_Check is
                if Extract_ZIP (Image, "data", Status) /= Plain then
                   raise Program_Error with "reference ZIP mismatch " & Status'Image;
                end if;
+            elsif XZ (Image, Plain'Length, Status, Workers => 2) /= Plain then
+               raise Program_Error with "indexed XZ mismatch " & Status'Image;
+            elsif XZ_Read_Range (Image, 0, Plain'Length, Status, Workers => 2) /= Plain then
+               raise Program_Error with "XZ range mismatch " & Status'Image;
             elsif XZ (Image, Plain'Length, Status) /= Plain then
                raise Program_Error with "reference XZ mismatch " & Status'Image;
             end if;
@@ -859,6 +864,33 @@ begin
    then
       Check_Volumes;
       return;
+   end if;
+   if Ada.Command_Line.Argument_Count = 4
+     and then Ada.Command_Line.Argument (1) in "--xz-encode" | "--xz-decode"
+   then
+      declare
+         use Ada.Command_Line;
+         Work : XZ_Workspace;
+         Input : constant Byte_Array := Read (Argument (2));
+         Value : constant Natural := Natural'Value (Argument (4));
+         Output : constant Byte_Array :=
+           (if Argument (1) = "--xz-encode"
+            then XZ_LZMA2 (Input, Work, Status, (Level => Value, Dictionary_Log => 16))
+            else XZ (Input, Value, Status, Workers => 1));
+         View : constant Ada.Streams.Stream_Element_Array (1 .. Output'Length)
+           with Import, Address => Output'Address;
+         File : IO.File_Type;
+      begin
+         Check;
+         if Ada.Directories.Exists (Argument (3)) then
+            raise Program_Error with "choose a new output file";
+         end if;
+         IO.Create (File, IO.Out_File, Argument (3));
+         IO.Write (File, View);
+         IO.Close (File);
+      end;
+      --  Match zstd_file timing once all files are closed and owners finalized.
+      GNAT.OS_Lib.OS_Exit (0);
    end if;
    case Ada.Command_Line.Argument_Count is
       when 0 =>

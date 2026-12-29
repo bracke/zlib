@@ -29,6 +29,9 @@ For unknown input sizes, use `LZMA_Alone_Compress_Stream (Read, Write, Status)`.
 Return a zero count at EOF. The encoder emits an end marker. Discard partial output on failure.
 
 For LZ4, Brotli, BZip2, XZ and LZMA-alone see [callback codecs](API.md#callback-codecs).
+For a complete XZ image, [indexed reads](API.md#xz-encoding-and-indexed-reads)
+can skip unrelated blocks or decode independent blocks in parallel. Sequential
+callbacks remain the choice for nonseekable input.
 A short read supplies more data. Only a zero count signals EOF. A consumer
 can stop early by clearing `Continue`. Check the final status before trusting
 bytes that arrived ahead of a checksum or end marker. Use `Process_Stream`

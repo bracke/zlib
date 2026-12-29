@@ -639,6 +639,55 @@ package body Zlib_Streaming_File_Tests is
       Plain : constant Zlib.Byte_Array (0 .. 4) := [2, 4, 6, 8, 10];
       Status : Zlib.Status_Code;
 
+      procedure Check_Indexed is
+         use Zlib;
+         subtype U64 is Interfaces.Unsigned_64;
+         Work : XZ_Workspace;
+         Data : constant Heap_Bytes.Holder := Heap_Bytes.Create (17, 150_123);
+         Source : Byte_Array renames Data.Data.all;
+         use type Interfaces.Unsigned_32;
+         Seed : Interfaces.Unsigned_32 := 1;
+      begin
+         for B of Source loop
+            Seed := Seed * 1_664_525 + 1_013_904_223;
+            B := Byte (Interfaces.Shift_Right (Seed, 24));
+         end loop;
+         for Level in 1 .. 9 loop
+            declare
+               Last : constant Natural := (if Level = 9 then Source'Last else 10_000);
+               Options : constant XZ_Options := (Level, 11 + Level);
+               Image : constant Byte_Array := XZ_LZMA2 (Source (17 .. Last), Work, Status, Options);
+            begin
+               Assert (Status = Ok and then Image (Image'First + 16) = Byte (2 * (Level - 1)), "XZ dictionary");
+               Assert (XZ (Image, Status) = Source (17 .. Last) and then Status = Ok, "XZ random" & Level'Image);
+            end;
+         end loop;
+         Source := [others => 42];
+         declare
+            A : constant Byte_Array := XZ_LZMA2 (Source, Work, Status, (6, 20), Check => XZ_SHA256);
+            B : constant Byte_Array := XZ_LZMA2 (Plain, Work, Status, Check => XZ_CRC64);
+            Image : Byte_Array := A & Byte_Array'[0, 0, 0, 0] & B;
+            N : constant Natural := Source'Length;
+         begin
+            Assert (Status = Ok and then A'Length < 256, "XZ long repetition across 64 KiB");
+            Assert (XZ (Image, N + 5, Status, 2) = Source & Plain and then Status = Ok, "XZ parallel");
+            Assert (XZ (Image, N + 4, Status, 2)'Length = 0 and then Status = Insufficient_Memory, "XZ full cap");
+            Assert (XZ_Read_Range (Image, U64 (N - 2), 5, Status, 2, N) = [42, 42, 2, 4, 6]
+                    and then Status = Ok, "XZ range across padding");
+            Assert (XZ_Read_Range (Image, U64 (N), 5, Status, 2, 5) = Plain and then Status = Ok, "XZ skip");
+            Assert (XZ_Read_Range (Image, 1, 1, Status, 1, N - 1)'Length = 0
+                    and then Status = Insufficient_Memory, "XZ block limit");
+            Assert (XZ_Read_Range (Image, U64 (N + 5), 0, Status)'Length = 0 and then Status = Ok, "XZ EOF");
+            Assert (XZ_Read_Range (Image, U64'Last, 1, Status)'Length = 0
+                    and then Status = Invalid_Header, "XZ offset overflow");
+            Image (Image'First + 24) := 0;
+            Assert (XZ_Read_Range (Image, U64 (N), 5, Status) = Plain and then Status = Ok, "XZ skip damaged block");
+            Assert (XZ (Image, N + 5, Status, 2)'Length = 0 and then Status /= Ok, "XZ reject damaged block");
+            Image (Image'Last - 12) := Image (Image'Last - 12) xor 1;
+            Assert (XZ_Read_Range (Image, 0, 0, Status)'Length = 0 and then Status = Invalid_Checksum, "XZ index");
+         end;
+      end Check_Indexed;
+
       procedure Check_Quotas is
          Image : Zlib.Byte_Array := Zlib.XZ_LZMA2 (Plain, Zlib.XZ_None, Status);
          First : constant Natural := Image'First + 12;
@@ -691,6 +740,7 @@ package body Zlib_Streaming_File_Tests is
       end Check_Quotas;
    begin
       Check_Quotas;
+      Check_Indexed;
       for Check in Zlib.XZ_Check loop
          declare
             Packed : constant Zlib.Byte_Array := Zlib.XZ_LZMA2 (Plain, Check, Status);

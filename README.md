@@ -140,6 +140,8 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - [Callback codecs](docs/API.md#callback-codecs) for LZ4, Brotli, BZip2, LZMA-alone and XZ
 - `Process_Stream` with 64-bit cumulative transfer limits, workspace reservations and cancellation
 - Ordered parallel raw Deflate, BZip2, XZ and independent LZ4 blocks, ZIP members and non-solid 7z folders
+- XZ levels 1–9, reusable match tables and 4 KiB to 1 MiB dictionaries
+- [Parallel XZ decoding and indexed reads](docs/API.md#xz-encoding-and-indexed-reads) across concatenated streams
 - XZ branch filters, including RISC-V, accept aligned 32-bit start offsets through `XZ_Filter.Start_Offset`.
 - [Optional Tarlib adapters](tar_streams/README.md) for compressed TAR streams
 - native [Zstandard](docs/API.md#zstandard-streaming) byte arrays, callback

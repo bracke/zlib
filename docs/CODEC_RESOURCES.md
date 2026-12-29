@@ -27,6 +27,13 @@ measurements](STACK_USAGE.md) and [heap measurements](HEAP_USAGE.md).
 | Process_Stream | 64-bit input and output totals, workspace, Natural-sized XZ block and index caps | Reserves the job batch before reading and returns Codec_Usage |
 | Deflate_Raw_Stream | Caller counts transfers. Optional memory limit of 8 MiB per configured worker and cancellation polling | Per worker, one 32 KiB input, preceding history, Deflate state and pending block |
 
+The XZ array writer retains a 65,536-entry hash table and one position per
+byte up to the configured dictionary size in `XZ_Workspace`. The table
+grows to fit the largest request so far. The indexed XZ reader stores one
+descriptor per stream, up to 16 jobs, decoder history per active job and
+the requested result. A short range can still require decoding a large
+block. Bound that work with `Max_Block_Bytes`.
+
 Reservations count planned workspace, including transient growth. They exclude
 caller buffers, runtime overhead and disk spools. They are conservative and
 can reject a job whose actual allocation would be smaller. The XZ estimate

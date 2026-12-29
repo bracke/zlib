@@ -75,6 +75,9 @@ synchronization.
 | Bound XZ decoding | Set `Max_Block_Bytes` and `Max_Index_Bytes` (includes padding and CRC32, minimum 8) |
 | XZ RISC-V at a halfword boundary | `XZ_LZMA2 (Data, [(XZ_RISCV, 1, 2)], XZ_CRC64, Status)` |
 | XZ at a branch origin | `XZ_LZMA2 (Data, [(XZ_ARM64, 1, 16#1000#)], XZ_CRC64, Status)` |
+| Reuse XZ match tables | Declare `W : XZ_Workspace` and call `XZ_LZMA2 (Input, W, Status, (3, 16))` |
+| Parallel XZ decode | `XZ (Image, Max_Output_Bytes, Status, Workers => 4)` |
+| Read an exact XZ slice | `XZ_Read_Range (Image, Offset, Length, Status, Workers => 2)` |
 | XZ with an integrity check | `XZ_LZMA2 (Input, XZ_SHA256, Status)` |
 | ZIP with Zstandard | `ZIP (Input, Name, ZIP_Zstandard, Status)` |
 | Mixed-method ZIP | `ZIP_Files (Paths, Target, Names, Status, Methods, Workers => 2)` |

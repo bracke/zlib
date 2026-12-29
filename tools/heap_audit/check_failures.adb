@@ -17,6 +17,37 @@ procedure Check_Failures is
    Names : constant Text_Array := [To_Unbounded_String ("in")];
    Status : Status_Code;
 
+   procedure Sweep_XZ is
+      Plain : constant Byte_Array (1 .. 512) := [others => 7];
+      Image : constant Byte_Array := XZ_LZMA2 (Plain, Status);
+
+      procedure Trial (Decode : Boolean; Failure : Natural) is
+      begin
+         Start (Failure);
+         declare
+            Space : XZ_Workspace;
+            Data : constant Byte_Array :=
+              (if Decode then XZ_Read_Range (Image, 0, Plain'Length, Status)
+               else XZ_LZMA2 (Plain, Space, Status));
+         begin
+            pragma Assert (if Failure = 0 then Data = (if Decode then Plain else Image) else Data'Length = 0);
+         end;
+         Stop;
+         pragma Assert
+           (not Overflowed and then Live = 0 and then Refused = (Failure /= 0)
+            and then Status = (if Failure = 0 then Ok else Insufficient_Memory),
+            "XZ decode=" & Decode'Image & Failure'Image & " " & Status'Image & " live" & Live'Image);
+      end Trial;
+   begin
+      pragma Assert (Status = Ok);
+      for Decode in Boolean loop
+         Trial (Decode, 0);
+         for I in 1 .. Calls loop
+            Trial (Decode, I);
+         end loop;
+      end loop;
+   end Sweep_XZ;
+
    procedure Sweep_Writers is
       package D renames Ada.Directories;
       package IO renames Ada.Streams.Stream_IO;
@@ -126,4 +157,5 @@ begin
       pragma Assert (Refused and then Status = Insufficient_Memory and then Live = 0);
    end loop;
    Sweep_Writers;
+   Sweep_XZ;
 end Check_Failures;

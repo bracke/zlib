@@ -99,6 +99,9 @@ available, and encrypted wrong-password checks.
 - `Deflate_Raw_Stream` accepts a worker count and preserves block history.
 - `Compress_Stream` and `Compress_File` encode LZ4, Brotli, XZ or BZip2.
   See docs/API.md for callback decoders and parallel worker settings.
+- `XZ_LZMA2` accepts an `XZ_Workspace` and `XZ_Options` for reusable encoding.
+  `XZ (Input, Limit, Status, Workers)` decodes indexed blocks in parallel.
+  `XZ_Read_Range` decodes only overlapping blocks of an in-memory image.
 - `LZ4_Compress`, `Brotli_Compress` and `XZ_LZMA2` encode arrays.
 - RAR extraction refuses unchecked encrypted data by default. `Allow_Unverified => True`
   requires independent verification by the caller.

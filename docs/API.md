@@ -109,6 +109,38 @@ An invalid offset returns `Unsupported_Method`. Omit Filters for plain LZMA2. Ch
 `XZ_None`, `XZ_CRC32` (default), `XZ_CRC64` and `XZ_SHA256`.
 See [compressed TAR adapters](../tar_streams/README.md) for use with Tarlib.
 
+### XZ encoding and indexed reads
+
+`XZ_LZMA2 (Input, Workspace, Status, Options, Filters, Check)` compresses a single
+block. Declare one `XZ_Workspace` per concurrent encoder. The first call
+allocates match tables, later calls reuse or grow them, and scope exit
+releases them. Each call resets the history. Output and probability tables
+still require temporary storage. The existing overloads use a local workspace.
+
+`XZ_Options.Level` ranges from 1 to 9 and defaults to 3. Level 1 indexes
+token starts. Higher levels index the entire match and search progressively
+longer hash chains. Levels 4–9 also compare short matches with the next
+position. These settings are specific to this library. A higher level can
+cost more time without reducing the output. `Dictionary_Log` ranges from
+12 to 20 and defaults to 16. The dictionary has `2 ** Dictionary_Log` bytes.
+The writer resets history at chunk boundaries and falls back to stored
+chunks when compression would increase the size.
+
+`XZ (Input, Max_Output_Bytes, Status, Workers)` checks the combined decoded
+size before allocating the result and decodes all blocks in batches of up
+to 16 workers. `XZ_Read_Range (Input, Offset, Length, Status, Workers,
+Max_Block_Bytes)` reads exactly Length bytes at a zero-based decoded offset.
+It defaults to one worker and a 64 MiB limit per selected block. The input
+must contain the entire compressed image. Both calls support concatenated
+streams and four-byte padding. Each call scans the indexes afresh.
+
+A range read validates every stream header, index and footer, then decompresses
+and verifies each overlapping block in full. Corruption in a skipped block
+can go undetected. A zero-length range at EOF is valid. An out-of-bounds
+range gives `Invalid_Header`. A selected block over the limit gives
+`Insufficient_Memory`. On failure the result is empty. See the
+[example](../examples/codec_writers.adb) and [measurements](BENCHMARKS.md#xz-encoder-and-indexed-decoder).
+
 ## Binary data types
 
 ```ada

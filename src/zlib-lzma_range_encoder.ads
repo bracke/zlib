@@ -21,7 +21,7 @@ package Zlib.LZMA_Range_Encoder is
    procedure Encode_Bit
      (E    : in out Encoder;
       Prob : in out Interfaces.Unsigned_32;
-      Bit  : Natural);
+      Bit  : Natural) with Inline;
 
    procedure Encode_Bit_Tree
      (E      : in out Encoder;

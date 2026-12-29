@@ -324,6 +324,9 @@ cmp "$dir/mixed" "$dir/back"
 # Two independently compressed blocks must share a single stream index.
 "$tool" --xz-blocks "$dir/mixed" "$dir/parallel.xz"
 xz --robot --list "$dir/parallel.xz" | awk '$1 == "totals" && $2 == 1 && $3 == 2 {ok=1} END {exit !ok}'
+"$tool" "$dir/mixed" "$dir/" "$dir/parallel.xz"
+xz --block-size=32KiB --check=sha256 -c "$dir/mixed" > "$dir/indexed.xz"
+"$tool" "$dir/mixed" "$dir/" "$dir/indexed.xz"
 xz -dc "$dir/parallel.xz" > "$dir/back"
 cmp "$dir/mixed" "$dir/back"
 xz --format=lzma -dc "$dir/native.lzma" > "$dir/back"

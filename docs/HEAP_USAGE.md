@@ -45,6 +45,10 @@ stored 7z and Deflate 7z file creation. Each refusal must return
 `Insufficient_Memory`, release all tracked allocations, preserve the existing
 output and leave no partial file. These trials are separate from the CSV totals.
 
+The same probe sweeps allocation failures in XZ workspace encoding and
+indexed range decoding. It checks empty failure results, status codes and
+zero tracked live bytes after scope exit.
+
 The 4 KiB run refused each of the 613 allocation attempts observed in the
 successful runs, one per process. At 64 KiB the probe refused 440 allocations.
 It tested every baseline position except for LZMA and LZMA2 encoding, where
@@ -75,13 +79,13 @@ how many allocations overlap.
 
 | Encoder | Worker stack | Worker secondary | Peak heap |
 | --- | ---: | ---: | ---: |
-| Raw Deflate | 13,940 | 0 | 30,891,976 |
-| Independent LZ4 | 5,164 | 75,808 | 3,948,696 |
-| BZip2 | 29,220 | 0 | 16,586,976 |
-| XZ | 25,132 | 42,496 | 30,673,904 |
-| Zstandard | 36,980 | 32 | 45,361,280 |
-| ZIP Deflate | 15,268 | 96 | 2,036,980 |
-| Non-solid 7z Deflate | 15,348 | 96 | 3,279,676 |
+| Raw Deflate | 13,940 | 0 | 26,981,368 |
+| Independent LZ4 | 5,228 | 75,808 | 4,869,088 |
+| BZip2 | 29,220 | 0 | 20,436,488 |
+| XZ | 4,076 | 5,808 | 8,094,800 |
+| Zstandard | 36,980 | 32 | 45,317,964 |
+| ZIP Deflate | 15,268 | 96 | 5,138,192 |
+| Non-solid 7z Deflate | 15,348 | 96 | 6,029,792 |
 
 Each BINARY_V1 stream uses 65,536 bytes per configured worker plus 13 bytes. Raw
 Deflate uses 32 KiB jobs, so its 16-worker run created 32 tasks in two
@@ -96,9 +100,9 @@ caller retained its array result on the secondary stack, peaking at
 
 Five additional two-worker cases give the first job a full block of
 pseudorandom data and the second just 13 bytes. All five produced the
-original bytes in order. The XZ worker secondary stack fell from 217,280 to
-151,728 bytes in this case. Workers now borrow the input block directly,
-skipping the empty filter transform and callback restaging. The width-16 results above use a different input
+original bytes in order. The XZ worker secondary stack fell from 151,728 to
+76,768 bytes in this case with the new encoder. Workers borrow the input
+block directly and keep the match and probability tables on the heap. The width-16 results above use a different input
 and cannot serve as upper bounds for other data.
 
 The probe uses a synchronized GNAT allocation table and a dependent-task

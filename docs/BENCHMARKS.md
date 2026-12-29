@@ -7,7 +7,74 @@ Compression and inflate tools report the last run, aggregate throughput, and
 repeat-aware minimum, maximum, and average byte counts so local before/after
 comparisons can separate deterministic output size from timing variance.
 
+## XZ encoder and indexed decoder
+
+The XZ writer now searches one hash chain per token, reuses the most
+recent distance and takes long matches directly. The previous encoder
+priced seven property combinations per 4 KiB chunk. On a repeated sentence,
+a Linux `perf record` profile of the earlier probe attributed 66.6% of
+samples to `LZMA_Match_Finder.Match_Length`. The current default keeps
+64 KiB of history and uses level 3. The 7z writer retains its own parser.
+
+### Paired XZ measurements
+
+Linux x86-64, Ryzen 7 7840U, GNAT 15.2 release builds, CPU 2, three timed
+processes per input and revision. The first revision alternated by run.
+Each `measure_workers` invocation used one worker, `Process_Stream` with
+64 KiB blocks, 131,085 plain bytes and a byte-for-byte round trip.
+The baseline is the encoder in `9df120d`. Values are medians in MiB/s.
+The host also ran validation jobs. Small decode differences can be noise.
+
+| Input | Old bytes | New bytes | Old encode | New encode | Old decode | New decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Binary counters | 21,780 | 11,496 | 0.217 | 28.614 | 20.495 | 21.625 |
+| Pseudorandom bytes | 131,288 | 131,192 | 0.798 | 11.061 | 83.418 | 86.864 |
+| Repeated byte | 1,172 | 272 | 0.078 | 66.815 | 90.054 | 101.895 |
+| Repeated sentence | 2,896 | 396 | 0.089 | 67.362 | 84.551 | 109.445 |
+
+Encoding was faster in 4 of 4 cases. Decoding the new streams was faster
+in 4 of 4 cases in this run. The sequential decoder is unchanged.
+To repeat an individual observation after [building the probes](HEAP_USAGE.md),
+run `taskset -c 2 obj/heap_audit/stack_audit/measure_workers xz_stream text 1 131085 time`.
+The other corpus names are `binary_v1`, `random` and `repeated`.
+
+### File comparison
+
+The [file results](xz_comparison.csv) cover the concatenated Ada bodies
+in `src`, the Markdown files in `docs` at measurement time and the release
+`codec_interop_check` executable. These inputs change with the checkout
+and build. The Linux release run used CPU 2, three repetitions, one worker
+and level 3 for each encoder. Levels are specific to each implementation.
+Ada XZ used a 64 KiB dictionary and a single indexed block. XZ Utils 5.4.5
+used its preset 3 dictionary. Both Ada Zstandard and the Zstandard 1.5.5 CLI
+used level 3. Timings include startup and file I/O. Every output was checked
+against the original bytes and cross-decoded by the other implementation.
+
+| Ada source, 2,317,565 bytes | Encoded bytes | Encode MiB/s | Decode MiB/s |
+|---|---:|---:|---:|
+| Ada XZ | 472,248 | 28.191 | 33.411 |
+| XZ Utils | 341,372 | 10.774 | 108.394 |
+| Ada Zstandard | 425,473 | 160.380 | 327.487 |
+| Zstandard CLI | 422,314 | 163.797 | 271.707 |
+
+Ada XZ encoded faster than stock XZ in 3 of 3 cases and decoded faster in
+0 of 3. Stock XZ produced smaller files in all three. Ada Zstandard was
+faster than Ada XZ in 3 of 3 cases for encoding and 3 of 3 for decoding.
+Ada XZ produced a smaller file than Ada Zstandard only for the executable.
+The measurements include background load and the codecs use different APIs.
+They do not measure scaling with worker count.
+
+```sh
+(cd tools && alr build --profiles='*=release' -- codec_interop_check.adb zstd_file.adb)
+taskset -c 2 perl tools/compare_xz.pl
+```
+
+Pass file paths to concatenate a custom corpus of up to 256 MiB.
+Set `XZ_BENCH_RUNS` to a positive odd number to change the repetition count.
+
 ## Cross-codec matrix
+
+This earlier comparison predates the XZ encoder changes above.
 
 The [56 measurements](codec_benchmarks.csv) cover 131,085 bytes per case,
 three timed processes and a separate instrumented encode per case.

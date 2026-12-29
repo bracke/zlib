@@ -59,7 +59,9 @@ The [heap sweep](HEAP_USAGE.md) finished 84 successful cases and 1,053 allocatio
 with zero tracked live bytes. The [worker matrix](worker_usage.csv) covered 52 scenarios,
 including 18 memory failures. For two XZ workers on 65,549 pseudorandom bytes, removing
 callback restaging and the empty transform reduced the worker secondary stack peak from
-217,280 to 151,728 bytes. The release resource CI script passed locally. See the [stack watermarks](STACK_USAGE.md) and
+217,280 to 151,728 bytes. The [updated XZ encoder](BENCHMARKS.md#xz-encoder-and-indexed-decoder)
+reduced that measurement to 76,768 bytes. The release resource CI script passed locally.
+See the [stack watermarks](STACK_USAGE.md) and
 [dynamic frame review](DYNAMIC_FRAMES.md) for separate task and secondary stack figures.
 
 For solid extraction, each of four files contained 4 MiB of zeros followed by a distinct ASCII

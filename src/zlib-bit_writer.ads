@@ -41,6 +41,8 @@ package Zlib.Bit_Writer is
    --  flushed; callers must call Flush_Byte first when padding is required.
    --  @param W W argument supplied to To_Array
    --  @return result produced by To_Array
+   function Byte_Count (W : Writer) return Natural with Inline;
+   --  Number of complete bytes already buffered.
 private
    package Byte_Vectors is new Ada.Containers.Vectors
      (Index_Type   => Natural,
@@ -51,4 +53,5 @@ private
       Current_Byte : Zlib.Byte := 0;
       Bit_Index    : Natural range 0 .. 7 := 0;
    end record;
+   function Byte_Count (W : Writer) return Natural is (Natural (W.Data.Length));
 end Zlib.Bit_Writer;

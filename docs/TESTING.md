@@ -656,7 +656,11 @@ bsdtar, lz4 or brotli executables. Supply a file as an argument to change
 the input. The script checks the zlib header, DICTID and trailer independently
 using awk. A stored prefix supplies dictionary history to gzip for an independent
 check of the raw Deflate blocks. A two-worker XZ test checks the number of blocks and streams with
-`xz --robot --list`. The program checks XZ filters in both directions with zero and nonzero branch offsets, decodes
+`xz --robot --list`. Both a native two-block image and a stock SHA-256
+image with 32 KiB blocks pass through the indexed decoder and range reader.
+The AUnit XZ cases check workspace growth, every level, cross-stream reads,
+invalid ranges, exact limits, corrupt blocks and damaged indexes.
+The program checks XZ filters in both directions with zero and nonzero branch offsets, decodes
 LZMA-alone with a 4 KiB dictionary and compares extracted bytes for each
 supported ZIP method. Stock 7-Zip supplies Stored, Deflate, Deflate64, BZip2,
 LZMA with an end marker and PPMd8. When available, the zstd CLI supplies

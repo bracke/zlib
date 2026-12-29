@@ -33,6 +33,7 @@ package body Zlib.Stream_Encoders is
       Checksum : LZ4_Decoder.Hash_State;
       History : Heap_Bytes.Holder;
       Available : Natural := 0;
+      XZ_State : XZ_Workspace;
       Source : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Block_Size);
       Data : Byte_Array renames Source.Data.all;
       Table : Tables.Holder;
@@ -637,7 +638,7 @@ package body Zlib.Stream_Encoders is
                when XZ_Stream =>
                   declare
                      Packed : constant Byte_Array :=
-                       XZ_LZMA2 (Data (1 .. Size), Status);
+                       XZ_LZMA2 (Data (1 .. Size), XZ_State, Status);
                   begin
                      if Status /= Ok then
                         return;
