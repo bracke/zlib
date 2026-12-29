@@ -1,5 +1,5 @@
 #!/bin/sh
-# Use the shipped suite with the package itself as the only local pin.
+# Only the pre-publication workflow supplies a local CryptoLib checkout.
 set -eu
 work=$(mktemp -d "$PWD/package-tests.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -18,8 +18,15 @@ zlib = "*"
 [[pins]]
 zlib = { path = ".." }
 MANIFEST
+case ${1:-} in
+    --local-cryptolib)
+        echo 'cryptolib = { path = "../../cryptolib" }' >>"$work/alire.toml" ;;
+    "") ;;
+    *) echo "Unexpected argument: $1" >&2; exit 2 ;;
+esac
 (
     cd "$work"
+    alr --non-interactive update
     alr --non-interactive build
     ./bin/tests
 )

@@ -907,7 +907,8 @@ begin
       return;
    end if;
    if Ada.Command_Line.Argument_Count = 4
-     and then Ada.Command_Line.Argument (1) in "--xz-encode" | "--xz-decode"
+     and then Ada.Command_Line.Argument (1) in "--xz-encode" | "--xz-decode" | "--xz-tree"
+       | "--xz-extreme" | "--xz-tuned" | "--raw-lzma2" | "--decode-lzma2"
    then
       declare
          use Ada.Command_Line;
@@ -917,6 +918,18 @@ begin
          Output : constant Byte_Array :=
            (if Argument (1) = "--xz-encode"
             then XZ_LZMA2 (Input, Work, Status, (Level => Value, Dictionary_Log => 16))
+            elsif Argument (1) = "--xz-tree" then
+               XZ_LZMA2 (Input, Work, Status, (Value, 16), Tuning => (Finder => Binary_Tree, others => <>))
+            elsif Argument (1) = "--xz-extreme" then
+               XZ_LZMA2 (Input, Work, Status, (Value, 16), Check => XZ_CRC64, Store_Sizes => True,
+                         Profile => (Extreme, True, False, 98_304))
+            elsif Argument (1) = "--xz-tuned" then
+               XZ_LZMA2 (Input, Work, Status, (Value, 25), Check => XZ_CRC64,
+                         Tuning => (2, 2, 3, Binary_Tree_4, 64, 96, True), Store_Sizes => True)
+            elsif Argument (1) = "--raw-lzma2" then
+               LZMA2_Raw_Compress (Input, Status, (Value, 16), (2, 2, 3, Binary_Tree, 64, 96, False))
+            elsif Argument (1) = "--decode-lzma2" then
+               LZMA2_Raw_Decompress (Input, Value, Status)
             else XZ (Input, Value, Status, Workers => 1));
          View : constant Ada.Streams.Stream_Element_Array (1 .. Output'Length)
            with Import, Address => Output'Address;

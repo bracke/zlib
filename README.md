@@ -140,7 +140,22 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - [Callback codecs](docs/API.md#callback-codecs) for LZ4, Brotli, BZip2, LZMA-alone and XZ
 - `Process_Stream` with 64-bit cumulative transfer limits, workspace reservations and cancellation
 - Ordered parallel raw Deflate, BZip2, XZ and independent LZ4 blocks, ZIP members and non-solid 7z folders
-- XZ levels 1–9, reusable match tables and 4 KiB to 16 MiB dictionaries
+- XZ levels 1–9, reusable models and match tables, block statistics and 4 KiB to 1 GiB dictionaries and up to 512 MiB per encoder block
+- [XZ profiles](docs/API.md#profiles-and-parsing) for speed, ratio, full-chunk parsing and adaptive block sizes
+- [Resumable XZ buffers](docs/API.md#resumable-buffers) for XZ and raw LZMA2, explicit stream boundaries and padding
+- [Batched XZ ranges](docs/API.md#reading-multiple-ranges), remote reads, prefetch, FIFO or LRU caching and persistent indexes
+- Prepared XZ worker pools with caller-owned scratch for allocation-free filtered and concatenated streams
+- Parallel compression within a single XZ block, measured filter selection and throughput targets
+- Paged disk indexes, remote incremental XZ checkpoints, concurrent range reads and verified temporary output
+- Parallel raw LZMA2 encoding and decoding, adaptive batch widths and mid-block parallel XZ checkpoints
+- Caller-buffer verification, adaptive read-ahead, truncated block recovery and JSON decoder statistics
+- XZ checkpoints, provisional dictionary-bounded output, raw LZMA2 presets and per-block tuning and statistics
+- Shared XZ cache reads, background prefetch and trusted reopening of immutable local and remote sources
+- Parallel XZ diagnostics, layout-preserving index rebuilds and unchecked recovery at dictionary resets
+- XZ multi-error verification, recovery reports, compressed block copying and strict file repair
+- [XZ tuning](docs/API.md#encoder-tuning), adaptive match search, automatic filters and optional block sizes
+- [Push sessions](docs/API.md#push-sessions), shared indexes, raw LZMA2 and [memory planning](docs/API.md#memory-planning) for caller-owned buffers
+- [XZ stream and block metadata, verification and file recovery](docs/API.md#inspection-and-recovery) for individually verified blocks
 - [Parallel XZ decoding and indexed reads](docs/API.md#xz-encoding-and-indexed-reads) for arrays and open files
 - XZ branch filters, including RISC-V, accept aligned 32-bit start offsets through `XZ_Filter.Start_Offset`.
 - [Optional Tarlib adapters](tar_streams/README.md) for compressed TAR streams
@@ -375,7 +390,7 @@ alr exec -- gprbuild -P zlib.gpr
 alr exec -- gnatprove -P zlib.gpr --level=4
 alr test
 (cd tests && alr exec -- gprbuild -P tests.gpr && ./bin/tests)
-alr exec -- gprbuild -P examples/examples.gpr
+(cd examples && alr build)
 (cd tools && alr build)
 ./tools/bin/smoke_test
 ./tools/bin/seven_zip_interop_check
@@ -398,11 +413,13 @@ successfully when `7z` is not on `PATH`.
 
 ## Release readiness
 
-The crate metadata currently declares `licenses = "MIT OR Apache-2.0 WITH LLVM-exception"`.
-The repository `LICENSE` file contains the MIT license text, the full Apache
-License 2.0 text, and the LLVM exception text matching that expression. Before
-publishing a package, run `tools/bin/check_all` from the repository root and
-ensure `check_zlib` passes and the run ends with `zlib release checklist passed`.
+The release manifest declares the [MIT license](LICENSE). Before publication,
+run `tools/bin/check_all` from the repository root and confirm that it ends
+with `zlib release checklist passed`.
+
+Build a source distribution with `sh tools/package_release.sh` and verify it
+with `sh tools/check_release_package.sh`. The [packaging guide](docs/TESTING.md#release-source-archive)
+covers dependencies, checksums and workflow artifacts.
 
 ## Documentation
 
@@ -642,7 +659,7 @@ See:
 Useful validation commands:
 
 ```sh
-alr exec -- gprbuild -P examples/examples.gpr
+(cd examples && alr build)
 (cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all

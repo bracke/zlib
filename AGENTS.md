@@ -32,7 +32,12 @@ reading and writing, and other archive readers.
   [the Zstandard API](docs/API.md#zstandard-streaming).
 - Keep XZ history across LZMA2 chunks within each independent block. Preserve
   ordered callbacks and the combined memory limits for parallel decoding.
-  Indexed reads verify all stream metadata and only the selected blocks.
+  Indexed reads verify stream metadata and selected blocks. Default v3/v4
+  sidecar loading and saved checkpoint range reads fingerprint the full source.
+  Keep trusted loading restricted to immutable sources. Version 2 checkpoints contain private
+  decoder state. Preserve their wire format across builds. Version 3 checkpoint
+  directories store sparse snapshots and source fingerprints. Keep unchecked
+  fragment recovery separate from verified decoding.
 - Keep worker batches bounded and publish results in input order. Preserve
   `Process_Stream` transfer counts separately from workspace reservations.
   See [resource inventory](docs/CODEC_RESOURCES.md) for staging and limits.
@@ -58,6 +63,10 @@ Run GNAT tools through `alr exec --` in the relevant crate. Plain system
 `gnat*`, `gnatprove` and `gprbuild` may select an older compiler.
 The development manifests use sibling checkouts of `../cryptolib` and
 `../project_tools`. Run `alr build` in each crate to generate its configuration.
+
+Keep local Alire state and generated crate configurations out of version control.
+If local Alire settings disable automatic dependency updates, run `alr update`
+in each fresh crate before building.
 
 The optional `tar_streams` crate also uses sibling `../tarlib` and `../hostkit`.
 See [TAR checks](tar_streams/README.md) when changing its adapters.
@@ -101,6 +110,11 @@ run `sh tools/check_archive_attributes.sh` and
 separate Linux checkout to isolate the release probes from development builds.
 If a tool is unavailable, report the skipped checks and perform the available
 static checks. See [testing](docs/TESTING.md).
+
+Build the source distribution from a clean tree with `sh tools/package_release.sh`.
+Run `sh tools/check_release_package.sh` to verify reproducibility and test the
+extracted archive. Update the source file selection when adding a new layout.
+See [release packaging](docs/TESTING.md#release-source-archive).
 
 ### Zstandard validation
 

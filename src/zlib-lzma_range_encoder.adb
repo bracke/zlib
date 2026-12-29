@@ -10,8 +10,14 @@ package body Zlib.LZMA_Range_Encoder is
       if E.Low < 16#FF00_0000# or else Low_Hi /= 0 then
          Temp := E.Cache;
          loop
-            Zlib.Bit_Writer.Write_Byte_Aligned
-              (E.Writer, Byte ((Temp + Low_Hi) and 16#FF#));
+            if E.Buffer = null then
+               Zlib.Bit_Writer.Write_Byte_Aligned (E.Writer, Byte ((Temp + Low_Hi) and 16#FF#));
+            else
+               E.Used := E.Used + 1;
+               if E.Used <= E.Buffer'Length then
+                  E.Buffer (E.Used) := Byte ((Temp + Low_Hi) and 16#FF#);
+               end if;
+            end if;
             E.Cache_Size := E.Cache_Size - 1;
             exit when E.Cache_Size = 0;
             Temp := 16#FF#;

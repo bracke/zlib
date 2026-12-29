@@ -7,7 +7,12 @@ procedure Process_Stream
       Workers : Compression_Workers := 1; Options : LZ4_Options := (others => <>);
       Brotli_Window : Brotli_Window_Log := 16; Cancel : access function return Boolean := null;
       Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
-      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536)
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536;
+      Tuning : XZ_Tuning := (others => <>); Filters : XZ_Filter_Array := []; Check : XZ_Check := XZ_CRC32;
+      Store_Sizes : Boolean := False;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Profile : XZ_Profile := (others => <>))
 is
    subtype U64 is Interfaces.Unsigned_64;
    MiB : constant := 1_048_576;
@@ -24,7 +29,8 @@ is
             when LZ4_Frame => 2 * MiB,
             when Brotli_Stream => 2 * MiB + 2 ** Brotli_Window,
             when BZip2_Stream => 6 * MiB,
-            when XZ_Stream => U64'Max (16 * MiB, 16 * U64 (XZ_Block_Bytes)))
+            when XZ_Stream => XZ_Job_Memory
+              (XZ_Block_Bytes, XZ_Planned_Finder (Profile, Tuning.Finder)))
       else
         (case Format is
             when LZ4_Frame => 16 * MiB,
@@ -43,7 +49,9 @@ is
    end Stop;
    procedure Poll is
    begin
-      if Cancel /= null and then Cancel.all then
+      if (Cancel /= null and then Cancel.all)
+        or else (Progress /= null and then not Progress (Usage.Input_Bytes, Usage.Output_Bytes))
+      then
          Stop (Cancelled);
       end if;
    end Poll;
@@ -95,7 +103,7 @@ begin
       if Encoding then
          Compress_Stream
            (Format, Supply'Access, Send'Access, Status, Workers, Options, Brotli_Window, Preset, Dictionary_ID,
-            XZ_Settings, XZ_Block_Bytes);
+            XZ_Settings, XZ_Block_Bytes, Tuning, Filters, Check, Store_Sizes, Profile => Profile);
       else
          case Format is
             when LZ4_Frame =>
@@ -111,6 +119,7 @@ begin
                   Workers => Workers);
          end case;
       end if;
+      Poll;
    exception
       when Stopped => Status := Reason;
       when Storage_Error => Status := Insufficient_Memory;

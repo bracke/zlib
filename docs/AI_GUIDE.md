@@ -158,8 +158,8 @@ alr exec -- gnatls --version
 alr exec -- gprbuild -P zlib.gpr
 cd tests && alr exec -- gprbuild -P tests.gpr
 cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```

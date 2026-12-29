@@ -29,12 +29,6 @@ procedure Check_Zlib is
    Gprbuild_Tests_Args : constant Argument_List :=
      [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("gprbuild"),
       4 => new String'("-P"), 5 => new String'("tests.gpr")];
-   Gprbuild_Examples_Args : constant Argument_List :=
-     [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("gprbuild"),
-      4 => new String'("-P"), 5 => new String'("examples.gpr")];
-   Gprbuild_Tools_Args : constant Argument_List :=
-     [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("gprbuild"),
-      4 => new String'("-P"), 5 => new String'("tools.gpr")];
    Tests_Run_Args : constant Argument_List :=
      [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("./bin/tests")];
    Smoke_Test_Args : constant Argument_List :=
@@ -299,11 +293,9 @@ begin
    Run_Command ("tests.gpr", Root & "/tests", Gprbuild_Tests_Args);
    Run_Command ("AUnit tests", Root & "/tests", Tests_Run_Args);
    Run_Command ("alr test", Root, Test_Args);
-   --  examples/ and tools/ are their own Alire crates: their project files with
-   --  "config/<crate>_config.gpr", which resolves only inside that crate's own
-   --  Alire context. Run from the crate directory, as the tests entry above does.
-   Run_Command ("examples.gpr", Root & "/examples", Gprbuild_Examples_Args);
-   Run_Command ("tools.gpr", Root & "/tools", Gprbuild_Tools_Args);
+   --  Let Alire generate each crate's configuration before compilation.
+   Run_Command ("examples.gpr", Root & "/examples", Build_Args);
+   Run_Command ("tools.gpr", Root & "/tools", Build_Args);
    Run_Command ("smoke test", Root, Smoke_Test_Args);
 
    Put_Line ("zlib release check passed.");

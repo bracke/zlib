@@ -31,6 +31,16 @@ is out of scope. Closed boxes cover the entire task described on that line.
 
 ### XZ coverage
 
+The [API guide](API.md#resumable-buffers) covers prepared streaming workers,
+portable version 2 checkpoints, disk-backed indexes, shared range batches,
+measured filter selection, parallel chunks, verified temporary storage,
+filtered fragment recovery and ordered parallel diagnostics. Push encoders
+adjust batch width against measured throughput. Parallel raw LZMA2 supports
+preset encoding and reset-based decoding. Parallel XZ callbacks can resume
+inside a block. Paged sidecars and shared readers support remote access
+with incremental snapshots. Recovery includes checked block header repair
+and provisional decoding of truncated tails.
+
 The [XZ format specification](https://tukaani.org/xz/xz-file-format.txt) version 1.2.1 defines
 the stream header, blocks, index, footer and padding. Reading and writing
 support checks 0, 1, 4 and 10 (none, CRC32, CRC64 and SHA-256). LZMA2
@@ -40,8 +50,15 @@ ARM, ARM-Thumb, SPARC, ARM64 and RISC-V (4–11) with aligned 32-bit origins. Th
 optional block sizes and compares observed blocks to the index. The writer
 emits one stream and spills long indexes to disk. The array encoder emits one block.
 Readers accept zero-block streams, stream padding and concatenated streams.
-The writer omits optional block sizes and stream padding. Concatenation is
-available by joining complete streams.
+Push and step writers accept stream padding. Push writers can include both optional sizes with `Store_Sizes`. Concatenation is
+available by joining complete streams. The [push API](API.md#push-sessions)
+does this by default. Set `Single_Stream` to share a final index across flushes. See
+[encoder tuning](API.md#encoder-tuning) for match finders and context settings
+and [inspection and recovery](API.md#inspection-and-recovery) for block tools.
+The [fixed-buffer filter](API.md#resumable-buffers) handles partial input
+and output. The [range APIs](API.md#reading-multiple-ranges) share verified
+blocks across requests and parallel workers. Index rebuilding preserves compressed payloads
+and file repair writes a fresh CRC64 stream from recovered data.
 
 ### Other archive readers
 

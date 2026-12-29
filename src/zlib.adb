@@ -1,3 +1,5 @@
+with Zlib.XZ_Acceleration;
+with Ada.Unchecked_Conversion;
 with Zlib.Archive_Paths;
 with Interfaces.C_Streams;
 with Zlib.Archive_Unix;
@@ -160,22 +162,153 @@ package body Zlib is
       return CryptoLib.Checksums.CRC32_Value (State);
    end Compute_CRC32;
 
-   function Compute_XZ_CRC64
-     (Input : Byte_Array; Previous : Interfaces.Unsigned_64 := 0) return Interfaces.Unsigned_64 is
+   --  The block checks cover every decoded byte. Precompute the reflected
+   --  transitions once, retaining CryptoLib's CRC32 polynomial and bit order.
+   type XZ_Table_32 is array (0 .. 15, Byte) of Interfaces.Unsigned_32;
+   type XZ_Table_64 is array (0 .. 15, Byte) of Interfaces.Unsigned_64;
+   type XZ_Check_Table is record
+      CRC32 : XZ_Table_32;
+      CRC64 : XZ_Table_64;
+   end record;
+
+   function Make_XZ_Checks return XZ_Check_Table is
       Poly : constant Interfaces.Unsigned_64 := 16#C96C_5795_D787_0F42#;
-      CRC  : Interfaces.Unsigned_64 := not Previous;
    begin
-      for B of Input loop
-         CRC := CRC xor Interfaces.Unsigned_64 (B);
-         for Bit in 1 .. 8 loop
-            if (CRC and 1) = 1 then
-               CRC := Interfaces.Shift_Right (CRC, 1) xor Poly;
-            else
-               CRC := Interfaces.Shift_Right (CRC, 1);
-            end if;
+      return T : XZ_Check_Table do
+         for B in Byte loop
+            T.CRC32 (0, B) := 0;
+            CryptoLib.Checksums.CRC32_Update_Raw (T.CRC32 (0, B), Stream_Element (B));
+            T.CRC64 (0, B) := Interfaces.Unsigned_64 (B);
+            for Bit in 1 .. 8 loop
+               T.CRC64 (0, B) := Interfaces.Shift_Right (T.CRC64 (0, B), 1)
+                 xor (if (T.CRC64 (0, B) and 1) /= 0 then Poly else 0);
+            end loop;
          end loop;
+         for I in 1 .. 15 loop
+            for B in Byte loop
+               T.CRC32 (I, B) := Interfaces.Shift_Right (T.CRC32 (I - 1, B), 8)
+                 xor T.CRC32 (0, Byte (T.CRC32 (I - 1, B) and 255));
+            end loop;
+         end loop;
+         for I in 1 .. 15 loop
+            for B in Byte loop
+               T.CRC64 (I, B) := Interfaces.Shift_Right (T.CRC64 (I - 1, B), 8)
+                 xor T.CRC64 (0, Byte (T.CRC64 (I - 1, B) and 255));
+            end loop;
+         end loop;
+      end return;
+   end Make_XZ_Checks;
+
+   XZ_Checks : constant XZ_Check_Table := Make_XZ_Checks;
+
+   --  Mix the reflected CRC into the low bytes before slicing by 16.
+   --  The vector conversion permits unaligned input on either byte order.
+   subtype XZ_Stripe is Byte_Array (1 .. 16);
+   type XZ_Lanes is array (0 .. 15) of Byte with Alignment => 16;
+   pragma Machine_Attribute (XZ_Lanes, "vector_type");
+   function XZ_Load is new Ada.Unchecked_Conversion (XZ_Stripe, XZ_Lanes);
+   --  Isolate the lane operation so the optimizer keeps a vector XOR even
+   --  though the table lookups that follow consume individual bytes.
+   function XZ_Xor (Left, Right : XZ_Lanes) return XZ_Lanes with No_Inline;
+   function XZ_Xor (Left, Right : XZ_Lanes) return XZ_Lanes is
+      Result : XZ_Lanes;
+   begin
+      for I in XZ_Lanes'Range loop
+         Result (I) := Left (I) xor Right (I);
       end loop;
-      return CRC xor Interfaces.Unsigned_64'Last;
+      return Result;
+   end XZ_Xor;
+
+   function XZ_Mix (Data : XZ_Stripe; CRC : Interfaces.Unsigned_64) return XZ_Lanes with Inline_Always;
+   function XZ_Mix (Data : XZ_Stripe; CRC : Interfaces.Unsigned_64) return XZ_Lanes is
+      Mask : XZ_Lanes := [others => 0];
+      V : constant XZ_Lanes := XZ_Load (Data);
+   begin
+      for I in 0 .. 7 loop
+         Mask (I) := Byte (Interfaces.Shift_Right (CRC, 8 * I) and 255);
+      end loop;
+      return XZ_Xor (V, Mask);
+   end XZ_Mix;
+
+   function Compute_XZ_CRC32
+     (Input : Byte_Array; Previous : Interfaces.Unsigned_32 := 0) return Interfaces.Unsigned_32
+   is
+      CRC : Interfaces.Unsigned_32 := not Previous;
+      Pos : Natural := 0;
+      V : XZ_Lanes;
+      Tail : XZ_Acceleration.Stripe;
+      procedure Reduce with Inline_Always;
+      procedure Reduce is
+      begin
+         CRC := XZ_Checks.CRC32 (15, V (0)) xor XZ_Checks.CRC32 (14, V (1))
+           xor XZ_Checks.CRC32 (13, V (2)) xor XZ_Checks.CRC32 (12, V (3))
+           xor XZ_Checks.CRC32 (11, V (4)) xor XZ_Checks.CRC32 (10, V (5))
+           xor XZ_Checks.CRC32 (9, V (6)) xor XZ_Checks.CRC32 (8, V (7))
+           xor XZ_Checks.CRC32 (7, V (8)) xor XZ_Checks.CRC32 (6, V (9))
+           xor XZ_Checks.CRC32 (5, V (10)) xor XZ_Checks.CRC32 (4, V (11))
+           xor XZ_Checks.CRC32 (3, V (12)) xor XZ_Checks.CRC32 (2, V (13))
+           xor XZ_Checks.CRC32 (1, V (14)) xor XZ_Checks.CRC32 (0, V (15));
+      end Reduce;
+   begin
+      XZ_Acceleration.ARM_Check (Input, CRC, Pos);
+      if Pos = 0 and then Input'Length >= 128 then
+         XZ_Acceleration.Fold (Input, Interfaces.Unsigned_64 (CRC), False, Pos, Tail);
+         if Pos > 0 then
+            V := XZ_Load (Tail);
+            Reduce;
+         end if;
+      end if;
+      while Input'Length - Pos >= 16 loop
+         V := XZ_Mix (Input (Input'First + Pos .. Input'First + (Pos + 15)), Interfaces.Unsigned_64 (CRC));
+         Reduce;
+         Pos := Pos + 16;
+      end loop;
+      while Pos < Input'Length loop
+         CRC := Interfaces.Shift_Right (CRC, 8)
+           xor XZ_Checks.CRC32 (0, Byte (CRC and 255) xor Input (Input'First + Pos));
+         Pos := Pos + 1;
+      end loop;
+      return not CRC;
+   end Compute_XZ_CRC32;
+
+   function Compute_XZ_CRC64
+     (Input : Byte_Array; Previous : Interfaces.Unsigned_64 := 0) return Interfaces.Unsigned_64
+   is
+      CRC : Interfaces.Unsigned_64 := not Previous;
+      Pos : Natural := 0;
+      V : XZ_Lanes;
+      Tail : XZ_Acceleration.Stripe;
+      procedure Reduce with Inline_Always;
+      procedure Reduce is
+      begin
+         CRC := XZ_Checks.CRC64 (15, V (0)) xor XZ_Checks.CRC64 (14, V (1))
+           xor XZ_Checks.CRC64 (13, V (2)) xor XZ_Checks.CRC64 (12, V (3))
+           xor XZ_Checks.CRC64 (11, V (4)) xor XZ_Checks.CRC64 (10, V (5))
+           xor XZ_Checks.CRC64 (9, V (6)) xor XZ_Checks.CRC64 (8, V (7))
+           xor XZ_Checks.CRC64 (7, V (8)) xor XZ_Checks.CRC64 (6, V (9))
+           xor XZ_Checks.CRC64 (5, V (10)) xor XZ_Checks.CRC64 (4, V (11))
+           xor XZ_Checks.CRC64 (3, V (12)) xor XZ_Checks.CRC64 (2, V (13))
+           xor XZ_Checks.CRC64 (1, V (14)) xor XZ_Checks.CRC64 (0, V (15));
+      end Reduce;
+   begin
+      if Input'Length >= 128 then
+         XZ_Acceleration.Fold (Input, CRC, True, Pos, Tail);
+         if Pos > 0 then
+            V := XZ_Load (Tail);
+            Reduce;
+         end if;
+      end if;
+      while Input'Length - Pos >= 16 loop
+         V := XZ_Mix (Input (Input'First + Pos .. Input'First + (Pos + 15)), CRC);
+         Reduce;
+         Pos := Pos + 16;
+      end loop;
+      while Pos < Input'Length loop
+         CRC := Interfaces.Shift_Right (CRC, 8)
+           xor XZ_Checks.CRC64 (0, Byte (CRC and 255) xor Input (Input'First + Pos));
+         Pos := Pos + 1;
+      end loop;
+      return not CRC;
    end Compute_XZ_CRC64;
 
    function Saturating_Compression_Bound
@@ -4396,7 +4529,12 @@ package body Zlib is
       Max_Input_Bytes : Interfaces.Unsigned_64; Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
       Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
-      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536)
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536;
+      Tuning : XZ_Tuning := (others => <>); Filters : XZ_Filter_Array := []; Check : XZ_Check := XZ_CRC32;
+      Store_Sizes : Boolean := False;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Profile : XZ_Profile := (others => <>))
    is
       Input : Codec_Input;
       Output : Staged_Output.Staged_File;
@@ -4413,7 +4551,7 @@ package body Zlib is
       Staged_Output.Create (Output, Output_Path);
       Compress_Stream
         (Format, Read'Access, Write'Access, Status, Workers, Options, Brotli_Window, Preset, Dictionary_ID,
-         XZ_Settings, XZ_Block_Bytes);
+         XZ_Settings, XZ_Block_Bytes, Tuning, Filters, Check, Store_Sizes, Progress, Profile);
       SIO.Close (Input.File);
       if Status = Ok then
          Staged_Output.Commit (Output);
@@ -4493,7 +4631,9 @@ package body Zlib is
         (Bytes    : Byte_Array;
          Continue : in out Boolean);
       Decoded_Size    : out Interfaces.Unsigned_64;
-      Status          : out Status_Code) is
+      Status          : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) is
       Input : Codec_Input;
       procedure Read (Bytes : out Byte_Array; Count : out Natural) is
       begin
@@ -4502,7 +4642,7 @@ package body Zlib is
    begin
       Decoded_Size := 0;
       Open_Codec_Input (Input, Input_Path, Interfaces.Unsigned_64 (Max_Input_Bytes));
-      XZ_Decompress_Stream (Read'Access, Consumer, Max_Output_Bytes, Decoded_Size, Status);
+      XZ_Decompress_Stream (Read'Access, Consumer, Max_Output_Bytes, Decoded_Size, Status, Progress => Progress);
       SIO.Close (Input.File);
    exception
       when Storage_Error =>
@@ -4518,9 +4658,11 @@ package body Zlib is
         (Bytes    : Byte_Array;
          Continue : in out Boolean);
       Decoded_Size    : out Interfaces.Unsigned_64;
-      Status          : out Status_Code) is
+      Status          : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) is
    begin
-      XZ_File_To_Consumer (Input_Path, Max_Input_Bytes, Natural'Last, Consumer, Decoded_Size, Status);
+      XZ_File_To_Consumer (Input_Path, Max_Input_Bytes, Natural'Last, Consumer, Decoded_Size, Status, Progress);
    end XZ_File_To_Consumer;
 
    procedure LZ4_File_To_Consumer
@@ -4652,9 +4794,18 @@ package body Zlib is
      (Input_Path      : String;
       Output_Path     : String;
       Max_Input_Bytes : Natural;
-      Status          : out Status_Code) is
+      Status          : out Status_Code;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536;
+      Tuning : XZ_Tuning := (others => <>); Filters : XZ_Filter_Array := []; Check : XZ_Check := XZ_CRC32;
+      Store_Sizes : Boolean := False;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Profile : XZ_Profile := (others => <>)) is
    begin
-      Compress_File (XZ_Stream, Input_Path, Output_Path, Interfaces.Unsigned_64 (Max_Input_Bytes), Status);
+      Compress_File (XZ_Stream, Input_Path, Output_Path, Interfaces.Unsigned_64 (Max_Input_Bytes), Status,
+                     XZ_Settings => XZ_Settings, XZ_Block_Bytes => XZ_Block_Bytes,
+                     Tuning => Tuning, Filters => Filters, Check => Check,
+                     Store_Sizes => Store_Sizes, Progress => Progress, Profile => Profile);
    end XZ_LZMA2_File;
 
    --  Write Data to Path through a temporary beside it that is renamed over
@@ -7413,12 +7564,121 @@ package body Zlib is
 
    overriding procedure Finalize (Workspace : in out XZ_Workspace) is
       procedure Free is new Ada.Unchecked_Deallocation (XZ_Positions, XZ_Positions_Access);
+      procedure Release is new Ada.Unchecked_Deallocation (Byte_Array, XZ_Buffer);
    begin
       Free (Workspace.Positions);
+      for Child of Workspace.Children loop
+         declare
+            Drop : XZ_Work_Access := Child;
+            procedure Dispose is new Ada.Unchecked_Deallocation (XZ_Workspace, XZ_Work_Access);
+         begin
+            Child := null;
+            Dispose (Drop);
+         end;
+      end loop;
+      Release (Workspace.Models);
    end Finalize;
 
-   function XZ_Pack (Input : Byte_Array; Workspace : in out XZ_Workspace; Options : XZ_Options)
-     return Byte_Array is separate;
+   function XZ_Property (Bytes : Natural; Log : Positive) return Byte is
+   begin
+      if Bytes = 0 then
+         return Byte (2 * (Log - 12));
+      end if;
+      for J in 0 .. 36 loop
+         if Bytes <= (2 + J mod 2) * 2 ** (11 + J / 2) then
+            return Byte (J);
+         end if;
+      end loop;
+      raise Constraint_Error;
+   end XZ_Property;
+
+   procedure XZ_Select_Settings
+     (Sample : Byte_Array; Profile : XZ_Profile; Options : in out XZ_Options; Tuning : in out XZ_Tuning)
+   is
+      N : constant Natural := Natural'Min (8_192, Sample'Length);
+      Distinct, Text : Natural := 0;
+      Seen : array (Byte) of Boolean := [others => False];
+      Matches : array (0 .. 4) of Natural := [others => 0];
+      Best : Natural := 0;
+      Noisy : Boolean;
+   begin
+      for I in 0 .. N - 1 loop
+         declare
+            B : constant Byte := Sample (Sample'First + I);
+         begin
+            if not Seen (B) then
+               Seen (B) := True;
+               Distinct := Distinct + 1;
+            end if;
+            if B in 9 | 10 | 13 | 32 .. 126 then
+               Text := Text + 1;
+            end if;
+            for K in Matches'Range loop
+               if I >= 2 ** K and then B = Sample (Sample'First + I - 2 ** K) then
+                  Matches (K) := Matches (K) + 1;
+               end if;
+            end loop;
+         end;
+      end loop;
+      for K in Matches'Range loop
+         if Matches (K) > Matches (Best) then
+            Best := K;
+         end if;
+      end loop;
+      Noisy := Distinct >= 240 and then Matches (Best) * 32 < N;
+      case Profile.Goal is
+         when Manual => null;
+         when Favor_Speed =>
+            Options.Level := (if Noisy then 1 elsif Distinct < 96 then 4 else 3);
+            Tuning.Finder := Hash_Chain_4;
+            Tuning.Search_Depth := 0;
+         when Favor_Ratio =>
+            Options.Level := (if Noisy then 5 elsif N < 512 then 7 else 9);
+            Tuning.Finder := Binary_Tree;
+            Tuning.Search_Depth := 0;
+         when Extreme | Extreme_Max =>
+            Options.Level := 9;
+            Tuning.Finder := Full_Optimal;
+            Tuning.Nice_Length := 273;
+            Tuning.Search_Depth := (if Profile.Goal = Extreme then 512 else 4_096);
+      end case;
+      if Profile.Adaptive_Properties and then N >= 32 then
+         if Text * 10 >= N * 9 then
+            Tuning.LC := 3;
+            Tuning.LP := 0;
+            Tuning.PB := 0;
+         else
+            Tuning.PB := (if Noisy then 0 else Best);
+            Tuning.LP := Natural'Min (Tuning.PB, 2);
+            Tuning.LC := (if Noisy then 0 else 4 - Tuning.LP);
+         end if;
+      end if;
+      if Profile.Dictionary_Bytes /= 0 then
+         Options.Dictionary_Log := 12 + (Natural (XZ_Property (Profile.Dictionary_Bytes, 12)) + 1) / 2;
+      end if;
+   end XZ_Select_Settings;
+
+   function XZ_Select_Block (Sample : Byte_Array; Maximum : XZ_Block_Size) return XZ_Block_Size is
+      O : XZ_Options;
+      T : XZ_Tuning;
+   begin
+      XZ_Select_Settings (Sample, (Goal => Favor_Speed, others => <>), O, T);
+      return (case O.Level is
+                 when 1 => Positive'Min (Maximum, 65_536),
+                 when 3 => Positive'Min (Maximum, Positive'Max (65_536, Maximum / 2)),
+                 when others => Maximum);
+   end XZ_Select_Block;
+
+   function Model_Bytes (Method : XZ_Match_Finder) return Positive is
+     (196_608 + (if Method = Full_Optimal then 65_536 * 32 else 0));
+
+   XZ_Interrupted : exception;
+   procedure XZ_Pack
+     (Input : Byte_Array; Workspace : in out XZ_Workspace; Options : XZ_Options; Tuning : XZ_Tuning;
+      Emit : not null access procedure (Data : Byte_Array); Arena : System.Address := System.Null_Address;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Dictionary : Natural := 0; Prefix : Natural := 0; Reset_Properties : Boolean := True) is separate;
 
    function U32_LE_At (Input : Byte_Array; Pos : Natural) return Interfaces.Unsigned_32 is
    begin
@@ -7535,42 +7795,43 @@ package body Zlib is
          when XZ_IA64 => F.Start_Offset mod 16 = 0,
          when others => F.Start_Offset mod 4 = 0);
 
-   function XZ_Transform (Data : Byte_Array; Filters : XZ_Filter_Array; Encoding : Boolean)
-     return Byte_Array
-   is
+   procedure XZ_Convert (Data : in out Byte_Array; Filters : XZ_Filter_Array; Encoding : Boolean) is
       use Zlib.Seven_Zip_Filters;
       Arches : constant array (XZ_X86 .. XZ_ARM64) of Branch_Arch :=
         [X86, PPC, IA64, ARM, ARMT, SPARC, ARM64];
+      B : Byte_Array (0 .. Data'Length - 1) with Import, Address => Data'Address;
    begin
-      if Filters'Length = 0 then
-         return Data;
-      end if;
-      declare
-         Work : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Data'Length);
-      begin
-         Work.Data.all := Data;
-         for I in 0 .. Filters'Length - 1 loop
-            declare
-               F : XZ_Filter renames Filters (if Encoding then Filters'First + I else Filters'Last - I);
-            begin
-               if F.Kind = XZ_RISCV then
-                  declare
-                     Used : Natural;
-                  begin
-                     XZ_RISCV_Filter.Convert (Work.Data.all, F.Start_Offset, Encoding, Used);
-                  end;
-               elsif F.Kind /= XZ_Delta then
-                  Work.Data.all := Branch_Convert (Arches (F.Kind), Work.Data.all, Encoding, F.Start_Offset);
-               elsif Encoding then
-                  Work.Data.all := Delta_Encode (Work.Data.all, F.Distance);
+      for J in 0 .. Filters'Length - 1 loop
+         declare
+            F : XZ_Filter renames Filters (if Encoding then Filters'First + J else Filters'Last - J);
+            Mask : Interfaces.Unsigned_32 := 0;
+            Used : Natural;
+         begin
+            if F.Kind = XZ_Delta then
+               if Encoding then
+                  for I in reverse F.Distance .. B'Last loop
+                     B (I) := B (I) - B (I - F.Distance);
+                  end loop;
                else
-                  Work.Data.all := Delta_Decode (Work.Data.all, F.Distance);
+                  for I in F.Distance .. B'Last loop
+                     B (I) := B (I) + B (I - F.Distance);
+                  end loop;
                end if;
-            end;
-         end loop;
-         return Work.Data.all;
-      end;
-   end XZ_Transform;
+            elsif F.Kind = XZ_RISCV then
+               XZ_RISCV_Filter.Convert (B, F.Start_Offset, Encoding, Used);
+            else
+               Convert_Prefix (Arches (F.Kind), B, Encoding, F.Start_Offset, Mask, Used);
+            end if;
+         end;
+      end loop;
+   end XZ_Convert;
+
+   procedure Parse_XZ_Header
+     (Header : Byte_Array; Info : in out XZ_Block_Metadata;
+      Declared_Packed, Declared_Plain : out Interfaces.Unsigned_64; Status : out Status_Code) is separate;
+
+   function Check_Bytes (Id : Byte) return Natural is
+     (case Id is when 0 => 0, when 1 => 4, when 4 => 8, when 10 => 32, when others => raise Constraint_Error);
 
    procedure XZ_Wide_Stream
      (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
@@ -7580,7 +7841,13 @@ package body Zlib is
       Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last;
       History : access Byte_Array := null;
       Expected : Interfaces.Unsigned_64 := 0; Check_Id : Byte := 0;
-      Workers : Compression_Workers := 1; Cancel : access function return Boolean := null) is separate;
+      Workers : Compression_Workers := 1; Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Diagnostic : access XZ_Diagnostic := null;
+      Failure_Stage : access XZ_Failure_Stage := null;
+      Counters : access XZ_Decode_Counters := null) is separate;
 
    function XZ_Reservation
      (Block_Limit : Interfaces.Unsigned_64; Index_Limit : Natural; Workers : Compression_Workers)
@@ -7593,6 +7860,186 @@ package body Zlib is
         (if Workers = 1 then 2 * Block_Limit else U64 (Workers) * (2 * MiB + 12 * Block_Limit));
    end XZ_Reservation;
 
+   function XZ_Compress_Bound
+     (Input_Bytes : Natural; Block_Bytes : XZ_Block_Size := XZ_Block_Size'Last)
+      return Interfaces.Unsigned_64
+   is
+      subtype U64 is Interfaces.Unsigned_64;
+      N : constant U64 := U64 (Input_Bytes);
+      Blocks : constant U64 := U64'Max (1, (N + U64 (Block_Bytes) - 1) / U64 (Block_Bytes));
+   begin
+      --  Even a one-byte stored chunk costs at most three header bytes.
+      --  A compressed chunk is emitted only if it beats stored data.
+      --  Include filter properties, two sizes, check, padding and index.
+      return 48 + 4 * N + 128 * Blocks;
+   end XZ_Compress_Bound;
+
+   function XZ_Planned_Finder (Profile : XZ_Profile; Finder : XZ_Match_Finder) return XZ_Match_Finder is
+     (case Profile.Goal is
+         when Manual => Finder,
+         when Favor_Speed => Hash_Chain_4,
+         when Favor_Ratio => Binary_Tree,
+         when Extreme | Extreme_Max => Full_Optimal);
+
+   function XZ_Job_Memory (Block_Bytes : XZ_Block_Size; Finder : XZ_Match_Finder)
+      return Interfaces.Unsigned_64 is
+     (Interfaces.Unsigned_64'Max
+        (16 * 1_048_576, (if Finder in Hash_Chain | Hash_Chain_4 then 16 else 24) *
+           Interfaces.Unsigned_64 (Block_Bytes)));
+
+   procedure XZ_Plan_Encoding
+     (Budget : Interfaces.Unsigned_64; Plan : out XZ_Memory_Plan; Status : out Status_Code;
+      Options : XZ_Options := (others => <>); Block_Bytes : XZ_Block_Size := 65_536;
+      Workers : Compression_Workers := 1; Finder : XZ_Match_Finder := Hash_Chain;
+      Profile : XZ_Profile := (others => <>))
+   is
+      subtype U64 is Interfaces.Unsigned_64;
+      MiB : constant := 1_048_576;
+      B : XZ_Block_Size := Block_Bytes;
+      Cost : U64;
+      Method : constant XZ_Match_Finder := XZ_Planned_Finder (Profile, Finder);
+   begin
+      Plan := (Options, B, 1, 0, 0);
+      if Budget < 17 * MiB then
+         Status := Insufficient_Memory;
+         return;
+      end if;
+      while XZ_Job_Memory (B, Method) > Budget - MiB loop
+         B := B / 2;
+      end loop;
+      if Profile.Dictionary_Bytes /= 0 then
+         Plan.Settings.Dictionary_Log := 12 + (Natural (XZ_Property (Profile.Dictionary_Bytes, 12)) + 1) / 2;
+      end if;
+      while Profile.Dictionary_Bytes = 0 and then Plan.Settings.Dictionary_Log > 12
+        and then 2 ** Plan.Settings.Dictionary_Log > B
+      loop
+         Plan.Settings.Dictionary_Log := Plan.Settings.Dictionary_Log - 1;
+      end loop;
+      Cost := XZ_Job_Memory (B, Method);
+      Plan.Block_Bytes := B;
+      Plan.Workers := Compression_Workers (U64'Min (U64 (Workers), (Budget - MiB) / Cost));
+      Plan.Reserved_Bytes := MiB + U64 (Plan.Workers) * Cost;
+      Plan.Arena_Bytes := XZ_Arena_Size (True, B, Plan.Settings, Method, Filtered => True);
+      Status := Ok;
+   end XZ_Plan_Encoding;
+
+   function XZ_Decode_Memory
+     (Block_Bytes, Index_Bytes : Natural; Workers : Compression_Workers := 1) return Interfaces.Unsigned_64 is
+     (XZ_Reservation (Interfaces.Unsigned_64 (Block_Bytes), Index_Bytes, Workers));
+
+   procedure XZ_Verify
+     (Input : Byte_Array; Max_Output_Bytes : Interfaces.Unsigned_64;
+      Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Index_Bytes : Natural := 4_194_304;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Diagnostic : access XZ_Diagnostic := null)
+   is
+      Pos : Natural := 0;
+      procedure Read (B : out Byte_Array; N : out Natural) is
+      begin
+         N := Natural'Min (B'Length, Input'Length - Pos);
+         if N > 0 then
+            B (B'First .. B'First + N - 1) := Input (Input'First + Pos .. Input'First + (Pos + N - 1));
+            Pos := Pos + N;
+         end if;
+      end Read;
+      procedure Discard (B : Byte_Array; More : in out Boolean) is null;
+   begin
+      XZ_Wide_Stream (Read'Access, Discard'Access, Max_Output_Bytes, Decoded_Size, Status,
+                      Max_Output_Bytes, Max_Index_Bytes, Progress => Progress,
+                      Max_Dictionary_Bytes => Max_Dictionary_Bytes, Diagnostic => Diagnostic);
+   end XZ_Verify;
+
+   procedure XZ_Verify_File
+     (Path : String; Max_Output_Bytes : Interfaces.Unsigned_64;
+      Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Index_Bytes : Natural := 4_194_304;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Diagnostic : access XZ_Diagnostic := null)
+   is
+      Input : Codec_Input;
+      procedure Read (B : out Byte_Array; N : out Natural) is
+      begin
+         Read_Codec_Input (Input, B, N);
+      end Read;
+      procedure Discard (B : Byte_Array; More : in out Boolean) is null;
+   begin
+      Decoded_Size := 0;
+      Open_Codec_Input (Input, Path, Interfaces.Unsigned_64'Last);
+      XZ_Wide_Stream (Read'Access, Discard'Access, Max_Output_Bytes, Decoded_Size, Status,
+                      Max_Output_Bytes, Max_Index_Bytes, Progress => Progress,
+                      Max_Dictionary_Bytes => Max_Dictionary_Bytes, Diagnostic => Diagnostic);
+      SIO.Close (Input.File);
+   exception
+      when Storage_Error => Status := Insufficient_Memory;
+      when others => Status := Input_File_Error;
+   end XZ_Verify_File;
+
+   procedure XZ_Plan_Decoding
+     (Budget : Interfaces.Unsigned_64; Block_Bytes, Index_Bytes : Natural;
+      Requested : Compression_Workers; Workers : out Compression_Workers;
+      Reserved_Bytes : out Interfaces.Unsigned_64; Status : out Status_Code) is
+   begin
+      Workers := Requested;
+      loop
+         Reserved_Bytes := XZ_Decode_Memory (Block_Bytes, Index_Bytes, Workers);
+         exit when Reserved_Bytes <= Budget or else Workers = 1;
+         Workers := Workers - 1;
+      end loop;
+      Status := (if Reserved_Bytes <= Budget then Ok else Insufficient_Memory);
+   end XZ_Plan_Decoding;
+
+   procedure XZ_Decode_Stream_64
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64;
+      Status : out Status_Code; Max_Block_Bytes : Natural := Natural'Last; Max_Index_Bytes : Natural := 4_194_304;
+      Workers : Compression_Workers := 1; Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Diagnostic : access XZ_Diagnostic := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64) return Boolean := null) is
+      Actual : Compression_Workers;
+      Space : Interfaces.Unsigned_64;
+      Limit : constant Interfaces.Unsigned_64 :=
+        Interfaces.Unsigned_64'Min (Max_Output_Bytes, Interfaces.Unsigned_64 (Max_Block_Bytes));
+   begin
+      Decoded_Size := 0;
+      XZ_Plan_Decoding (Max_Memory_Bytes, Natural (Limit), Max_Index_Bytes, Workers, Actual, Space, Status);
+      if Status = Ok then
+         XZ_Wide_Stream (Read, Consumer, Max_Output_Bytes, Decoded_Size, Status, Limit, Max_Index_Bytes,
+                         Workers => Actual, Max_Dictionary_Bytes => Max_Dictionary_Bytes, Diagnostic => Diagnostic,
+                         Progress => Progress);
+      end if;
+   end XZ_Decode_Stream_64;
+
+   procedure XZ_File_To_Consumer_64
+     (Path : String; Max_Input_Bytes, Max_Output_Bytes : Interfaces.Unsigned_64;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Diagnostic : access XZ_Diagnostic := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64) return Boolean := null) is
+      Input : Codec_Input;
+      procedure Read (B : out Byte_Array; N : out Natural) is
+      begin
+         Read_Codec_Input (Input, B, N);
+      end Read;
+   begin
+      Decoded_Size := 0;
+      Open_Codec_Input (Input, Path, Max_Input_Bytes);
+      XZ_Decode_Stream_64 (Read'Access, Consumer, Max_Output_Bytes, Decoded_Size, Status,
+                           Max_Dictionary_Bytes => Max_Dictionary_Bytes, Diagnostic => Diagnostic,
+                           Progress => Progress);
+   exception
+      when Storage_Error => Status := Insufficient_Memory;
+      when SIO.Use_Error | SIO.Name_Error | SIO.Device_Error | SIO.End_Error | SIO.Data_Error =>
+         Status := Input_File_Error;
+   end XZ_File_To_Consumer_64;
+
    procedure XZ_Decompress_Stream
      (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
       Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
@@ -7600,7 +8047,9 @@ package body Zlib is
       Max_Block_Bytes : Natural := Natural'Last; Max_Index_Bytes : Natural := Natural'Last;
       Workers : Compression_Workers := 1;
       Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
-      Cancel : access function return Boolean := null) is
+      Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) is
    begin
       if XZ_Reservation (Interfaces.Unsigned_64 (Natural'Min (Max_Output_Bytes, Max_Block_Bytes)),
                          Max_Index_Bytes, Workers) > Max_Memory_Bytes
@@ -7611,15 +8060,19 @@ package body Zlib is
       end if;
       XZ_Wide_Stream (Read, Consumer, Interfaces.Unsigned_64 (Max_Output_Bytes), Decoded_Size, Status,
                       Interfaces.Unsigned_64 (Max_Block_Bytes), Max_Index_Bytes,
-                      Workers => Workers, Cancel => Cancel);
+                      Workers => Workers, Cancel => Cancel, Progress => Progress);
    end XZ_Decompress_Stream;
 
    function XZ
-     (Input : Byte_Array; Status : out Status_Code) return Byte_Array is
-     (XZ (Input, Natural'Last, Status));
+     (Input : Byte_Array; Status : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array is
+     (XZ (Input, Natural'Last, Status, Progress));
 
    function XZ
-     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code) return Byte_Array
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array
    is
       Offset : Natural := 0;
       Total : Interfaces.Unsigned_64;
@@ -7641,7 +8094,7 @@ package body Zlib is
          end loop;
       end Consume;
    begin
-      XZ_Decompress_Stream (Read'Access, Consume'Access, Max_Output_Bytes, Total, Status);
+      XZ_Decompress_Stream (Read'Access, Consume'Access, Max_Output_Bytes, Total, Status, Progress => Progress);
       if Status /= Ok then
          return [];
       end if;
@@ -7676,59 +8129,1049 @@ package body Zlib is
       end;
 
    end Append_XZ_Footer;
+   --  Scan chunk lengths without decoding or revisiting earlier payloads.
+   --  Need is the next exact input boundary, zero for a complete block.
+   procedure XZ_Measure
+     (Data : Byte_Array; Id : Byte; Limit : Natural; Scan : in out XZ_Scan_State;
+      Need : out Natural; Status : out Status_Code) is separate;
+
+   procedure XZ_Verify
+     (Data : Byte_Array; Id : Byte; Scan : XZ_Scan_State; Plain : in out Heap_Bytes.Holder;
+      Status : out Status_Code)
+   is
+      Pos, Used : Natural := 0;
+      Total : Interfaces.Unsigned_64;
+      procedure Supply (B : out Byte_Array; Count : out Natural) is
+      begin
+         Count := Natural'Min (B'Length, Data'Length - Pos);
+         B (B'First .. B'First - 1 + Count) := Data (Data'First + Pos .. Data'First + Pos - 1 + Count);
+         Pos := Pos + Count;
+      end Supply;
+      procedure Consume (B : Byte_Array; Continue : in out Boolean) is
+      begin
+         Plain.Data (Used + 1 .. Used + B'Length) := B;
+         Used := Used + B'Length;
+         Continue := True;
+      end Consume;
+   begin
+      Heap_Bytes.Allocate (Plain, Scan.Plain);
+      XZ_Wide_Stream (Supply'Access, Consume'Access, Interfaces.Unsigned_64 (Scan.Plain), Total, Status,
+                      Interfaces.Unsigned_64 (Scan.Plain), Expected => Interfaces.Unsigned_64 (Scan.Unpadded),
+                      Check_Id => Id);
+      if Status = Ok and then Used /= Scan.Plain then
+         Status := Invalid_Header;
+      end if;
+   end XZ_Verify;
+
+   XZ_Magic : constant Byte_Array := [16#FD#, 55, 122, 88, 90, 0];
+   procedure XZ_Salvage
+     (Input : Byte_Array; Max_Output_Bytes : Natural;
+      Consumer : not null access procedure
+        (File_Offset : Natural; Data : Byte_Array; Code : Byte; Unpadded : Natural; Continue : in out Boolean);
+      Recovered : out Natural; Status : out Status_Code; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Policy : XZ_Recovery_Policy := Checked_Only) is separate;
+
+   procedure XZ_Recover
+     (Input : Byte_Array; Max_Output_Bytes : Natural;
+      Consumer : not null access procedure (File_Offset : Natural; Data : Byte_Array; Continue : in out Boolean);
+      Recovered : out Natural; Status : out Status_Code; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Policy : XZ_Recovery_Policy := Checked_Only) is
+      procedure Send (Offset : Natural; Data : Byte_Array; Code : Byte; Unpadded : Natural; More : in out Boolean) is
+         pragma Unreferenced (Code, Unpadded);
+      begin
+         Consumer (Offset, Data, More);
+      end Send;
+   begin
+      XZ_Salvage (Input, Max_Output_Bytes, Send'Access, Recovered, Status, Max_Block_Bytes, Progress, Policy);
+   end XZ_Recover;
+
+   function XZ_Rebuild_Index
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Recovered : out Natural; Status : out Status_Code;
+      Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64) return Boolean := null;
+      Policy : XZ_Recovery_Policy := Checked_Only)
+      return Byte_Array is
+      Output, Records : Byte_Vectors.Vector;
+      Count : Natural := 0;
+      Current : Byte := 255;
+      procedure Finish is
+         Fields : Byte_Vectors.Vector;
+      begin
+         if Count > 0 then
+            Fields.Append (0);
+            Append_VLI (Fields, Interfaces.Unsigned_64 (Count));
+            Fields.Append (Records);
+            Append_XZ_Footer (Output, Fields, Current);
+            Count := 0;
+            Records.Clear;
+         end if;
+      end Finish;
+      procedure Keep (Offset : Natural; Data : Byte_Array; Code : Byte; Unpadded : Natural; More : in out Boolean) is
+         pragma Unreferenced (More);
+         First : constant Natural := Input'First + Offset;
+      begin
+         if Current /= Code then
+            Finish;
+            Current := Code;
+            Append_Bytes (Output, XZ_Magic);
+            Output.Append (0);
+            Output.Append (Code);
+            Append_U32_LE (Output, Compute_XZ_CRC32 ([0, Code]));
+         end if;
+         Append_Bytes (Output, Input (First .. First + ((Unpadded + 3) / 4 * 4 - 1)));
+         Append_VLI (Records, Interfaces.Unsigned_64 (Unpadded));
+         Append_VLI (Records, Interfaces.Unsigned_64 (Data'Length));
+         Count := Count + 1;
+      end Keep;
+   begin
+      XZ_Salvage (Input, Max_Output_Bytes, Keep'Access, Recovered, Status, Max_Block_Bytes, Progress, Policy);
+      if Status /= Ok then
+         return [];
+      end if;
+      Finish;
+      return To_Byte_Array (Output);
+   exception
+      when Storage_Error | Constraint_Error =>
+         Status := Insufficient_Memory;
+         return [];
+   end XZ_Rebuild_Index;
+
+   procedure XZ_Open_Recovery (Index : in out XZ_Seek_Index; Path : String; Status : out Status_Code);
+
+   function XZ_JSON (Stats : XZ_Decode_Statistics) return String is
+     ("{""stream"":" & Stats.Location.Stream_Number'Image &
+      ",""block"":" & Stats.Location.Block_Number'Image &
+      ",""file_offset"":" & Stats.Location.File_Offset'Image &
+      ",""plain_offset"":" & Stats.Location.Plain_Offset'Image &
+      ",""packed_bytes"":" & Stats.Packed_Bytes'Image &
+      ",""plain_bytes"":" & Stats.Plain_Bytes'Image &
+      ",""produced_bytes"":" & Stats.Produced_Bytes'Image &
+      ",""detection_offset"":" & Stats.Detection_Offset'Image &
+      ",""literals"": " & Stats.Counters.Literals'Image &
+      ",""matches"": " & Stats.Counters.Matches'Image &
+      ",""repetitions"": " & Stats.Counters.Repetitions'Image &
+      ",""short_reps"": " & Stats.Counters.Short_Reps'Image &
+      ",""matched_bytes"": " & Stats.Counters.Matched_Bytes'Image &
+      ",""stored_bytes"": " & Stats.Counters.Stored_Bytes'Image &
+      ",""dictionary_resets"": " & Stats.Counters.Dictionary_Resets'Image &
+      ",""maximum_distance"": " & Stats.Counters.Maximum_Distance'Image &
+      ",""peak_history"": " & Stats.Counters.Peak_History'Image &
+      ",""elapsed"":" & Stats.Elapsed'Image &
+      ",""stage"": """ & Stats.Stage'Image & """" &
+      ",""status"": """ & Stats.Result'Image & """}");
+
+   function XZ_JSON (Event : XZ_Recovery_Event) return String is
+     ("{""kind"": """ & Event.Kind'Image & """" &
+      ",""reason"": """ & Event.Reason'Image & """" &
+      ",""file_offset"":" & Event.File_Offset'Image &
+      ",""packed_bytes"":" & Event.Packed_Bytes'Image &
+      ",""recovered_offset"":" & Event.Recovered_Offset'Image &
+      ",""plain_bytes"":" & Event.Plain_Bytes'Image & "}");
+
+   function XZ_JSON (Extent : XZ_Fragment_Extent) return String is
+     ("{""confidence"": """ & Extent.Confidence'Image & """" &
+      ",""available"":" & (if Extent.Available then "true" else "false") &
+      ",""file_offset"":" & Extent.File_Offset'Image &
+      ",""packed_bytes"":" & Extent.Packed_Bytes'Image &
+      ",""plain_offset"":" & Extent.Plain_Offset'Image &
+      ",""plain_bytes"":" & Extent.Plain_Bytes'Image & "}");
+
+   procedure XZ_Recover_Tail
+     (Block : Byte_Array; Output : in out Byte_Array; Written : out Natural; Status : out Status_Code;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := 67_108_864) is separate;
+
+   procedure XZ_Scan_File
+     (Path : String; Max_Output_Bytes : Interfaces.Unsigned_64;
+      Consumer : not null access procedure
+        (File_Offset : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean);
+      Recovered : out Natural; Status : out Status_Code; Max_Block_Bytes : XZ_Block_Size := 64 * 1_024 * 1_024;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Policy : XZ_Recovery_Policy := Checked_Only;
+      Report : access procedure (Event : XZ_Recovery_Event) := null; Byte_Scan : Boolean := False;
+      Strict : Boolean := False;
+      Copy : access procedure (Packed : Byte_Array; Code : Byte; Unpadded, Plain : Natural) := null;
+      Boundary : access procedure (Code : Byte; Padding : Interfaces.Unsigned_64) := null) is separate;
+
+   procedure XZ_Recover_File
+     (Path : String; Max_Output_Bytes : Interfaces.Unsigned_64;
+      Consumer : not null access procedure
+        (File_Offset : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean);
+      Recovered : out Natural; Status : out Status_Code; Max_Block_Bytes : XZ_Block_Size := 64 * 1_024 * 1_024;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Policy : XZ_Recovery_Policy := Checked_Only;
+      Report : access procedure (Event : XZ_Recovery_Event) := null; Byte_Scan : Boolean := False) is
+   begin
+      XZ_Scan_File (Path, Max_Output_Bytes, Consumer, Recovered, Status, Max_Block_Bytes,
+                    Progress, Policy, Report, Byte_Scan);
+   end XZ_Recover_File;
+
+   procedure XZ_Rebuild_Index_File
+     (Path, Destination : String; Max_Output_Bytes : Interfaces.Unsigned_64;
+      Recovered : out Natural; Status : out Status_Code; Max_Block_Bytes : XZ_Block_Size := 64 * 1_024 * 1_024;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64) return Boolean := null;
+      Policy : XZ_Recovery_Policy := Checked_Only;
+      Report : access procedure (Event : XZ_Recovery_Event) := null; Strict : Boolean := False;
+      Preserve_Layout : Boolean := False) is
+      Target : Staged_Output.Staged_File;
+      procedure Ignore (Pos : Interfaces.Unsigned_64; Data : Byte_Array; More : in out Boolean) is null;
+      Records : Byte_Vectors.Vector;
+      Active : Byte := 255;
+      Count : Natural := 0;
+      procedure Boundary (Code : Byte; Padding : Interfaces.Unsigned_64) is
+         Frame, Fields : Byte_Vectors.Vector;
+         Left : Interfaces.Unsigned_64 := Padding;
+         Zeros : constant Byte_Array (1 .. 4_096) := [others => 0];
+      begin
+         if Active /= 255 then
+            Fields.Append (0);
+            Append_VLI (Fields, Interfaces.Unsigned_64 (Count));
+            Fields.Append (Records);
+            Append_XZ_Footer (Frame, Fields, Active);
+            Staged_Output.Write (Target, To_Byte_Array (Frame));
+            Frame.Clear;
+            Records.Clear;
+            Count := 0;
+            while Left > 0 loop
+               declare
+                  N : constant Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Min (Left, Zeros'Length);
+               begin
+                  Staged_Output.Write (Target, Zeros (1 .. Natural (N)));
+                  Left := Left - N;
+               end;
+            end loop;
+         end if;
+         Active := Code;
+         if Code /= 255 then
+            Append_Bytes (Frame, XZ_Magic);
+            Frame.Append (0);
+            Frame.Append (Code);
+            Append_U32_LE (Frame, Compute_XZ_CRC32 ([0, Code]));
+            Staged_Output.Write (Target, To_Byte_Array (Frame));
+         end if;
+      end Boundary;
+      procedure Write_Block (Packed : Byte_Array; Code : Byte; Unpadded, Plain : Natural) is
+      begin
+         if Active /= Code then
+            Boundary (Code, 0);
+         end if;
+         Staged_Output.Write (Target, Packed);
+         Append_VLI (Records, Interfaces.Unsigned_64 (Unpadded));
+         Append_VLI (Records, Interfaces.Unsigned_64 (Plain));
+         Count := Count + 1;
+         if not Preserve_Layout then
+            Boundary (255, 0);
+         end if;
+      end Write_Block;
+   begin
+      Recovered := 0;
+      Staged_Output.Create (Target, Destination);
+      XZ_Scan_File (Path, Max_Output_Bytes, Ignore'Access, Recovered, Status, Max_Block_Bytes,
+                    Progress, Policy, Report, False, Strict, Write_Block'Access,
+                    (if Preserve_Layout then Boundary'Access else null));
+      if Status = Ok then
+         Staged_Output.Commit (Target);
+      end if;
+   exception
+      when Storage_Error => Status := Insufficient_Memory;
+      when Staged_Output.Output_Failed => Status := Output_File_Error;
+   end XZ_Rebuild_Index_File;
+
+   procedure XZ_Repair_File
+     (Path, Destination : String; Max_Output_Bytes : Interfaces.Unsigned_64;
+      Recovered : out Natural; Status : out Status_Code; Max_Block_Bytes : XZ_Block_Size := 64 * 1_024 * 1_024;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64) return Boolean := null;
+      Policy : XZ_Recovery_Policy := Checked_Only;
+      Report : access procedure (Event : XZ_Recovery_Event) := null; Strict : Boolean := False) is
+      Target : Staged_Output.Staged_File;
+      Session : XZ_Session;
+      procedure Emit (Data : Byte_Array) is
+      begin
+         Staged_Output.Write (Target, Data);
+      end Emit;
+      procedure Keep (Offset : Interfaces.Unsigned_64; Data : Byte_Array; More : in out Boolean) is
+         pragma Unreferenced (Offset, More);
+      begin
+         XZ_Update (Session, Data, Emit'Access);
+      end Keep;
+   begin
+      Recovered := 0;
+      Staged_Output.Create (Target, Destination);
+      XZ_Start (Session, True, Check => XZ_CRC64, Single_Stream => True,
+                Spill_Threshold => 65_536, Max_Index_Bytes => Positive'Last);
+      XZ_Scan_File (Path, Max_Output_Bytes, Keep'Access, Recovered, Status, Max_Block_Bytes,
+                    Progress, Policy, Report, False, Strict);
+      if Status = Ok then
+         XZ_Finish (Session, Emit'Access);
+         Staged_Output.Commit (Target);
+      end if;
+   exception
+      when Storage_Error | Zlib_Error => Status := Insufficient_Memory;
+      when Staged_Output.Output_Failed => Status := Output_File_Error;
+   end XZ_Repair_File;
+
+   type XZ_Phase is
+     (Signature, Block_Start, Block_Header, Payload, Block_Check, Trailer, Padding, Raw_End, Packed_Block);
+   type XZ_Task_Job is record
+      Input, Output, Arena : System.Address;
+      N, Capacity, Scratch : Natural;
+      Encoding : Boolean;
+      Settings : XZ_Options;
+      Tuning : XZ_Tuning;
+      Check : XZ_Check;
+   end record;
+   type XZ_Operation is access procedure (Slot : Positive; Result : out Status_Code);
+   task type XZ_Arena_Worker is
+      entry Compute (Op : XZ_Operation; Slot : Positive);
+      entry Start (Item : XZ_Task_Job);
+      entry Join (Size : out Natural; Result : out Status_Code);
+      entry Quit;
+   end XZ_Arena_Worker;
+   task body XZ_Arena_Worker is separate;
+   type XZ_Thread is access XZ_Arena_Worker;
+   type XZ_Threads is array (Compression_Workers) of XZ_Thread;
+   type XZ_Pool_Data is limited record
+      Threads : XZ_Threads;
+      Width : Compression_Workers;
+   end record;
+
+   overriding procedure Finalize (Pool : in out XZ_Worker_Pool) is
+      procedure Free is new Ada.Unchecked_Deallocation (XZ_Pool_Data, XZ_Pool_Access);
+      procedure Delete is new Ada.Unchecked_Deallocation (XZ_Arena_Worker, XZ_Thread);
+   begin
+      if Pool.Data /= null then
+         for T of Pool.Data.Threads loop
+            if T /= null then
+               begin
+                  T.Quit;
+               exception
+                  when Tasking_Error => null;
+               end;
+               while not T'Terminated loop
+                  delay 0.000_1;
+               end loop;
+               Delete (T);
+            end if;
+         end loop;
+         Free (Pool.Data);
+      end if;
+   end Finalize;
+
+   procedure XZ_Release (Pool : in out XZ_Worker_Pool) renames Finalize;
+
+   procedure XZ_Prepare (Pool : in out XZ_Worker_Pool; Workers : Compression_Workers; Status : out Status_Code) is
+   begin
+      Finalize (Pool);
+      Pool.Data := new XZ_Pool_Data;
+      Pool.Data.Width := Workers;
+      for J in 1 .. Workers loop
+         Pool.Data.Threads (J) := new XZ_Arena_Worker;
+      end loop;
+      Status := Ok;
+   exception
+      when Storage_Error | Tasking_Error =>
+         Finalize (Pool);
+         Status := Insufficient_Memory;
+   end XZ_Prepare;
+
+   --  The operation can borrow its caller's frame. All started tasks must
+   --  rendezvous before that frame is released, including on partial startup.
+   procedure XZ_Execute
+     (Pool : in out XZ_Worker_Pool; Count : Compression_Workers; Op : XZ_Operation; Status : out Status_Code)
+   is
+      Started, Joined, Dummy : Natural := 0;
+      Local : Status_Code;
+   begin
+      Status := Ok;
+      for I in 1 .. Count loop
+         Pool.Data.Threads (I).Compute (Op, I);
+         Started := I;
+      end loop;
+      for I in 1 .. Started loop
+         Joined := I;
+         Pool.Data.Threads (I).Join (Dummy, Local);
+         if Status = Ok then
+            Status := Local;
+         end if;
+      end loop;
+   exception
+      when Storage_Error | Tasking_Error =>
+         for I in Joined + 1 .. Started loop
+            begin
+               Pool.Data.Threads (I).Join (Dummy, Local);
+            exception
+               when Tasking_Error => null;
+            end;
+         end loop;
+         Status := Insufficient_Memory;
+   end XZ_Execute;
+
+   type XZ_Queued_Block is limited record
+      Settings : XZ_Options;
+      Profile : XZ_Profile;
+      Data, Result : Heap_Bytes.Holder;
+      Work : XZ_Workspace;
+      Length, Count, Prefix : Natural := 0;
+      Filters : XZ_Filter_Array (1 .. 3);
+      Tuning : XZ_Tuning;
+      Scan : XZ_Scan_State;
+   end record;
+   type XZ_Block_Queue is array (Compression_Workers) of XZ_Queued_Block;
+   type XZ_Session_Data is limited record
+      Queue : XZ_Block_Queue;
+      Pool : XZ_Worker_Pool;
+      Target_Rate, Trial_Budget, Trials : Interfaces.Unsigned_64 := 0;
+      Rate_Scale : Long_Float := 1.0;
+      Adaptive_Workers : Boolean := False;
+      Active_Width : Compression_Workers := 1;
+      Trial_Interval : Positive := 1;
+      Exhaustive : Boolean := False;
+      Observe : XZ_Block_Observer;
+      Seeded : Boolean := False;
+      Filled, Padding_Bytes : Natural := 0;
+      Queued, Buffered : Interfaces.Unsigned_64 := 0;
+      Boundary : Boolean := False;
+      Scan : XZ_Scan_State;
+      Workers : Compression_Workers;
+      Profile : XZ_Profile;
+      Policy : XZ_Reset_Policy;
+      Props_Sent : Boolean := False;
+      Prefix, Spill_Threshold : Natural := 0;
+      Spool, Comparison : Codec_Input;
+      Compare_Left : Interfaces.Unsigned_64 := 0;
+      Spilled : Interfaces.Unsigned_64 := 0;
+      Dictionary_Limit : Interfaces.Unsigned_64;
+      Encoding, Busy, Sent, Single, Raw, Store_Sizes : Boolean := False;
+      Input_Total, Output_Total, Packed : Interfaces.Unsigned_64 := 0;
+      Header_Bytes, Plain, Window : Natural := 0;
+      Declared_Packed, Declared_Plain : Interfaces.Unsigned_64;
+      Info : XZ_Block_Metadata;
+      Decoder : LZMA2_Decoder.Context;
+      History : Heap_Bytes.Holder;
+      Remaining : Interfaces.Unsigned_64;
+      Bound : XZ_Block_Size;
+      Settings : XZ_Options;
+      Tuning : XZ_Tuning;
+      Check : XZ_Check;
+      Filters : XZ_Filter_Array (1 .. 3);
+      Count : Natural := 0;
+      Work : XZ_Workspace;
+      Buffer : Heap_Bytes.Holder;
+      Used : Natural := 0;
+      Need : Positive := 12;
+      Phase : XZ_Phase := Signature;
+      Id : Byte := 0;
+      Blocks : Interfaces.Unsigned_64 := 0;
+      Max_Index : Positive;
+      Records, Expected : Byte_Vectors.Vector;
+   end record;
+   procedure Free_Session is new Ada.Unchecked_Deallocation (XZ_Session_Data, XZ_Session_Access);
+
+   overriding procedure Finalize (Session : in out XZ_Session) is
+   begin
+      Free_Session (Session.Data);
+   end Finalize;
+
+   function XZ_Active_Workers (Session : XZ_Session) return Compression_Workers is
+     (if Session.Data = null then raise Status_Error else Session.Data.Active_Width);
+
+   function XZ_Usage (Session : XZ_Session) return XZ_Statistics is (Session.Stats);
+
+   procedure XZ_Close (Session : in out XZ_Session) is
+   begin
+      if Session.Data /= null and then Session.Data.Busy then
+         raise Status_Error;
+      end if;
+      Free_Session (Session.Data);
+   end XZ_Close;
+
+   procedure XZ_Start
+     (Session : in out XZ_Session; Encoding : Boolean;
+      Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Block_Bytes : XZ_Block_Size := 65_536; Options : XZ_Options := (others => <>);
+      Tuning : XZ_Tuning := (others => <>); Filters : XZ_Filter_Array := []; Check : XZ_Check := XZ_CRC32;
+      Max_Index_Bytes : Positive := 4_194_304;
+      Single_Stream : Boolean := False; Raw : Boolean := False; Store_Sizes : Boolean := False;
+      Workers : Compression_Workers := 1; Profile : XZ_Profile := (others => <>);
+      Raw_Reset : XZ_Reset_Policy := Reset_Dictionary; Spill_Threshold : Natural := 0;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Padding_Bytes : Natural := 0; Preset : Byte_Array := []; Observe : XZ_Block_Observer := null;
+      Target_Rate : Interfaces.Unsigned_64 := 0; Trial_Budget : Interfaces.Unsigned_64 := 8_388_608;
+      Trial_Interval : Positive := 16; Exhaustive : Boolean := False;
+      Adaptive_Workers : Boolean := False)
+   is
+   begin
+      if Session.Data /= null then
+         raise Status_Error;
+      elsif Raw and then (Filters'Length /= 0 or else Tuning.Auto_Filter or else Store_Sizes or else Single_Stream) then
+         raise Zlib_Error with "raw LZMA2 framing";
+      elsif Encoding and then
+        (Filters'Length > 3 or else Tuning.LC + Tuning.LP > 4 or else
+           (for some F of Filters => not Valid_XZ_Offset (F)))
+      then
+         raise Zlib_Error with "unsupported XZ encoder settings";
+      end if;
+      if (Preset'Length /= 0 and then not Raw) or else (Observe /= null and then (Raw or else not Encoding))
+        or else Padding_Bytes mod 4 /= 0
+        or else (Adaptive_Workers and then (not Encoding or else Target_Rate = 0))
+        or else (Target_Rate > 0 and then (not Encoding or else Raw or else Filters'Length > 0))
+        or else (Raw and then (Padding_Bytes /= 0
+        or else (Workers > 1 and then not Encoding and then Preset'Length > 0)
+        or else Profile /= XZ_Profile'(others => <>)))
+        or else (Raw and then 2 ** Options.Dictionary_Log > Max_Dictionary_Bytes)
+        or else (Spill_Threshold > 0 and then (Raw or else (Encoding and not Single_Stream)))
+      then
+         raise Zlib_Error with "incompatible XZ session policy";
+      end if;
+      Session.Stats := (others => <>);
+      Session.Data := new XZ_Session_Data;
+      declare
+         S : XZ_Session_Data renames Session.Data.all;
+      begin
+         S.Encoding := Encoding;
+         S.Observe := Observe;
+         S.Target_Rate := Target_Rate;
+         S.Adaptive_Workers := Adaptive_Workers;
+         S.Active_Width := (if Adaptive_Workers then 1 else Workers);
+         S.Trial_Budget := Trial_Budget;
+         S.Trial_Interval := Trial_Interval;
+         S.Exhaustive := Exhaustive;
+         if Workers > 1 then
+            declare
+               Result : Status_Code;
+            begin
+               XZ_Prepare (S.Pool, Workers, Result);
+               if Result /= Ok then
+                  raise Storage_Error;
+               end if;
+            end;
+         end if;
+         S.Workers := Workers;
+         S.Profile := Profile;
+         S.Policy := Raw_Reset;
+         S.Padding_Bytes := Padding_Bytes;
+         S.Spill_Threshold := Spill_Threshold;
+         S.Dictionary_Limit := Max_Dictionary_Bytes;
+         S.Single := Single_Stream;
+         S.Raw := Raw;
+         S.Store_Sizes := Store_Sizes;
+         S.Window := 2 ** Options.Dictionary_Log;
+         if Preset'Length > 0 then
+            declare
+               N : constant Positive := Positive'Min (Preset'Length, S.Window);
+            begin
+               S.Seeded := True;
+               Heap_Bytes.Allocate (S.History, N);
+               S.History.Data.all := Preset (Preset'Last - (N - 1) .. Preset'Last);
+               if Encoding then
+                  S.Prefix := N;
+               else
+                  S.Plain := N;
+                  LZMA2_Decoder.Seed (S.Decoder, Preset (Preset'Last));
+               end if;
+            end;
+         end if;
+         if Raw and then not Encoding then
+            S.Phase := Payload;
+            S.Need := 1;
+         end if;
+         S.Remaining := Max_Output_Bytes;
+         S.Bound := Block_Bytes;
+         S.Max_Index := Max_Index_Bytes;
+         if Encoding then
+            S.Settings := Options;
+            S.Tuning := Tuning;
+            S.Check := Check;
+            S.Count := Filters'Length;
+            S.Filters (1 .. S.Count) := Filters;
+            S.Need := (if Profile.Adaptive_Blocks then Positive'Min (8_192, Block_Bytes) else Block_Bytes);
+         end if;
+      end;
+   exception
+      when Storage_Error =>
+         Free_Session (Session.Data);
+         raise;
+   end XZ_Start;
+
+   procedure XZ_Set_Tuning
+     (Session : in out XZ_Session; Options : XZ_Options; Tuning : XZ_Tuning;
+      Profile : XZ_Profile := (others => <>)) is
+   begin
+      if Session.Data = null or else Session.Data.Busy or else not Session.Data.Encoding
+        or else Session.Data.Raw or else Session.Data.Used /= 0
+      then
+         raise Status_Error;
+      elsif Tuning.LC + Tuning.LP > 4 then
+         raise Zlib_Error with "invalid literal settings";
+      end if;
+      Session.Data.Target_Rate := 0;
+      Session.Data.Adaptive_Workers := False;
+      Session.Data.Active_Width := Session.Data.Workers;
+      Session.Data.Settings := Options;
+      Session.Data.Tuning := Tuning;
+      Session.Data.Profile := Profile;
+      Session.Data.Need := (if Profile.Adaptive_Blocks then Positive'Min (8_192, Session.Data.Bound)
+                            else Session.Data.Bound);
+   end XZ_Set_Tuning;
+
+   procedure XZ_Set_Filters (Session : in out XZ_Session; Filters : XZ_Filter_Array) is
+   begin
+      if Session.Data = null or else Session.Data.Busy or else not Session.Data.Encoding
+        or else Session.Data.Raw or else Session.Data.Used /= 0
+      then
+         raise Status_Error;
+      elsif Filters'Length > 3 or else (for some F of Filters => not Valid_XZ_Offset (F)) then
+         raise Zlib_Error with "invalid XZ filter chain";
+      end if;
+      Session.Data.Target_Rate := 0;
+      Session.Data.Adaptive_Workers := False;
+      Session.Data.Active_Width := Session.Data.Workers;
+      Session.Data.Count := Filters'Length;
+      Session.Data.Filters (1 .. Filters'Length) := Filters;
+      Session.Data.Tuning.Auto_Filter := False;
+   end XZ_Set_Filters;
+
+   type XZ_Action is (Update_Data, Flush_Data, Boundary_Data, Finish_Data);
+   procedure XZ_Process
+     (Session : in out XZ_Session; Input : Byte_Array;
+      Write : not null access procedure (Data : Byte_Array); Action : XZ_Action;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Failure : access Status_Code := null) is separate;
+
+   procedure XZ_Update
+     (Session : in out XZ_Session; Input : Byte_Array; Write : not null access procedure (Data : Byte_Array);
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) is
+   begin
+      XZ_Process (Session, Input, Write, Update_Data, Progress);
+   end XZ_Update;
+
+   procedure XZ_Flush (Session : in out XZ_Session; Write : not null access procedure (Data : Byte_Array);
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) is
+   begin
+      XZ_Process (Session, [], Write, Flush_Data, Progress);
+   end XZ_Flush;
+
+   procedure XZ_End_Stream
+     (Session : in out XZ_Session; Write : not null access procedure (Data : Byte_Array)) is
+   begin
+      if Session.Data = null or else not Session.Data.Encoding or else Session.Data.Raw then
+         raise Status_Error;
+      end if;
+      XZ_Process (Session, [], Write, Boundary_Data);
+   end XZ_End_Stream;
+
+   procedure XZ_Finish (Session : in out XZ_Session; Write : not null access procedure (Data : Byte_Array);
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) is
+   begin
+      XZ_Process (Session, [], Write, Finish_Data, Progress);
+   end XZ_Finish;
 
    package XZ_Indexes is
       subtype U64 is Interfaces.Unsigned_64;
+      procedure Inspect
+     (Index : in out XZ_Seek_Index; Number : Positive; Info : out XZ_Block_Metadata; Status : out Status_Code);
       procedure Close (Index : in out XZ_Seek_Index);
       procedure Open
-        (Index : in out XZ_Seek_Index; Path : String; Budget : U64;
-         Cancel : access function return Boolean; Status : out Status_Code);
+        (Index : in out XZ_Seek_Index; Path : String; Image : Byte_Array; Budget : U64;
+         Cancel : access function return Boolean;
+         Progress : access function (Input_Bytes, Output_Bytes : U64) return Boolean; Status : out Status_Code;
+         Storage : XZ_Index_Storage; Remote : XZ_Read_At := null; Size : U64 := 0;
+         Disk, Salvage : Boolean := False);
       function Read
         (Index : in out XZ_Seek_Index; Image : Byte_Array; Offset : U64; Length : Natural; Full : Boolean;
          Workers : Compression_Workers; Max_Block_Bytes : Natural; Status : out Status_Code;
-         Cancel : access function return Boolean) return Byte_Array;
+         Cancel : access function return Boolean;
+         Progress : access function (Input_Bytes, Output_Bytes : U64) return Boolean) return Byte_Array;
       function From_Image
         (Input : Byte_Array; Offset : U64; Length : Natural; Full : Boolean; Workers : Compression_Workers;
          Max_Block_Bytes : Natural; Budget : U64; Cancel : access function return Boolean;
+         Progress : access function (Input_Bytes, Output_Bytes : U64) return Boolean;
          Status : out Status_Code) return Byte_Array;
+      procedure Clear_Cache (Index : in out XZ_Seek_Index);
+      procedure Release_History (Index : in out XZ_Seek_Index);
+      procedure Fragments
+     (Index : in out XZ_Seek_Index; Number : Positive;
+      Consumer : not null access procedure
+        (File_Offset, Plain_Offset : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean);
+      Recovered : out Natural; Status : out Status_Code;
+      Max_Block_Bytes : XZ_Block_Size := 64 * 1_024 * 1_024;
+      Report : access procedure (Extent : XZ_Fragment_Extent) := null; Known_Prefix : Byte_Array := []);
+
+      procedure Persist
+        (Index : in out XZ_Seek_Index; Path, Sidecar : String; Loading : Boolean; Budget : U64;
+         Status : out Status_Code; Trusted : Boolean := False;
+         Remote : XZ_Read_At := null; Size : U64 := 0; Direct : Boolean := False;
+         Paged : Boolean := False);
+
+      procedure Visit
+        (Index : in out XZ_Seek_Index; Requests : XZ_Intervals;
+         Consumer : not null access procedure
+           (Request : Positive; Offset : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean);
+         Status : out Status_Code; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+         Diagnostic : access XZ_Diagnostic := null;
+         Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64) return Boolean := null;
+         Verify : Natural := 0; Workers : Compression_Workers := 1; Prefetch, Amount : Natural := 0;
+      Shared : Boolean := False; Read_Ahead : Natural := 0;
+      Observe : access procedure (Stats : XZ_Decode_Statistics) := null;
+      Failure : access procedure (Location : XZ_Diagnostic; Reason : Status_Code; Stage : XZ_Failure_Stage) := null);
    end XZ_Indexes;
    package body XZ_Indexes is separate;
+
+   procedure XZ_Recover_Fragments
+     (Index : in out XZ_Seek_Index; Number : Positive;
+      Consumer : not null access procedure
+        (File_Offset, Plain_Offset : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean);
+      Recovered : out Natural; Status : out Status_Code;
+      Max_Block_Bytes : XZ_Block_Size := 64 * 1_024 * 1_024;
+      Report : access procedure (Extent : XZ_Fragment_Extent) := null; Known_Prefix : Byte_Array := [])
+     renames XZ_Indexes.Fragments;
+
+   procedure XZ_Set_Cache
+     (Index : in out XZ_Seek_Index; Bytes : Interfaces.Unsigned_64; Policy : XZ_Eviction := FIFO;
+      Storage : XZ_Cache_Buffer := null; Slots : Compression_Workers := 16) is
+   begin
+      if not Index.Ready or else Index.Reading then
+         raise Status_Error;
+      end if;
+      XZ_Indexes.Clear_Cache (Index);
+      Index.Ahead := 0;
+      Index.Last_End := 0;
+      Index.Storage := Storage;
+      Index.Slots := Slots;
+      Index.Policy := Policy;
+      Index.Cache_Limit := (if Storage = null then Bytes else Interfaces.Unsigned_64'Min
+                              (Bytes, Interfaces.Unsigned_64 (Storage'Length)));
+   end XZ_Set_Cache;
+
+   function XZ_Index_Usage (Index : XZ_Seek_Index) return XZ_Statistics is (Index.Stats);
+
+   procedure XZ_Read_Ranges
+     (Index : in out XZ_Seek_Index; Requests : XZ_Intervals;
+      Consumer : not null access procedure
+        (Request : Positive; Offset : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean);
+      Status : out Status_Code; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Diagnostic : access XZ_Diagnostic := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64) return Boolean := null;
+      Workers : Compression_Workers := 1; Shared : Boolean := False;
+      Observe : access procedure (Stats : XZ_Decode_Statistics) := null) is
+   begin
+      XZ_Indexes.Visit (Index, Requests, Consumer, Status, Max_Block_Bytes, Diagnostic, Progress,
+                        Workers => Workers, Shared => Shared, Observe => Observe);
+   end XZ_Read_Ranges;
+
+   procedure XZ_Read_Into
+     (Index : in out XZ_Seek_Index; Offset : Interfaces.Unsigned_64; Output : in out Byte_Array;
+      Written : out Natural; Status : out Status_Code; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Workers : Compression_Workers := 1) is
+      procedure Copy
+        (Request : Positive; Position : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean)
+      is
+         pragma Unreferenced (Request, Position, Continue);
+      begin
+         Output (Output'First + Written .. Output'First + (Written + Data'Length - 1)) := Data;
+         Written := Written + Data'Length;
+      end Copy;
+   begin
+      Written := 0;
+      XZ_Read_Ranges (Index, [(Offset, Output'Length)], Copy'Access, Status, Max_Block_Bytes,
+                      Workers => Workers);
+      if Status /= Ok then
+         Written := 0;
+      end if;
+   end XZ_Read_Into;
+
+   procedure XZ_Prefetch
+     (Index : in out XZ_Seek_Index; First_Block, Count : Positive; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024) is
+      procedure Skip (J : Positive; P : Interfaces.Unsigned_64; B : Byte_Array; More : in out Boolean) is null;
+   begin
+      if First_Block > Index.Count or else Count > Index.Count - First_Block + 1 or else Index.Cache_Limit = 0 then
+         Status := Invalid_Header;
+         return;
+      end if;
+      XZ_Indexes.Visit (Index, [], Skip'Access, Status, Max_Block_Bytes, Workers => Workers,
+                        Prefetch => First_Block, Amount => Count);
+   end XZ_Prefetch;
+
+   protected body XZ_Index_Lock is
+      entry Lock when not Busy is
+      begin
+         Busy := True;
+      end Lock;
+      procedure Unlock is
+      begin
+         Busy := False;
+      end Unlock;
+   end XZ_Index_Lock;
+
+   procedure XZ_Read_Shared
+     (Index : in out XZ_Seek_Index; Offset : Interfaces.Unsigned_64; Output : in out Byte_Array;
+      Written : out Natural; Status : out Status_Code; Workers : Compression_Workers := 1;
+      Max_Block_Bytes : Natural := 64 * 1_024 * 1_024; Read_Ahead : Natural := 0) is
+      procedure Copy (J : Positive; P : Interfaces.Unsigned_64; B : Byte_Array; More : in out Boolean) is
+         pragma Unreferenced (J, P, More);
+      begin
+         Output (Output'First + Written .. Output'First + (Written + B'Length - 1)) := B;
+         Written := Written + B'Length;
+      end Copy;
+   begin
+      Written := 0;
+      XZ_Indexes.Visit (Index, [(Offset, Output'Length)], Copy'Access, Status, Max_Block_Bytes,
+                        Workers => Workers, Shared => True, Read_Ahead => Read_Ahead);
+      if Status /= Ok then
+         Written := 0;
+      end if;
+   end XZ_Read_Shared;
+
+   task body XZ_Prefetch_Request is
+      First, N : Positive;
+      Limit : Natural;
+      Width : Compression_Workers;
+      Local : Status_Code;
+      Stop : XZ_Cancel_Check;
+      function Continue_Work (A, B : Interfaces.Unsigned_64) return Boolean is
+         pragma Unreferenced (A, B);
+      begin
+         return Stop = null or else not Stop.all;
+      end Continue_Work;
+      procedure Skip (J : Positive; P : Interfaces.Unsigned_64; B : Byte_Array; More : in out Boolean) is null;
+   begin
+      loop
+         select
+            accept Start (First_Block, Count : Positive; Workers : Compression_Workers := 1;
+                          Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+                          Cancel : XZ_Cancel_Check := null) do
+               Stop := Cancel;
+               First := First_Block;
+               N := Count;
+               Width := Workers;
+               Limit := Max_Block_Bytes;
+            end Start;
+         or
+            terminate;
+         end select;
+         begin
+            XZ_Indexes.Visit (Index.all, [], Skip'Access, Local, Limit, Workers => Width,
+                              Prefetch => First, Amount => N, Shared => True, Progress => Continue_Work'Access);
+         exception
+            when Storage_Error => Local := Insufficient_Memory;
+            when others => Local := Input_File_Error;
+         end;
+         select
+            accept Wait (Status : out Status_Code) do
+               Status := Local;
+            end Wait;
+         or
+            terminate;
+         end select;
+      end loop;
+   end XZ_Prefetch_Request;
+
+   procedure XZ_Verify_Block
+     (Index : in out XZ_Seek_Index; Number : Positive; Status : out Status_Code;
+      Diagnostic : access XZ_Diagnostic := null; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024) is
+      procedure Skip
+        (Request : Positive; Offset : Interfaces.Unsigned_64; Data : Byte_Array; Continue : in out Boolean)
+      is null;
+   begin
+      XZ_Indexes.Visit (Index, [], Skip'Access, Status, Max_Block_Bytes, Diagnostic, Verify => Number);
+   end XZ_Verify_Block;
+
+   procedure XZ_Verify_All
+     (Index : in out XZ_Seek_Index; Failures : out Natural; Status : out Status_Code;
+      Report : not null access procedure (Location : XZ_Diagnostic; Reason : Status_Code);
+      Max_Block_Bytes : Natural := 64 * 1_024 * 1_024; Workers : Compression_Workers := 1;
+      Detail : access procedure (Location : XZ_Diagnostic; Reason : Status_Code; Stage : XZ_Failure_Stage) := null;
+      Observe : access procedure (Stats : XZ_Decode_Statistics) := null) is
+      First : Status_Code := Ok;
+      procedure Skip (J : Positive; P : Interfaces.Unsigned_64; B : Byte_Array; More : in out Boolean) is null;
+      procedure Record_Error (Location : XZ_Diagnostic; Reason : Status_Code; Stage : XZ_Failure_Stage) is
+      begin
+         Failures := Failures + 1;
+         if First = Ok then
+            First := Reason;
+         end if;
+         Report (Location, Reason);
+         if Detail /= null then
+            Detail (Location, Reason, Stage);
+         end if;
+      end Record_Error;
+   begin
+      Failures := 0;
+      XZ_Indexes.Visit (Index, [], Skip'Access, Status, Max_Block_Bytes,
+                        Workers => Workers, Failure => Record_Error'Access, Observe => Observe);
+      if Status = Ok then
+         Status := First;
+      end if;
+   end XZ_Verify_All;
 
    overriding procedure Finalize (Index : in out XZ_Seek_Index) is
    begin
       XZ_Indexes.Close (Index);
    end Finalize;
 
-   procedure XZ_Close_Index (Index : in out XZ_Seek_Index) renames XZ_Indexes.Close;
-
-   function XZ_Indexed_Size (Index : XZ_Seek_Index) return Interfaces.Unsigned_64 is (Index.Total);
-
    procedure XZ_Open_Index
+     (Index : in out XZ_Seek_Index; Read_At : not null XZ_Read_At; Size : Interfaces.Unsigned_64;
+      Status : out Status_Code; Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Storage : XZ_Index_Storage := (others => <>)) is
+   begin
+      XZ_Indexes.Open (Index, "", [], Max_Memory_Bytes, null, null, Status, Storage, Read_At, Size);
+   end XZ_Open_Index;
+
+   procedure XZ_Open_Disk_Index
+     (Index : in out XZ_Seek_Index; Read_At : not null XZ_Read_At; Size : Interfaces.Unsigned_64;
+      Status : out Status_Code; Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) is
+   begin
+      XZ_Indexes.Open (Index, "", [], Max_Memory_Bytes, Cancel, null, Status, (others => <>), Read_At, Size, True);
+   end XZ_Open_Disk_Index;
+
+   procedure XZ_Open_Disk_Index
      (Index : in out XZ_Seek_Index; Path : String; Status : out Status_Code;
       Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
       Cancel : access function return Boolean := null) is
    begin
-      XZ_Indexes.Open (Index, Path, Max_Memory_Bytes, Cancel, Status);
+      XZ_Indexes.Open (Index, Path, [], Max_Memory_Bytes, Cancel, null, Status, (others => <>), Disk => True);
+   end XZ_Open_Disk_Index;
+
+   procedure XZ_Open_Recovery (Index : in out XZ_Seek_Index; Path : String; Status : out Status_Code) is
+   begin
+      XZ_Indexes.Open (Index, Path, [], Interfaces.Unsigned_64'Last, null, null, Status,
+                       (others => <>), Salvage => True);
+   end XZ_Open_Recovery;
+
+   procedure XZ_Save_Index
+     (Index : in out XZ_Seek_Index; Sidecar : String; Status : out Status_Code; Disk_Backed : Boolean := False;
+      Paged : Boolean := False) is
+   begin
+      XZ_Indexes.Persist (Index, "", Sidecar, False, 0, Status, Direct => Disk_Backed, Paged => Paged);
+   end XZ_Save_Index;
+
+   procedure XZ_Load_Index
+     (Index : in out XZ_Seek_Index; Path, Sidecar : String; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last; Trusted : Boolean := False;
+      Disk_Backed : Boolean := False) is
+   begin
+      XZ_Indexes.Persist (Index, Path, Sidecar, True, Max_Memory_Bytes, Status, Trusted, Direct => Disk_Backed);
+   end XZ_Load_Index;
+
+   procedure XZ_Load_Index
+     (Index : in out XZ_Seek_Index; Read_At : not null XZ_Read_At; Size : Interfaces.Unsigned_64;
+      Sidecar : String; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last; Trusted : Boolean := False;
+      Disk_Backed : Boolean := False) is
+   begin
+      XZ_Indexes.Persist (Index, "", Sidecar, True, Max_Memory_Bytes, Status, Trusted, Read_At, Size, Disk_Backed);
+   end XZ_Load_Index;
+
+   procedure XZ_Close_Index (Index : in out XZ_Seek_Index) renames XZ_Indexes.Close;
+
+   function XZ_Indexed_Size (Index : XZ_Seek_Index) return Interfaces.Unsigned_64 is (Index.Total);
+
+   procedure XZ_Inspect_Stream
+     (Index : XZ_Seek_Index; Number : Positive; Info : out XZ_Stream_Metadata; Status : out Status_Code) is
+   begin
+      if Number > Index.Streams then
+         Info := (others => <>);
+         Status := Invalid_Header;
+      else
+         Info := Index.Directory (Index.Streams - Number + 1);
+         Status := Ok;
+      end if;
+   end XZ_Inspect_Stream;
+
+   procedure XZ_Open_Index
+     (Index : in out XZ_Seek_Index; Path : String; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Storage : XZ_Index_Storage := (others => <>)) is
+   begin
+      XZ_Indexes.Open (Index, Path, [], Max_Memory_Bytes, Cancel, Progress, Status, Storage);
+   end XZ_Open_Index;
+
+   procedure XZ_Open_Index
+     (Index : in out XZ_Seek_Index; Image : Byte_Array; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Storage : XZ_Index_Storage := (others => <>)) is
+   begin
+      XZ_Indexes.Open (Index, "", Image, Max_Memory_Bytes, Cancel, Progress, Status, Storage);
    end XZ_Open_Index;
 
    function XZ_Read_Indexed
      (Index : in out XZ_Seek_Index; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
       Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
-      Cancel : access function return Boolean := null) return Byte_Array is
-     (XZ_Indexes.Read (Index, [], Offset, Length, False, Workers, Max_Block_Bytes, Status, Cancel));
+      Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array is
+      subtype U64 is Interfaces.Unsigned_64;
+      Output : Heap_Bytes.Holder;
+      Saved : constant U64 := Index.Budget;
+      function Poll (Packed, Plain : U64) return Boolean is
+        ((Cancel = null or else not Cancel.all) and then (Progress = null or else Progress (Packed, Plain)));
+      procedure Copy (Request : Positive; Position : U64; B : Byte_Array; More : in out Boolean) is
+         pragma Unreferenced (Request, More);
+         Pos : constant Natural := Natural (Position - Offset);
+      begin
+         Output.Data (Pos + 1 .. Pos + B'Length) := B;
+      end Copy;
+   begin
+      if Index.Cache_Limit = 0 or else Length = 0 then
+         return XZ_Indexes.Read (Index, [], Offset, Length, False, Workers, Max_Block_Bytes, Status, Cancel, Progress);
+      elsif Index.Reading or else Offset > Index.Total or else U64 (Length) > Index.Total - Offset then
+         Status := Invalid_Header;
+         return [];
+      end if;
+      declare
+         Fixed : constant U64 := 65_536 + 48 * U64 (Index.Blocks'Length) + 2 * U64 (Length);
+      begin
+         if Fixed > Saved then
+            Status := Insufficient_Memory;
+            return [];
+         end if;
+         if Index.Cached > Saved - Fixed then
+            XZ_Indexes.Clear_Cache (Index);
+         end if;
+      end;
+      XZ_Indexes.Release_History (Index);
+      Heap_Bytes.Allocate (Output, Length);
+      Index.Budget := Saved - 2 * U64 (Length);
+      XZ_Read_Ranges (Index, [(Offset, U64 (Length))], Copy'Access, Status, Max_Block_Bytes,
+                      Progress => Poll'Access, Workers => Workers);
+      Index.Budget := Saved;
+      if Status /= Ok then
+         return [];
+      end if;
+      return Output.Data.all;
+   exception
+      when Storage_Error => Index.Budget := Saved; Status := Insufficient_Memory; return [];
+      when others => Index.Budget := Saved; raise;
+   end XZ_Read_Indexed;
 
    function XZ_Read_File_Range
      (Path : String; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
       Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
       Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
-      Cancel : access function return Boolean := null) return Byte_Array is
+      Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array is
       Index : XZ_Seek_Index;
    begin
       XZ_Open_Index (Index, Path, Status, Max_Memory_Bytes, Cancel);
       if Status /= Ok then
          return [];
       end if;
-      return XZ_Read_Indexed (Index, Offset, Length, Status, Workers, Max_Block_Bytes, Cancel);
+      return XZ_Read_Indexed (Index, Offset, Length, Status, Workers, Max_Block_Bytes, Cancel, Progress);
    exception
       when Storage_Error => Status := Insufficient_Memory; return [];
    end XZ_Read_File_Range;
@@ -7737,49 +9180,695 @@ package body Zlib is
      (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
       Workers : Compression_Workers;
       Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
-      Cancel : access function return Boolean := null) return Byte_Array is
+      Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array is
      (XZ_Indexes.From_Image (Input, 0, Max_Output_Bytes, True, Workers, Max_Output_Bytes,
-                             Max_Memory_Bytes, Cancel, Status));
+                             Max_Memory_Bytes, Cancel, Progress, Status));
 
    function XZ_Read_Range
      (Input : Byte_Array; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
       Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
       Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
-      Cancel : access function return Boolean := null) return Byte_Array is
+      Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array is
      (XZ_Indexes.From_Image (Input, Offset, Length, False, Workers, Max_Block_Bytes,
-                             Max_Memory_Bytes, Cancel, Status));
+                             Max_Memory_Bytes, Cancel, Progress, Status));
+
+   function XZ_Stream_Count (Index : XZ_Seek_Index) return Natural is (Index.Streams);
+   function XZ_Block_Count (Index : XZ_Seek_Index) return Natural is (Index.Count);
+   procedure XZ_Inspect_Block
+     (Index : in out XZ_Seek_Index; Number : Positive; Info : out XZ_Block_Metadata; Status : out Status_Code)
+     renames XZ_Indexes.Inspect;
+
+   --  Reuse the bounded history and chunk handling of a raw push session.
+   --  Keep one-shot failures typed even when exception messages are disabled.
+   function Raw_With_Preset
+     (Encoding : Boolean; Input, Preset : Byte_Array; Options : XZ_Options; Tuning : XZ_Tuning;
+      Limit : Interfaces.Unsigned_64; Status : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean) return Byte_Array
+   is
+      Session : XZ_Session;
+      Output : Byte_Vectors.Vector;
+      Local : aliased Status_Code := Ok;
+      procedure Emit (Data : Byte_Array) is
+      begin
+         Append_Bytes (Output, Data);
+      end Emit;
+   begin
+      XZ_Start (Session, Encoding, Max_Output_Bytes => Limit, Options => Options, Tuning => Tuning, Raw => True,
+                Raw_Reset => Reset_Models_And_Properties, Preset => Preset);
+      XZ_Process (Session, Input, Emit'Access, Update_Data, Progress, Local'Access);
+      if Local = Ok then
+         XZ_Process (Session, [], Emit'Access, Finish_Data, Progress, Local'Access);
+      end if;
+      Status := Local;
+      return (if Local = Ok then To_Byte_Array (Output) else []);
+   end Raw_With_Preset;
+
+   function LZMA2_Raw_Compress
+     (Input : Byte_Array; Status : out Status_Code; Options : XZ_Options := (others => <>);
+      Tuning : XZ_Tuning := (others => <>);
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Preset : Byte_Array := []) return Byte_Array
+   is
+      Work : XZ_Workspace;
+      Output : Byte_Vectors.Vector;
+      procedure Emit (Data : Byte_Array) is
+      begin
+         Append_Bytes (Output, Data);
+      end Emit;
+   begin
+      if Tuning.Auto_Filter or else Tuning.LC + Tuning.LP > 4 then
+         Status := Unsupported_Method;
+         return [];
+      end if;
+      if Preset'Length > 0 then
+         return Raw_With_Preset (True, Input, Preset, Options, Tuning, Interfaces.Unsigned_64'Last,
+                                 Status, Progress);
+      end if;
+      XZ_Pack (Input, Work, Options, Tuning, Emit'Access, Progress => Progress);
+      Status := Ok;
+      if Progress /= null and then not Progress
+        (Interfaces.Unsigned_64 (Input'Length), Interfaces.Unsigned_64 (Output.Length))
+      then
+         raise XZ_Interrupted;
+      end if;
+      return To_Byte_Array (Output);
+   exception
+      when XZ_Interrupted => Status := Cancelled; return [];
+      when Storage_Error => Status := Insufficient_Memory; return [];
+   end LZMA2_Raw_Compress;
+
+   function LZMA2_Raw_Decompress
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
+      Dictionary_Log : Positive := 16;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Preset : Byte_Array := []) return Byte_Array
+   is
+      Output : Byte_Vectors.Vector;
+      Pos : Natural := 0;
+      Packed, Plain : Interfaces.Unsigned_64;
+      Truncated : exception;
+      function Get return Byte is
+      begin
+         if Pos mod 4_096 = 0 and then Progress /= null
+           and then not Progress (Interfaces.Unsigned_64 (Pos), Interfaces.Unsigned_64 (Output.Length))
+         then
+            raise XZ_Interrupted;
+         end if;
+         if Pos = Input'Length then
+            raise Truncated;
+         end if;
+         Pos := Pos + 1;
+         return Input (Input'First + (Pos - 1));
+      end Get;
+      procedure Write (Data : Byte_Array) is
+      begin
+         Append_Bytes (Output, Data);
+      end Write;
+   begin
+      if Dictionary_Log not in 12 .. 30 then
+         Status := Unsupported_Method;
+         return [];
+      end if;
+      if Preset'Length > 0 then
+         return Raw_With_Preset (False, Input, Preset, (3, Dictionary_Log), (others => <>),
+                                 Interfaces.Unsigned_64 (Max_Output_Bytes), Status, Progress);
+      end if;
+      LZMA2_Decoder.Decode_Stream
+        (Get'Access, Write'Access, Interfaces.Unsigned_64 (Max_Output_Bytes), 2 ** Dictionary_Log,
+         Packed, Plain, Status);
+      if Status = Ok and then Pos /= Input'Length then
+         Status := Invalid_Header;
+      end if;
+      if Status = Ok and then Progress /= null and then not Progress (Packed, Plain) then
+         Status := Cancelled;
+      end if;
+      return (if Status = Ok then To_Byte_Array (Output) else []);
+   exception
+      when XZ_Interrupted => Status := Cancelled; return [];
+      when Truncated => Status := Unexpected_End_Of_Input; return [];
+      when Constraint_Error => Status := Invalid_Header; return [];
+      when Storage_Error => Status := Insufficient_Memory; return [];
+   end LZMA2_Raw_Decompress;
+
+   function XZ_Arena_Size
+     (Encoding : Boolean; Input_Bytes : Natural; Options : XZ_Options := (others => <>);
+      Finder : XZ_Match_Finder := Hash_Chain;
+      Filtered : Boolean := False; Preset_Bytes : Natural := 0) return Interfaces.Unsigned_64
+   is
+      subtype U64 is Interfaces.Unsigned_64;
+      Slots : constant U64 := U64 (Natural'Min (Input_Bytes, 2 ** Options.Dictionary_Log));
+   begin
+      if Preset_Bytes > 0 then
+         return XZ_Filter_Size (Encoding, Positive'Min (65_536, Positive'Max (Input_Bytes, 1)), 8,
+                                Options, (Finder => Finder, others => <>), Raw => True, Preset_Bytes => Preset_Bytes);
+      elsif not Encoding then
+         return 15 + U64 (LZMA2_Decoder.Context'Object_Size / 8);
+      end if;
+      return 15 + U64 (Model_Bytes (Finder)) + (if Filtered then U64 (Input_Bytes) else 0) +
+        U64 (XZ_Positions'Component_Size / 8) *
+        (65_536 + Slots * (if Finder in Hash_Chain | Hash_Chain_4 then 1 else 2));
+   end XZ_Arena_Size;
+
+   function Suggested_Filter (Data : Byte_Array) return XZ_Filter_Array is separate;
+
+   procedure XZ_Buffer_Code
+     (Encoding : Boolean; Input : Byte_Array; Output, Arena : in out Byte_Array;
+      Written : out Natural; Status : out Status_Code; Options : XZ_Options := (others => <>);
+      Tuning : XZ_Tuning := (others => <>); Check : XZ_Check := XZ_CRC32; Raw : Boolean := False;
+      Filters : XZ_Filter_Array := []; Block_Bytes : XZ_Block_Size := XZ_Block_Size'Last;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Dictionary : Natural := 0; Block_Only : Boolean := False;
+      Prefix : Natural := 0) is separate;
+
+   procedure XZ_Code_Into
+     (Encoding : Boolean; Input : Byte_Array; Output, Arena : in out Byte_Array;
+      Written : out Natural; Status : out Status_Code; Options : XZ_Options := (others => <>);
+      Tuning : XZ_Tuning := (others => <>); Check : XZ_Check := XZ_CRC32; Raw : Boolean := False;
+      Filters : XZ_Filter_Array := []; Block_Bytes : XZ_Block_Size := XZ_Block_Size'Last;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Preset : Byte_Array := []) is
+   begin
+      if Preset'Length > 0 then
+         Written := 0;
+         if not Raw or else Filters'Length > 0 or else Tuning.Auto_Filter or else Tuning.LC + Tuning.LP > 4 then
+            Status := Unsupported_Method;
+            return;
+         end if;
+         declare
+            S : XZ_Filter_State;
+            Result : XZ_Step_State;
+            N, M : Natural;
+         begin
+            if Progress /= null and then not Progress (0, 0) then
+               Status := Cancelled;
+               return;
+            end if;
+            XZ_Filter_Start (S, Encoding,
+                             Positive'Min (Block_Bytes, Positive'Min (65_536, Positive'Max (1, Input'Length))),
+                             8, Options => Options, Tuning => Tuning, Raw => True);
+            XZ_Step (S, Input, Output, Arena, N, M, Result, Status, Finish => True, Preset => Preset);
+            if Status = Ok then
+               if Result /= Stream_Done then
+                  Status := Insufficient_Memory;
+               elsif Progress /= null and then
+                 not Progress (Interfaces.Unsigned_64 (N), Interfaces.Unsigned_64 (M))
+               then
+                  Status := Cancelled;
+               else
+                  Written := M;
+               end if;
+            end if;
+         end;
+         return;
+      end if;
+      XZ_Buffer_Code (Encoding, Input, Output, Arena, Written, Status, Options, Tuning, Check, Raw,
+                      Filters, Block_Bytes, Progress);
+   end XZ_Code_Into;
+
+   procedure XZ_Run_Batch
+     (Pool : in out XZ_Worker_Pool; Encoding : Boolean; Jobs : in out XZ_Batch;
+      Input : Byte_Array; Output, Arena : in out Byte_Array; Status : out Status_Code;
+      Options : XZ_Options := (others => <>); Tuning : XZ_Tuning := (others => <>); Check : XZ_Check := XZ_CRC32)
+   is separate;
+
+   function XZ_Parallel_Size
+     (Encoding : Boolean; Workers : Compression_Workers; Block_Bytes : XZ_Block_Size;
+      Max_Index_Bytes : Positive := 65_536; Options : XZ_Options := (others => <>);
+      Tuning : XZ_Tuning := (others => <>); Filtered : Boolean := False) return Interfaces.Unsigned_64 is
+      subtype U64 is Interfaces.Unsigned_64;
+   begin
+      return U64 (Max_Index_Bytes) + 32 + U64 (Workers) *
+        (U64 (Block_Bytes) + XZ_Compress_Bound (Block_Bytes) + 65_536 +
+           XZ_Arena_Size (Encoding, Block_Bytes, Options, Tuning.Finder, Filtered or else Tuning.Auto_Filter));
+   end XZ_Parallel_Size;
+
+   function XZ_Parallel_Checkpoint_Size
+     (Block_Bytes : XZ_Block_Size; Max_Index_Bytes : Positive := 65_536) return Interfaces.Unsigned_64 is
+     (XZ_Compress_Bound (Block_Bytes) + Interfaces.Unsigned_64 (Max_Index_Bytes) + 65_696);
+
+   procedure XZ_Parallel_Stream
+     (Pool : in out XZ_Worker_Pool; Encoding : Boolean;
+      Read : not null access procedure (Data : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Data : Byte_Array); Arena : in out Byte_Array;
+      Block_Bytes : XZ_Block_Size; Status : out Status_Code; Max_Index_Bytes : Positive := 65_536;
+      Options : XZ_Options := (others => <>); Tuning : XZ_Tuning := (others => <>);
+      Check : XZ_Check := XZ_CRC32; Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null; Filters : XZ_Filter_Array := [];
+      Blocks_Per_Stream : Natural := 0;
+      Checkpoint : access procedure (Point : XZ_Parallel_Checkpoint; Continue : in out Boolean) := null;
+      Resume : XZ_Parallel_Checkpoint := (others => <>);
+      Pause_At : Interfaces.Unsigned_64 := 0; Checkpoint_Data : access Byte_Array := null;
+      Raw : Boolean := False) is separate;
+
+   type Stage is record
+      Buffer : Byte_Array (0 .. 16_447);
+      Pending : Natural := 0;
+      Position : Interfaces.Unsigned_32 := 0;
+      Mask : Interfaces.Unsigned_32 := 0;
+      Delta_Window : Byte_Array (0 .. 255) := [others => 0];
+      Next : Natural := 0;
+   end record;
+   type Pipeline is array (1 .. 3) of Stage;
+   type XZ_Incremental_Check is record
+      Stages : Pipeline;
+      SHA : CryptoLib.Hashes.SHA256_Context;
+      CRC32 : Interfaces.Unsigned_32 := 0;
+      CRC64 : Interfaces.Unsigned_64 := 0;
+   end record;
+   Decoder_Space : constant Natural := (LZMA2_Decoder.Context'Object_Size / 8 + 15) / 16 * 16;
+   Pipeline_Space : constant Natural := XZ_Incremental_Check'Object_Size / 8;
+   Chunk_Space : constant := 2 ** 21 + 64;
+
+   function XZ_Filter_Size
+     (Encoding : Boolean; Block_Bytes : XZ_Block_Size; Max_Index_Bytes : Positive := 65_536;
+      Options : XZ_Options := (others => <>); Tuning : XZ_Tuning := (others => <>);
+      Raw : Boolean := False; Filtered : Boolean := False; Profile : XZ_Profile := (others => <>);
+      Early_Output : Boolean := False; Preset_Bytes : Natural := 0)
+      return Interfaces.Unsigned_64 is
+      subtype U64 is Interfaces.Unsigned_64;
+      O : XZ_Options := Options;
+      T : XZ_Tuning := Tuning;
+   begin
+      XZ_Select_Settings ([], Profile, O, T);
+      declare
+         Seed : constant Natural :=
+           (if Raw and Encoding then Natural'Min (Preset_Bytes, 2 ** Options.Dictionary_Log) else 0);
+      begin
+         return U64 (Seed) + XZ_Arena_Size (Encoding, Block_Bytes + Seed, O, T.Finder, Filtered or else T.Auto_Filter)
+        + (if Encoding then U64 (Block_Bytes) + XZ_Compress_Bound (Block_Bytes)
+           else 65_542 + (if Raw or else Early_Output then 2 ** Options.Dictionary_Log + 2 ** 21 + 16
+                          else U64 (Block_Bytes)))
+        + (if Early_Output then U64 (Pipeline_Space) + Chunk_Space + 16 else 0)
+        + U64 (Max_Index_Bytes) + 32;
+      end;
+   end XZ_Filter_Size;
+
+   procedure XZ_Filter_Start
+     (State : in out XZ_Filter_State; Encoding : Boolean; Block_Bytes : XZ_Block_Size;
+      Max_Index_Bytes : Positive := 65_536; Max_Output_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Options : XZ_Options := (others => <>); Tuning : XZ_Tuning := (others => <>); Check : XZ_Check := XZ_CRC32;
+      Raw : Boolean := False; Single_Stream : Boolean := False; Filters : XZ_Filter_Array := [];
+      Profile : XZ_Profile := (others => <>); Padding_Bytes : Natural := 0; Early_Output : Boolean := False) is
+   begin
+      if (Early_Output and then (Encoding or Raw)) or else Padding_Bytes mod 4 /= 0 or else Filters'Length > 3 or else
+        (Raw and then (Single_Stream or else Filters'Length > 0 or else Tuning.Auto_Filter
+          or else Padding_Bytes /= 0 or else Profile /= XZ_Profile'(others => <>)
+          or else 2 ** Options.Dictionary_Log > Max_Dictionary_Bytes))
+      then
+         raise Zlib_Error with "incompatible XZ filter settings";
+      end if;
+      State.Phase := (if Encoding then Compressing elsif Raw then Chunk_Data else Header);
+      State.Raw := Raw;
+      State.Seed_Length := 0;
+      State.Early := Early_Output;
+      State.Decoded := 0;
+      State.Input_Total := 0;
+      State.Output_Total := 0;
+      State.Alignment_Skip := 0;
+      State.Single := Single_Stream;
+      State.Profile := Profile;
+      State.Padding := Padding_Bytes;
+      State.Zeros := 0;
+      State.First := 1;
+      State.Window := 2 ** Options.Dictionary_Log;
+      State.Packed := 0;
+      State.Closing := False;
+      State.Boundary := False;
+      State.Index_Output := False;
+      State.Filter_Count := Filters'Length;
+      State.Filters := [others => (XZ_Delta, 1, 0)];
+      State.Filters (1 .. Filters'Length) := Filters;
+      State.Id := (case Check is when XZ_None => 0, when XZ_CRC32 => 1, when XZ_CRC64 => 4, when XZ_SHA256 => 10);
+      State.Settings := Options;
+      State.Tuning := Tuning;
+      State.Block_Size := Block_Bytes;
+      State.Index_Size := Max_Index_Bytes;
+      State.Remaining := Max_Output_Bytes;
+      State.Dictionary_Limit := Max_Dictionary_Bytes;
+      State.Check := Check;
+      State.Used := 0;
+      State.Need := (if Encoding then (if Profile.Adaptive_Blocks then Positive'Min (Block_Bytes, 8192)
+                                       else Block_Bytes) elsif Raw then 1 else 12);
+      State.Pending := 0;
+      State.Sent := 0;
+      State.Count := 0;
+      State.Records := (if Single_Stream then 6 else 0);
+      State.Scan := (others => 0);
+      State.Base := System.Null_Address;
+   end XZ_Filter_Start;
+
+   function State_Space (S : XZ_Filter_State) return Interfaces.Unsigned_64 is
+     (XZ_Filter_Size (S.Phase = Compressing, S.Block_Size, S.Index_Size, S.Settings, S.Tuning, S.Raw,
+                      S.Phase = Compressing and then S.Filter_Count > 0, S.Profile, S.Early, S.Seed_Length));
+
+   function Prefix_Space (S : XZ_Filter_State) return Interfaces.Unsigned_64 is
+      subtype U64 is Interfaces.Unsigned_64;
+   begin
+      return U64 (S.Index_Size) + 32 +
+        (if S.Phase = Compressing then U64 (S.Block_Size + S.Seed_Length) + XZ_Compress_Bound (S.Block_Size)
+         else 65_542 + (if S.Raw or else S.Early then 2 ** S.Settings.Dictionary_Log + 2 ** 21 + 16
+                        else U64 (S.Block_Size)) + (if S.Early then Chunk_Space else 0));
+   end Prefix_Space;
+
+   procedure XZ_Step
+     (State : in out XZ_Filter_State; Input : Byte_Array; Output, Arena : in out Byte_Array;
+      Consumed, Written : out Natural; Result : out XZ_Step_State; Status : out Status_Code;
+      Finish : Boolean := False; End_Stream : Boolean := False; Preset : Byte_Array := []) is separate;
+
+   overriding procedure Finalize (Workspace : in out XZ_Decoder_Workspace) is
+      procedure Free is new Ada.Unchecked_Deallocation (Byte_Array, XZ_Buffer);
+   begin
+      Free (Workspace.Buffer);
+   end Finalize;
+
+   function XZ_Checkpoint_Size (State : XZ_Filter_State) return Interfaces.Unsigned_64 is
+     (if State.Phase = Inactive then 0 else
+        516 + Prefix_Space (State) + (if State.Phase = Compressing then 0
+         else 65_536));
+
+   type XZ_State_Stream is new Ada.Streams.Root_Stream_Type with record
+      Data : Stream_Element_Array (1 .. 512) := [others => 0];
+      Cursor : Stream_Element_Offset := 8;
+   end record;
+   overriding procedure Read
+     (Stream : in out XZ_State_Stream; Item : out Stream_Element_Array; Last : out Stream_Element_Offset);
+   overriding procedure Write (Stream : in out XZ_State_Stream; Item : Stream_Element_Array);
+   overriding procedure Read
+     (Stream : in out XZ_State_Stream; Item : out Stream_Element_Array; Last : out Stream_Element_Offset) is
+   begin
+      Item := Stream.Data (Stream.Cursor + 1 .. Stream.Cursor + Item'Length);
+      Last := Item'Last;
+      Stream.Cursor := Stream.Cursor + Item'Length;
+   end Read;
+   overriding procedure Write (Stream : in out XZ_State_Stream; Item : Stream_Element_Array) is
+   begin
+      Stream.Data (Stream.Cursor + 1 .. Stream.Cursor + Item'Length) := Item;
+      Stream.Cursor := Stream.Cursor + Item'Length;
+   end Write;
+
+   State_Magic : constant Byte_Array := [88, 90, 83, 84, 65, 84, 69, 2];
+   procedure XZ_Transfer_State
+     (S : in out XZ_Filter_State; Address : System.Address; Loading, Models : Boolean) is separate;
+   procedure XZ_Save_State
+     (State : XZ_Filter_State; Arena : Byte_Array; Snapshot : in out Byte_Array;
+      Written : out Natural; Status : out Status_Code) is separate;
+   procedure XZ_Restore_State
+     (State : in out XZ_Filter_State; Arena : in out Byte_Array; Snapshot : Byte_Array;
+      Consumed, Produced : out Interfaces.Unsigned_64; Status : out Status_Code) is separate;
+   procedure XZ_Read_Checkpoint
+     (Snapshot : Byte_Array; Read_At : not null XZ_Read_At; Offset : Interfaces.Unsigned_64;
+      Output, Arena : in out Byte_Array; Status : out Status_Code) is separate;
+
+   procedure XZ_Verified_Into
+     (Read : not null access procedure (Data : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Data : Byte_Array); Temporary, Arena : in out Byte_Array;
+      Block_Bytes : XZ_Block_Size; Status : out Status_Code; Max_Index_Bytes : Positive := 65_536;
+      Options : XZ_Options := (others => <>); Cancel : access function return Boolean := null) is separate;
+   procedure XZ_Verified_Stream
+     (Read : not null access procedure (Data : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Data : Byte_Array);
+      Max_Temporary_Bytes : Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := 67_108_864;
+      Max_Index_Bytes : Natural := 4_194_304; Cancel : access function return Boolean := null) is separate;
+   procedure XZ_Build_Checkpoints
+     (Path, Directory : String; Spacing : Positive; Max_Output_Bytes, Max_Directory_Bytes : Interfaces.Unsigned_64;
+      Status : out Status_Code; Dictionary_Log : Positive := 16; Max_Index_Bytes : Positive := 65_536;
+      Cancel : access function return Boolean := null;
+      Source_Read : XZ_Read_At := null; Source_Size : Interfaces.Unsigned_64 := 0;
+      Directory_Write : access procedure (Data : Byte_Array) := null; Incremental : Boolean := False) is separate;
+   procedure XZ_Access_Saved
+     (Reader : in out XZ_Checkpoint_Reader; Offset : Interfaces.Unsigned_64;
+      Output : in out Byte_Array; Status : out Status_Code; Opening : Boolean; Cache : Boolean := False) is separate;
+
+   overriding procedure Finalize (Reader : in out XZ_Checkpoint_Reader) is
+      procedure Free is new Ada.Unchecked_Deallocation (Byte_Array, XZ_Buffer);
+   begin
+      Reader.Ready := False;
+      Reader.Slot := Interfaces.Unsigned_64'Last;
+      Free (Reader.Cache);
+      if SIO.Is_Open (Reader.Source) then
+         SIO.Close (Reader.Source);
+      end if;
+      if SIO.Is_Open (Reader.Table) then
+         SIO.Close (Reader.Table);
+      end if;
+   end Finalize;
+
+   procedure XZ_Close_Checkpoints (Reader : in out XZ_Checkpoint_Reader) is
+   begin
+      if Reader.Reserved /= 0 then
+         raise Status_Error;
+      end if;
+      Finalize (Reader);
+   end XZ_Close_Checkpoints;
+
+   procedure XZ_Open_Checkpoints
+     (Reader : in out XZ_Checkpoint_Reader; Path, Directory : String; Max_Memory_Bytes : Interfaces.Unsigned_64;
+      Status : out Status_Code; Source_Read, Directory_Read : XZ_Read_At := null;
+      Source_Size, Directory_Size : Interfaces.Unsigned_64 := 0; Cache : Boolean := True)
+   is
+      Empty : Byte_Array (1 .. 0);
+   begin
+      XZ_Close_Checkpoints (Reader);
+      Reader.Source_Read := Source_Read;
+      Reader.Directory_Read := Directory_Read;
+      Reader.Budget := Max_Memory_Bytes;
+      Reader.Source_Size := Source_Size;
+      Reader.Size := Directory_Size;
+      if Source_Read = null then
+         Native_Files.Open (Reader.Source, SIO.In_File, Path, Form => "shared=no");
+         Reader.Source_Size := Interfaces.Unsigned_64 (SIO.Size (Reader.Source));
+      end if;
+      if Directory_Read = null then
+         Native_Files.Open (Reader.Table, SIO.In_File, Directory, Form => "shared=no");
+         Reader.Size := Interfaces.Unsigned_64 (SIO.Size (Reader.Table));
+      end if;
+      XZ_Access_Saved (Reader, 0, Empty, Status, True, Cache);
+      if Status /= Ok then
+         Finalize (Reader);
+      end if;
+   exception
+      when Storage_Error => Finalize (Reader); Status := Insufficient_Memory;
+      when SIO.Device_Error | SIO.Use_Error | SIO.Name_Error => Finalize (Reader); Status := Input_File_Error;
+   end XZ_Open_Checkpoints;
+
+   procedure XZ_Read_Saved_Range
+     (Reader : in out XZ_Checkpoint_Reader; Offset : Interfaces.Unsigned_64;
+      Output : in out Byte_Array; Status : out Status_Code) is
+   begin
+      XZ_Access_Saved (Reader, Offset, Output, Status, False);
+   end XZ_Read_Saved_Range;
+   procedure XZ_Read_Saved_Range
+     (Path, Directory : String; Offset : Interfaces.Unsigned_64; Output : in out Byte_Array;
+      Max_Memory_Bytes : Interfaces.Unsigned_64; Status : out Status_Code) is separate;
+   procedure XZ_Decode_Step
+     (State : in out XZ_Filter_State; Input : Byte_Array; Output : in out Byte_Array;
+      Workspace : in out XZ_Decoder_Workspace; Consumed, Written : out Natural;
+      Result : out XZ_Step_State; Status : out Status_Code; Finish : Boolean := False;
+      Preset : Byte_Array := []) is
+      Size : constant Interfaces.Unsigned_64 := XZ_Filter_Size
+        (False, State.Block_Size, State.Index_Size, State.Settings, State.Tuning, State.Raw,
+         Early_Output => State.Early);
+   begin
+      if State.Phase in Inactive | Compressing then
+         raise Status_Error;
+      end if;
+      if Size > Interfaces.Unsigned_64 (Natural'Last) then
+         raise Storage_Error;
+      end if;
+      if Workspace.Buffer = null or else Workspace.Buffer'Length < Natural (Size) then
+         Finalize (Workspace);
+         Workspace.Buffer := new Byte_Array (1 .. Natural (Size));
+      end if;
+      XZ_Step (State, Input, Output, Workspace.Buffer.all, Consumed, Written, Result, Status, Finish, Preset => Preset);
+   exception
+      when Storage_Error =>
+         State.Phase := Inactive;
+         Consumed := 0;
+         Written := 0;
+         Result := Step_Error;
+         Status := Insufficient_Memory;
+   end XZ_Decode_Step;
 
    function XZ_LZMA2
-     (Input : Byte_Array; Status : out Status_Code) return Byte_Array is
-     (XZ_LZMA2 (Input, XZ_CRC32, Status));
+     (Input : Byte_Array; Status : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array is
+     (XZ_LZMA2 (Input, XZ_CRC32, Status, Progress));
 
    function XZ_LZMA2
-     (Input : Byte_Array; Check : XZ_Check; Status : out Status_Code) return Byte_Array is
-     (XZ_LZMA2 (Input, [], Check, Status));
+     (Input : Byte_Array; Check : XZ_Check; Status : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array is
+     (XZ_LZMA2 (Input, [], Check, Status, Progress));
 
    function XZ_LZMA2
-     (Input : Byte_Array; Filters : XZ_Filter_Array; Check : XZ_Check; Status : out Status_Code) return Byte_Array
+     (Input : Byte_Array; Filters : XZ_Filter_Array; Check : XZ_Check; Status : out Status_Code;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null) return Byte_Array
    is
       Workspace : XZ_Workspace;
    begin
-      return XZ_LZMA2 (Input, Workspace, Status, Filters => Filters, Check => Check);
+      return XZ_LZMA2 (Input, Workspace, Status, Filters => Filters, Check => Check, Progress => Progress);
    end XZ_LZMA2;
+
+   procedure XZ_Optimize
+     (Sample : Byte_Array; Target_Bytes_Per_Second, Budget : Interfaces.Unsigned_64;
+      Options : out XZ_Options; Tuning : out XZ_Tuning; Chain : out XZ_Block_Metadata;
+      Measured_Rate : out Interfaces.Unsigned_64; Status : out Status_Code; Exhaustive : Boolean := False) is separate;
+
+   function XZ_Last_Block (Workspace : XZ_Workspace) return XZ_Block_Statistics is (Workspace.Stats);
+
+   procedure XZ_Analyze_Block
+     (Input : Byte_Array; Stats : out XZ_Block_Statistics; Status : out Status_Code;
+      Options : XZ_Options := (others => <>); Filters : XZ_Filter_Array := [];
+      Check : XZ_Check := XZ_CRC32; Tuning : XZ_Tuning := (others => <>);
+      Profile : XZ_Profile := (others => <>)) is
+      Work : XZ_Workspace;
+      function Measure (Chain : XZ_Filter_Array; Settings : XZ_Tuning) return Natural is
+        (XZ_LZMA2 (Input, Work, Status, Options, Chain, Check, Settings, Profile => Profile)'Length);
+      N : Natural;
+   begin
+      N := Measure (Filters, Tuning);
+      Stats := (others => <>);
+      if Status = Ok and then N > 0 then
+         Stats := Work.Stats;
+         Stats.Unfiltered_Bytes := Measure ([], (Tuning with delta Auto_Filter => False));
+      end if;
+   end XZ_Analyze_Block;
 
    function XZ_LZMA2
      (Input : Byte_Array; Workspace : in out XZ_Workspace; Status : out Status_Code;
       Options : XZ_Options := (others => <>); Filters : XZ_Filter_Array := [];
-      Check : XZ_Check := XZ_CRC32) return Byte_Array
+      Check : XZ_Check := XZ_CRC32; Tuning : XZ_Tuning := (others => <>);
+      Store_Sizes : Boolean := False;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null; Profile : XZ_Profile := (others => <>);
+      Workers : Compression_Workers := 1) return Byte_Array
    is
       Output : Byte_Vectors.Vector;
-      Block_Header : Byte_Vectors.Vector;
+      Block_Header, Body_Bytes : Byte_Vectors.Vector;
       Index : Byte_Vectors.Vector;
-      Valid : constant Boolean := Filters'Length <= 3 and then (for all F of Filters => Valid_XZ_Offset (F));
+      Valid : constant Boolean := Tuning.LC + Tuning.LP <= 4 and then Filters'Length <= 3
+        and then (for all F of Filters => Valid_XZ_Offset (F));
       Id : constant Byte := (case Check is
         when XZ_None => 0, when XZ_CRC32 => 1, when XZ_CRC64 => 4, when XZ_SHA256 => 10);
       Size : constant Natural := (case Check is
         when XZ_None => 0, when XZ_CRC32 => 4, when XZ_CRC64 => 8, when XZ_SHA256 => 32);
       Unpadded_Size : Interfaces.Unsigned_64;
+      procedure Emit (Data : Byte_Array) is
+      begin
+         if Store_Sizes then
+            Append_Bytes (Body_Bytes, Data);
+         else
+            Append_Bytes (Output, Data);
+         end if;
+      end Emit;
+      procedure Encode (Data : Byte_Array) is
+         subtype U64 is Interfaces.Unsigned_64;
+         Width : constant Compression_Workers :=
+           Compression_Workers'Min (Workers, 1 + Natural'Max (0, Data'Length - 1) / 65_536);
+         type Part is limited record
+            Bytes : Byte_Vectors.Vector;
+         end record;
+         Parts : array (1 .. Width) of Part;
+         function Cut (Number : Natural) return Natural is
+           (Natural (U64 (Data'Length) * U64 (Number) / U64 (Width)));
+         procedure Run (Slot : Positive; Result : out Status_Code) is
+            Offset : constant Natural := Cut (Slot - 1);
+            --  Preserve the last window and the low four position bits.
+            Window : constant Natural := 2 ** Options.Dictionary_Log;
+            Skip : constant Natural := Natural'Max (0, Offset - Window) / 16 * 16;
+            procedure Collect (B : Byte_Array) is
+            begin
+               Append_Bytes (Parts (Slot).Bytes, B);
+            end Collect;
+         begin
+            XZ_Pack (Data (Data'First + Skip .. Data'First + (Cut (Slot) - 1)), Workspace.Children (Slot).all,
+                     Options, Tuning, Collect'Access, Dictionary => Profile.Dictionary_Bytes, Prefix => Offset - Skip);
+            Result := Ok;
+         exception
+            when Storage_Error => Result := Insufficient_Memory;
+         end Run;
+      begin
+         if Width = 1 then
+            XZ_Pack (Data, Workspace, Options, Tuning, Emit'Access, Progress => Progress,
+                     Dictionary => Profile.Dictionary_Bytes);
+            return;
+         end if;
+         if Progress /= null and then not Progress (0, 0) then
+            raise XZ_Interrupted;
+         end if;
+         for I in Parts'Range loop
+            if Workspace.Children (I) = null then
+               Workspace.Children (I) := new XZ_Workspace;
+            end if;
+         end loop;
+         Parallel_Jobs.Run (Width, Run'Access, Status);
+         if Status /= Ok then
+            raise Storage_Error;
+         end if;
+         Workspace.Stats := (Plain_Bytes => Data'Length, others => <>);
+         for I in Parts'Range loop
+            declare
+               A : XZ_Block_Statistics renames Workspace.Stats;
+               V : XZ_Block_Statistics renames Workspace.Children (I).Stats;
+            begin
+               if I < Width then
+                  Parts (I).Bytes.Delete_Last;
+               end if;
+               if Store_Sizes then
+                  Body_Bytes.Append (Parts (I).Bytes);
+               else
+                  Output.Append (Parts (I).Bytes);
+               end if;
+               A.Literals := A.Literals + V.Literals;
+               A.Stored_Bytes := A.Stored_Bytes + V.Stored_Bytes;
+               A.Matches := A.Matches + V.Matches;
+               A.Repeated_Matches := A.Repeated_Matches + V.Repeated_Matches;
+               A.Matched_Bytes := A.Matched_Bytes + V.Matched_Bytes;
+               A.Short_Reps := A.Short_Reps + V.Short_Reps;
+            end;
+         end loop;
+      end Encode;
+      procedure Pack is
+      begin
+         if Filters'Length = 0 then
+            Encode (Input);
+         else
+            declare
+               Copy : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Input'Length);
+            begin
+               Copy.Data.all := Input;
+               XZ_Convert (Copy.Data.all, Filters, True);
+               Encode (Copy.Data.all);
+            end;
+         end if;
+      end Pack;
    begin
+      if Profile.Goal /= Manual or else Profile.Adaptive_Properties or else
+        (Profile.Dictionary_Bytes /= 0 and then
+         Options.Dictionary_Log /= 12 + (Natural (XZ_Property (Profile.Dictionary_Bytes, 12)) + 1) / 2)
+      then
+         declare
+            O : XZ_Options := Options;
+            T : XZ_Tuning := Tuning;
+         begin
+            XZ_Select_Settings (Input, Profile, O, T);
+            return XZ_LZMA2 (Input, Workspace, Status, O, Filters, Check, T, Store_Sizes, Progress,
+                             (Dictionary_Bytes => Profile.Dictionary_Bytes, others => <>), Workers);
+         end;
+      end if;
+      if Tuning.Auto_Filter and then Filters'Length = 0 then
+         return XZ_LZMA2 (Input, Workspace, Status, Options, Suggested_Filter (Input), Check,
+                          (Tuning with delta Auto_Filter => False), Store_Sizes, Progress, Profile, Workers);
+      end if;
       if not Valid then
          Status := Unsupported_Method;
          return [];
@@ -7796,7 +9885,12 @@ package body Zlib is
       Append_U32_LE (Output, Compute_CRC32 ([1 => 0, 2 => Id]));
 
       Block_Header.Append (0);
-      Block_Header.Append (Byte (Filters'Length));
+      Block_Header.Append (Byte (Filters'Length) + (if Store_Sizes then 192 else 0));
+      if Store_Sizes then
+         Pack;
+         Append_VLI (Block_Header, Interfaces.Unsigned_64 (Body_Bytes.Length));
+         Append_VLI (Block_Header, Interfaces.Unsigned_64 (Input'Length));
+      end if;
       for F of Filters loop
          Block_Header.Append (Byte (3 + XZ_Filter_Kind'Pos (F.Kind)));
          if F.Kind = XZ_Delta then
@@ -7811,23 +9905,23 @@ package body Zlib is
       end loop;
       Block_Header.Append (16#21#);
       Block_Header.Append (1);
-      Block_Header.Append (Byte (2 * (Options.Dictionary_Log - 12)));
+      Block_Header.Append (XZ_Property (Profile.Dictionary_Bytes, Options.Dictionary_Log));
       Append_Padding_4 (Block_Header);
       Block_Header.Replace_Element (0, Byte (Natural (Block_Header.Length) / 4));
-      declare
-         LZMA2 : constant Byte_Array :=
-           (if Filters'Length = 0 then XZ_Pack (Input, Workspace, Options)
-            else XZ_Pack (XZ_Transform (Input, Filters, True), Workspace, Options));
-      begin
-         Unpadded_Size := Interfaces.Unsigned_64 (Natural (Block_Header.Length) + 4 + LZMA2'Length + Size);
-         Append_Bytes (Output, To_Byte_Array (Block_Header));
-         Append_U32_LE (Output, Compute_CRC32 (To_Byte_Array (Block_Header)));
-         Append_Bytes (Output, LZMA2);
-      end;
+      --  Write chunks directly after the block header. The first 12
+      --  bytes belong to the stream header and are excluded from the index.
+      Append_Bytes (Output, To_Byte_Array (Block_Header));
+      Append_U32_LE (Output, Compute_CRC32 (To_Byte_Array (Block_Header)));
+      if Store_Sizes then
+         Output.Append (Body_Bytes);
+      else
+         Pack;
+      end if;
+      Unpadded_Size := Interfaces.Unsigned_64 (Output.Length) - 12 + Interfaces.Unsigned_64 (Size);
       Append_Padding_4 (Output);
       case Check is
          when XZ_None => null;
-         when XZ_CRC32 => Append_U32_LE (Output, Compute_CRC32 (Input));
+         when XZ_CRC32 => Append_U32_LE (Output, Compute_XZ_CRC32 (Input));
          when XZ_CRC64 =>
             declare
                CRC : constant Interfaces.Unsigned_64 := Compute_XZ_CRC64 (Input);
@@ -7844,8 +9938,18 @@ package body Zlib is
       Append_VLI (Index, Unpadded_Size);
       Append_VLI (Index, Interfaces.Unsigned_64 (Input'Length));
       Append_XZ_Footer (Output, Index, Id);
+      if Progress /= null and then not Progress
+        (Interfaces.Unsigned_64 (Input'Length), Interfaces.Unsigned_64 (Output.Length))
+      then
+         raise XZ_Interrupted;
+      end if;
+      Workspace.Stats.Encoded_Bytes := Natural (Output.Length);
+      if Input'Length > 0 then
+         Workspace.Stats.Ratio := Long_Float (Output.Length) / Long_Float (Input'Length);
+      end if;
       return To_Byte_Array (Output);
    exception
+      when XZ_Interrupted => Status := Cancelled; return [];
       --  See ZIP_Traditional_Decrypted_External_Image: a memory limit is not
       --  an unsupported method.
       when Storage_Error =>
@@ -7872,7 +9976,12 @@ package body Zlib is
       Workers : Compression_Workers := 1; Options : LZ4_Options := (others => <>);
       Brotli_Window : Brotli_Window_Log := 16; Cancel : access function return Boolean := null;
       Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
-      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536) is separate;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536;
+      Tuning : XZ_Tuning := (others => <>); Filters : XZ_Filter_Array := []; Check : XZ_Check := XZ_CRC32;
+      Store_Sizes : Boolean := False;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Profile : XZ_Profile := (others => <>)) is separate;
 
    procedure Compress_Stream
      (Format : Stream_Format;
@@ -7881,7 +9990,12 @@ package body Zlib is
       Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
       Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
-      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536)
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536;
+      Tuning : XZ_Tuning := (others => <>); Filters : XZ_Filter_Array := []; Check : XZ_Check := XZ_CRC32;
+      Store_Sizes : Boolean := False;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Profile : XZ_Profile := (others => <>))
    is
       --  Keep a bounded batch of index records. Spill only the records,
       --  never the payload, when the stream outgrows this batch.
@@ -7889,6 +10003,28 @@ package body Zlib is
       Blocks, Spilled : Interfaces.Unsigned_64 := 0;
       Spool : SIO.File_Type;
       Spool_Error : exception;
+
+      Interrupted : exception;
+      Received, Sent : Interfaces.Unsigned_64 := 0;
+      procedure Poll is
+      begin
+         if Progress /= null and then not Progress (Received, Sent) then
+            raise Interrupted;
+         end if;
+      end Poll;
+      procedure Supply (Data : out Byte_Array; Count : out Natural) is
+      begin
+         Poll;
+         Read (Data, Count);
+         Received := Received + Interfaces.Unsigned_64 (Count);
+      end Supply;
+      procedure Deliver (Data : Byte_Array) is
+      begin
+         Poll;
+         Write (Data);
+         Sent := Sent + Interfaces.Unsigned_64 (Data'Length);
+         Poll;
+      end Deliver;
 
       procedure Discard_Index is
       begin
@@ -7925,7 +10061,7 @@ package body Zlib is
             end loop;
             Length := Length + Interfaces.Unsigned_64 (Data'Length);
             if Data'Length /= 0 then
-               Write (Data);
+               Deliver (Data);
             end if;
          end Emit;
       begin
@@ -7963,12 +10099,13 @@ package body Zlib is
          Append_U32_LE (Trailer, CryptoLib.Checksums.CRC32_Value (CRC));
          Append_U32_LE (Footer, Interfaces.Unsigned_32 (Length / 4));
          Footer.Append (0);
-         Footer.Append (1);
+         Footer.Append ((case Check is
+                           when XZ_None => 0, when XZ_CRC32 => 1, when XZ_CRC64 => 4, when XZ_SHA256 => 10));
          Append_U32_LE (Trailer, Compute_CRC32 (To_Byte_Array (Footer)));
          Append_Bytes (Trailer, To_Byte_Array (Footer));
          Trailer.Append (16#59#);
          Trailer.Append (16#5A#);
-         Write (To_Byte_Array (Trailer));
+         Deliver (To_Byte_Array (Trailer));
       end Finish_XZ;
 
       procedure Write_XZ_Block (Image : Byte_Array) is
@@ -7984,9 +10121,9 @@ package body Zlib is
             raise Program_Error with "expected a single XZ block";
          end if;
          if Blocks = 0 then
-            Write (Image (Image'First .. Image'First + 11));
+            Deliver (Image (Image'First .. Image'First + 11));
          end if;
-         Write (Image (Image'First + 12 .. Index - 1));
+         Deliver (Image (Image'First + 12 .. Index - 1));
          Append_VLI (Records, Unpadded);
          Append_VLI (Records, Plain);
          Blocks := Blocks + 1;
@@ -8002,8 +10139,9 @@ package body Zlib is
          Status := Unsupported_Preset_Dictionary;
       elsif Format = XZ_Stream then
          Stream_Encoders.Encode
-           (Format, Read, Write_XZ_Block'Access, Status, Workers, Options, Brotli_Window,
-            XZ_Settings => XZ_Settings, XZ_Block_Bytes => XZ_Block_Bytes);
+           (Format, Supply'Access, Write_XZ_Block'Access, Status, Workers, Options, Brotli_Window,
+            XZ_Settings => XZ_Settings, XZ_Block_Bytes => XZ_Block_Bytes,
+            Tuning => Tuning, Filters => Filters, Check => Check, Store_Sizes => Store_Sizes, Profile => Profile);
          if Status = Ok then
             Finish_XZ;
          else
@@ -8016,6 +10154,9 @@ package body Zlib is
       when Storage_Error =>
          Discard_Index;
          Status := Insufficient_Memory;
+      when Interrupted =>
+         Discard_Index;
+         Status := Cancelled;
       when Spool_Error =>
          Discard_Index;
          Status := Output_File_Error;

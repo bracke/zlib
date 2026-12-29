@@ -29,6 +29,44 @@ For unknown input sizes, use `LZMA_Alone_Compress_Stream (Read, Write, Status)`.
 Return a zero count at EOF. The encoder emits an end marker. Discard partial output on failure.
 
 For LZ4, Brotli, BZip2, XZ and LZMA-alone see [callback codecs](API.md#callback-codecs).
+For backpressure use the [resumable XZ filter](API.md#resumable-buffers).
+Keep the arena stable, resubmit unconsumed bytes on `Need_Output` and
+continue with Finish set until `Stream_Done`. For managed decode storage
+reuse an `XZ_Decoder_Workspace` between operations. Raw LZMA2 delivers
+per chunk. XZ verifies blocks before delivery by default. Early_Output
+bounds history by the dictionary and delivers provisional chunks. Discard
+them on failure. To pause, save a trusted version 2 snapshot with
+`XZ_Save_State` and resume with `XZ_Restore_State` in a disjoint arena. Use `End_Stream` to drain
+a padded stream while leaving the filter open. Raw step filters take a
+Preset on the first call. For complete validation before the first callback
+use `XZ_Verified_Stream` with a decoded temporary file limit. For allocation-free verification use
+`XZ_Verified_Into` with a caller-owned result buffer and early decoder arena.
+
+Use [XZ push sessions](API.md#push-sessions) for incremental input with
+explicit flush, finish and close. By default each flushed encoder block forms a
+complete stream. Set `Single_Stream => True` to share a final index and
+call `XZ_Set_Filters` or `XZ_Set_Tuning` between blocks. Use Observe for
+per-block encoding statistics. For one allocation-free callback stream
+use `XZ_Parallel_Stream` after preparing the pool and arena. Reserve
+Filtered space for explicit chains. Blocks_Per_Stream controls splitting.
+Save the parallel checkpoint after a stream, seek both callbacks to the
+recorded counts and pass Resume to continue. For a position inside a
+block pass Pause_At and a separate buffer sized by `XZ_Parallel_Checkpoint_Size`.
+Retain that buffer when the callback returns a partial checkpoint.
+Prepared raw LZMA2 workers use the same arena query. Size each worker
+for a whole dictionary reset group. Push encoders can share a preset
+and retained history across workers. Raw push decoders drain independent
+resets before a dependent chunk. For framed rate tuning, Adaptive_Workers
+varies batch width within the prepared pool. Push decoding
+retains a decoded block for verification. Raw LZMA2 sessions deliver chunks.
+Return False from `Progress` to cancel. Parallel sessions queue blocks
+across updates. `XZ_End_Stream` drains an XZ encoder and writes its padding. `Spill_Threshold` bounds in-memory index batches
+for decoding or single-stream encoding. Use `XZ_Decode_Stream_64` for
+automatic worker selection and 64-bit cumulative output limits.
+For repeated ranges, open an `XZ_Checkpoint_Reader` with immutable local
+or remote data. Concurrent calls use private decoders and serialized reads.
+Close only after all calls have returned.
+
 For an XZ file or array, [indexed reads](API.md#xz-encoding-and-indexed-reads)
 can skip unrelated blocks or decode independent blocks in parallel. On nonseekable
 input, `XZ_Decompress_Stream` with multiple workers stages complete blocks
@@ -41,6 +79,12 @@ to combine 64-bit cumulative transfer limits, workspace reservations and cancell
 read and consumer callbacks always run on the calling task.
 
 ## Task safety
+
+Keep XZ sessions, filters, workspaces and indexes private to one active
+caller except for shared `XZ_Read_Ranges`, `XZ_Read_Shared` and `XZ_Prefetch_Request`
+operations on one open index. Wait for all requests before closing it.
+Use a distinct arena per filter. Do not reenter a session or change
+an index from its callback. Worker batches join before ordered delivery.
 
 Streaming inflate is safe for parallel callers when each Ada task uses its own
 `Filter_Type` object and caller-owned input/output buffers. A `Filter_Type` is

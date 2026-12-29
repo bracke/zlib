@@ -14,7 +14,7 @@ package Zlib.LZMA_Match_Finder is
    type Len_Array is array (1 .. Max_Pairs) of Natural;
 
    function Hash3 (Plain : Byte_Array; I : Natural) return Natural
-     with Pre => I in Plain'Range and then I + 2 <= Plain'Last;
+     with Inline, Pre => I in Plain'Range and then I + 2 <= Plain'Last;
 
    procedure Insert
      (Plain : Byte_Array;

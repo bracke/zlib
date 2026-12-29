@@ -674,12 +674,8 @@ begin
        new String'("-P"), new String'("tests.gpr")]);
    Run ("AUnit tests", Root & "/tests", "./bin/tests", []);
    Run ("alr test", Root, Alr, [1 => new String'("test")]);
-   Run
-     ("examples.gpr",
-      Root,
-      Alr,
-      [new String'("exec"), new String'("--"), new String'("gprbuild"),
-       new String'("-P"), new String'("examples/examples.gpr")]);
+   --  Generate the examples crate's configuration on a fresh checkout.
+   Run ("examples.gpr", Root & "/examples", Alr, [1 => new String'("build")]);
    Run
      ("tools.gpr",
       Root & "/tools",

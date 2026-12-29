@@ -42,8 +42,8 @@ release checks with:
 ```sh
 alr build
 alr exec -- gprbuild -P zlib.gpr
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
+(cd examples && alr build)
+(cd tools && alr build)
 tools/bin/check_all
 ```
 
@@ -313,5 +313,18 @@ and `Max_Temporary_Bytes` when disk space is limited.
 See [codec_writers.adb](../examples/codec_writers.adb) for checked
 round trips, an encrypted BZip2 ZIP member and a bounded `Process_Stream` call. For files, use
 `Zlib.Compress_File (Zlib.XZ_Stream, Source, Target, Max_Input_Bytes, Status)`.
-Check `Status = Zlib.Ok` before using the target. For a compressed TAR
+Check `Status = Zlib.Ok` before using the target. Add `Check => Zlib.XZ_CRC64`
+to select a block check or `Tuning => (Finder => Zlib.Binary_Tree, others => <>)`
+to try the longer search. Use `Zlib.Adaptive` for automatic search selection.
+For callbacks that require all checks before delivery, use `XZ_Verified_Stream`
+with a limit on temporary decoded bytes. Use `XZ_Verified_Into` when you own
+the temporary buffer and decoder arena. Use `XZ_Verify_File` to check a file without writing decoded data.
+To report several damaged blocks, open an index and call `XZ_Verify_All`.
+Pass Observe for per-block decoder counters. For repeated reads within
+large blocks, build a private directory with `XZ_Build_Checkpoints`,
+open it once with `XZ_Open_Checkpoints`, then use `XZ_Read_Saved_Range`.
+Keep the source immutable until `XZ_Close_Checkpoints`.
+Pass Workers to verify in parallel and Detail to identify the failing stage.
+For automatic level selection pass `Profile => (Goal => Zlib.Favor_Speed, others => <>)`.
+See [resumable buffers](API.md#resumable-buffers) for bounded output slices. See [push sessions](API.md#push-sessions) for incremental input. For a compressed TAR
 archive use the [Tarlib adapters](../tar_streams/README.md).

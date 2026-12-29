@@ -4,14 +4,24 @@ These command-line tools use only the public `Zlib` root package.
 
 Run `perl tools/compare_xz.pl` from the repository root with release builds
 of `codec_interop_check` and `zstd_file`. The script benchmarks both native
-codecs and the stock commands and verifies cross-decoding. See the
+codecs and the stock commands and verifies cross-decoding. Set
+`XZ_BASELINE` to a saved release `codec_interop_check` to compare two XZ
+builds and require identical compressed bytes. Paired mode accepts
+`XZ_BENCH_LEVEL` from 1 through 9 and defaults to 3. See the
 [measurement procedure](../docs/BENCHMARKS.md#xz-encoder-and-indexed-decoder).
 
 Build:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ```
+
+## Source distribution
+
+From the repository root run `sh tools/package_release.sh` followed by
+`sh tools/check_release_package.sh`. Both accept an optional directory
+instead of `obj/packages`. See [release packaging](../docs/TESTING.md#release-source-archive)
+for the archive contents, local verification and workflow triggers.
 
 ## Codec interoperability
 
@@ -32,6 +42,9 @@ legacy methods when available. Set `LARGE_ARCHIVES=1` for 7z offsets above
 2 GiB and `LARGE_RAR=1` for a 5 GiB dictionary with UnRAR 7 or newer.
 Allow about 8 GiB of RAM for the latter.
 Set `XZ_MATRIX=1` for the full XZ filter order and integrity check sweep.
+The script also verifies full-chunk parsing with a 96 KiB dictionary,
+adaptive context settings, both block sizes and CRC64. Reproduce the writer
+with `tools/bin/codec_interop_check --xz-extreme input output.xz 9`.
 See [testing](../docs/TESTING.md#optional-codec-interoperability) for the
 external programs and skipped cases.
 
@@ -127,7 +140,7 @@ average byte counts, which are intended for local before/after comparisons.
 Build all tools with:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ```
 
 Compression benchmarks:
@@ -197,7 +210,7 @@ or use `zlib_inflate_file --header=raw` for the general explicit-wrapper path.
 Build and smoke-test with:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ./tools/bin/smoke_test
 ```
 

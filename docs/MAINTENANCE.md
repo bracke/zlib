@@ -58,7 +58,7 @@ rather than allocating while each consumed byte advances.
 The benchmark programs are simple smoke tools, not pass/fail tests:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ./tools/bin/zlib_bench_inflate --input payload.z --wrapper zlib
 ./tools/bin/zlib_bench_deflate --pattern text-like --size 1048576 --wrapper zlib --mode auto
 ./tools/bin/zlib_bench_matrix --size 1048576 --repeat 3
@@ -80,8 +80,8 @@ alr build
 alr exec -- gprbuild -P zlib.gpr
 cd tests && alr exec -- gprbuild -P tests.gpr
 cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
@@ -130,8 +130,8 @@ alr build
 alr exec -- gprbuild -P zlib.gpr
 cd tests && alr exec -- gprbuild -P tests.gpr
 cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```

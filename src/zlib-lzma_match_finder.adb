@@ -1,3 +1,5 @@
+with Zlib.XZ_Acceleration;
+with Ada.Unchecked_Conversion;
 with Interfaces;
 
 package body Zlib.LZMA_Match_Finder is
@@ -32,13 +34,81 @@ package body Zlib.LZMA_Match_Finder is
       end if;
    end Insert;
 
+   --  GNAT lowers the 128-bit vector XOR to SIMD where available. Copies
+   --  from byte slices permit unaligned loads, including overlapping ones.
+   subtype Chunk is Byte_Array (1 .. 16);
+   type Lanes is array (0 .. 15) of Byte with Alignment => 16;
+   pragma Machine_Attribute (Lanes, "vector_type");
+   type Pair is array (1 .. 2) of Interfaces.Unsigned_64;
+   function Load is new Ada.Unchecked_Conversion (Chunk, Lanes);
+   function Words is new Ada.Unchecked_Conversion (Lanes, Pair);
+
+   function Difference (A, B : Lanes) return Pair with Inline_Always;
+   function Difference (A, B : Lanes) return Pair is
+      Result : Lanes;
+   begin
+      for I in Lanes'Range loop
+         Result (I) := A (I) xor B (I);
+      end loop;
+      return Words (Result);
+   end Difference;
+
+   subtype Eight_Bytes is Byte_Array (1 .. 8);
+   function Load_Word is new Ada.Unchecked_Conversion (Eight_Bytes, Interfaces.Unsigned_64);
+
+   function First_Difference (Mask : Interfaces.Unsigned_64) return Natural with Inline_Always;
+   function First_Difference (Mask : Interfaces.Unsigned_64) return Natural is
+      use type System.Bit_Order;
+      function Leading_Zeros (Value : Interfaces.Unsigned_64) return Integer
+        with Import, Convention => Intrinsic, External_Name => "__builtin_clzll";
+      function Trailing_Zeros (Value : Interfaces.Unsigned_64) return Integer
+        with Import, Convention => Intrinsic, External_Name => "__builtin_ctzll";
+   begin
+      --  Both intrinsics require a nonzero argument. The first byte in
+      --  memory is the least significant byte on little-endian targets.
+      if System.Default_Bit_Order = System.Low_Order_First then
+         return Trailing_Zeros (Mask) / 8;
+      else
+         return Leading_Zeros (Mask) / 8;
+      end if;
+   end First_Difference;
+
    function Match_Length
      (Plain : Byte_Array;
       I     : Natural;
       D     : Natural) return Natural
    is
+      use type Interfaces.Unsigned_64;
       L : Natural := 0;
+      Limit : constant Natural := Natural'Min (Max_Match, Plain'Last - I + 1);
    begin
+      while L + 16 <= Limit loop
+         declare
+            Mask : constant Pair := Difference (Load (Plain (I + L .. I + L + 15)),
+                                                Load (Plain (I + L - D .. I + L - D + 15)));
+         begin
+            if Mask (1) /= 0 then
+               return L + First_Difference (Mask (1));
+            elsif Mask (2) /= 0 then
+               return L + 8 + First_Difference (Mask (2));
+            end if;
+            L := L + 16;
+            if L = 16 and then Limit >= 80 then
+               L := L + XZ_Acceleration.Wide_Length (Plain, I + L, I + L - D, Limit - L);
+            end if;
+         end;
+      end loop;
+      while L + 8 <= Limit loop
+         declare
+            Mask : constant Interfaces.Unsigned_64 :=
+              Load_Word (Plain (I + L .. I + L + 7)) xor Load_Word (Plain (I + L - D .. I + L - D + 7));
+         begin
+            if Mask /= 0 then
+               return L + First_Difference (Mask);
+            end if;
+            L := L + 8;
+         end;
+      end loop;
       while I + L <= Plain'Last and then L < Max_Match
         and then Plain (I + L) = Plain (I + L - D)
       loop

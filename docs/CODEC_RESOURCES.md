@@ -30,15 +30,72 @@ measurements](STACK_USAGE.md) and [heap measurements](HEAP_USAGE.md).
 Each of up to 16 jobs holds input (64 KiB by default), codec tables and encoded data.
 LZ4 holds preset or linked history. Brotli keeps the selected window. XZ spools index batches to disk.
 
-The XZ array writer retains a 65,536-entry hash table and one position per
-byte up to the configured dictionary size in `XZ_Workspace`. The table
-grows to fit the largest request so far. The indexed XZ reader stores one
-descriptor per block. Budget 64 KiB plus 48 bytes per allocated record
+The XZ array writer retains a 65,536-entry hash table and one link per
+byte for hash chains or two for binary trees up to the configured dictionary size in `XZ_Workspace`. The table
+grows to fit the largest request so far. The encoder appends chunks directly
+to the result vector. Active encoders keep a fixed 64 KiB coding buffer and
+length prices with the models. Price storage ranges from 1 to 32 KiB,
+depending on the finder and PB. The default uses 4 KiB.
+Full-chunk parsing reserves 2 MiB more for 65,536 path nodes. For custom
+dictionaries the match table rounds up to the enclosing power of two.
+`XZ_Filter_Size` includes the encoding or decoding scratch, a plain block,
+the index cap plus 32 bytes and either the encoded bound or 65,542 bytes
+of compressed chunk staging for decode. Raw decoding retains a dictionary
+plus 2 MiB and 16 bytes in place of a decoded block. Prepared batch workers
+use separate arena slices. Task creation occurs during pool preparation.
+The managed step decoder retains its largest arena until finalization.
+Early XZ output uses the raw history bound plus a 2 MiB + 64 byte conversion
+buffer, filter and checksum state and alignment space. Its size is independent
+of the block length. Checkpoints require separate caller storage.
+`XZ_Parallel_Size` reserves the index cap plus 32 bytes and one plain block,
+the compressed bound plus 64 KiB and one codec arena per prepared worker.
+`XZ_Verified_Stream` stages decoded data on disk up to Max_Temporary_Bytes.
+A mid-block parallel checkpoint uses separate caller storage for the
+pending block, index, stream header, counts and CRC.
+Automatic checkpoint creation holds one early decoder arena and one snapshot.
+Incremental mode holds a second snapshot for comparison and emits changed
+64-byte groups between anchors spaced eight snapshots apart.
+Each directory entry uses eight offset bytes, eight bitmap bytes per 4 KiB
+page and the nonzero 64-byte groups of the snapshot. Include an 84-byte footer.
+The offset table uses a temporary spool during creation. `XZ_Verified_Into`
+requires a caller-owned early decoder arena plus the full output capacity.
+Each active saved range budgets one snapshot plus one decoder arena.
+A reusable reader can reserve another snapshot for its shared cache.
+History-preserving raw push workers each stage the preceding dictionary
+suffix with up to 15 alignment bytes and the new input block.
+Adaptive width changes the batch size within the prepared pool. Raw preset encoding
+reserves the dictionary-sized suffix and extra match links. Single-block
+parallel encoding retains models and links in the workspace per active
+worker and stages one set of compressed results per call. Periodic tuning
+adds Trial_Budget for the sample output and scratch.
+Fragment recovery reserves the indexed plain and packed sizes plus 1 MiB for scratch,
+in addition to the directory and block table. Checked header or Delta repair
+requires room for two further plain buffers and up to three padding bytes.
+`XZ_Code_Into` places models and links in the supplied arena for encoding
+and uses the output as decode history. The size query includes alignment.
+Filtered arena encoding also reserves one plain block. Push decoding stages
+one encoded chunk, decoded block history and bounded index records in serial
+mode. Parallel push sessions queue up to one block per worker across calls.
+Recovery with reporting, strict checking or a nondefault policy also opens
+a directory when available.
+File recovery grows a 64 KiB buffer up to twice the block limit plus
+64 KiB and verifies a decoded candidate before delivery.
+The disk index uses 40 temporary file bytes per block plus resident stream metadata.
+Version 4 sidecars use 64 fixed bytes, 32 per stream and 40 per block.
+Version 5 uses 64 fixed bytes, 48 per stream, 40 per block and an eight-byte
+CRC field per page of up to 64 rows. A lookup reads at most 2,568 page bytes.
+The default indexed XZ reader stores one descriptor per block. Budget 64 KiB plus 48 bytes per block record
+and 64 bytes per persistent stream record plus any owned image snapshot,
 including overlapping tables during growth, twice the result size and
 1 MiB plus the largest selected decoded block per active worker.
 `XZ_Seek_Index` caches history between reads and evicts excess capacity
 when the next read needs that space. A short range can still require decoding a large
 block. Bound that work with `Max_Block_Bytes`.
+Batched verified reads reserve 1 MiB plus twice the selected block size
+per concurrent miss for history and verified output, plus the base and index.
+The optional FIFO or LRU cache evicts blocks under budget pressure. Caller-supplied
+output buffers are excluded. Session statistics count retained input and
+history capacity separately from transient worker, model and index memory.
 
 Reservations count planned workspace, including transient growth. They exclude
 caller buffers, runtime overhead and disk spools. They are conservative and
@@ -51,7 +108,9 @@ limits and I the index cap (also bounded by input in `Process_Stream`).
 Reserve 1 MiB + 6I, then add 2B for serial decoding or 2 MiB + 12B per
 parallel worker for staging, vector growth, history and decoded bytes.
 For `Process_Stream` encoding, reserve 1 MiB plus the larger of 16 MiB
-and 16 times `XZ_Block_Bytes` per worker.
+and 16 times `XZ_Block_Bytes` per worker for hash chains. Use 24 times
+the block size for binary trees and adaptive selection, with the same minimum.
+Use [memory planning](API.md#memory-planning) to select settings before reading.
 
 The [worker audit](HEAP_USAGE.md#worker-batches) covers encoders with
 1, 2 and 16 workers. At width 16, observed heap peaks for raw Deflate,

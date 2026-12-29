@@ -68,7 +68,7 @@ tools/fuzz/fuzz_tiny_buffers.adb
 Build them with:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ```
 
 Each driver accepts optional positional arguments:
@@ -167,12 +167,17 @@ zlib installation for normal builds, tests, or release validation. Any future
 system-zlib comparison tool must remain outside the required release path unless
 that dependency decision is explicitly revisited.
 
-### Extended Zstandard runs
+### XZ runs
 
-`fuzz_xz` cycles through all nine levels and dictionary logs 12 through 24.
+`fuzz_xz` cycles through all nine levels and dictionary logs 12 through 30.
+It varies LC, LP and PB, cycles through all six finder settings,
+exercises custom dictionary sizes and adaptive properties, alternates optional block sizes and
+enables automatic filtering every third trial.
 It compares serial and indexed decoding of two concatenated streams, checks
 an exact range, then repeats the comparison after truncation and mutation.
 On failure, rerun the printed command with the reported iteration and seed.
+
+### Extended Zstandard runs
 
 `fuzz_zstd_roundtrip` compresses each input twice with opposite `Use_SIMD`
 settings and checks that every encoded byte matches. A difference fails the

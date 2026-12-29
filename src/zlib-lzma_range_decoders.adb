@@ -110,7 +110,8 @@ package body Zlib.LZMA_Range_Decoders is
          exit when Status /= Ok;
       end loop;
 
-      return Node - 2 ** Bits;
+      --  A truncated path has no leaf index. Preserve the input error.
+      return (if Status = Ok then Node - 2 ** Bits else 0);
    end Decode_Bit_Tree;
 
    function Decode_Reverse_Bit_Tree

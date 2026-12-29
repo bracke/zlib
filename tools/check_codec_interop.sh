@@ -256,6 +256,15 @@ for level in 1 3 7 8 9; do
     "$tool" --xz-encode "$source_file" "$dir/native-$level.xz" "$level"
     xz -dc "$dir/native-$level.xz" | cmp - "$source_file"
 done
+"$tool" --xz-extreme "$source_file" "$dir/extreme.xz" 9
+xz -dc "$dir/extreme.xz" | cmp - "$source_file"
+"$tool" --xz-tuned "$source_file" "$dir/tuned.xz" 9
+xz -dc "$dir/tuned.xz" | cmp - "$source_file"
+"$tool" --raw-lzma2 "$source_file" "$dir/raw.lzma2" 8
+xz --format=raw --lzma2=dict=64KiB -dc "$dir/raw.lzma2" | cmp - "$source_file"
+xz --format=raw --lzma2=dict=64KiB,lc=1,lp=3,pb=4 -c "$source_file" > "$dir/ref.lzma2"
+"$tool" --decode-lzma2 "$dir/ref.lzma2" "$dir/raw.back" "$(wc -c < "$source_file")"
+cmp "$dir/raw.back" "$source_file"
 # Threaded XZ includes both optional block sizes. Surround it with
 # zero-block streams and padding to check transitions into and out of EOF.
 xz -c </dev/null > "$dir/empty.xz"

@@ -10,9 +10,14 @@ my $dir = tempdir(CLEANUP => 1);
 my $tool = 'tools/bin/codec_interop_check';
 my $zstd = 'tools/bin/zstd_file';
 my $runs = $ENV{XZ_BENCH_RUNS} // 3;
+my $baseline = $ENV{XZ_BASELINE};
+my $level = $ENV{XZ_BENCH_LEVEL} // 3;
+die "XZ_BENCH_LEVEL requires a level from 1 to 9\n"
+    if exists $ENV{XZ_BENCH_LEVEL} && $level !~ /^[1-9]$/;
+die "XZ_BASELINE must name an executable\n" if defined $baseline && !(-f $baseline && -x _);
 die "XZ_BENCH_RUNS must be a positive odd integer\n" unless $runs =~ /^[1-9][0-9]*$/ && $runs % 2;
 my @sets = @ARGV ? (['custom', @ARGV]) :
-    (['ada', sort glob 'src/*.adb'], ['docs', sort glob 'docs/*.md'], ['binary', $tool]);
+    (['ada', sort glob 'src/*.adb'], ['docs', sort glob 'docs/*.md'], ['binary', $baseline // $tool]);
 
 sub timed {
     my ($dest, @cmd) = @_;
@@ -52,16 +57,34 @@ for my $set (@sets) {
         ['ada_zstd', [$zstd, 'level', $plain, $packed, 3], [$zstd, 'decode', $packed, $back]],
         ['zstd', ['zstd', '--single-thread', '-q', '-3', '-c', $plain], ['zstd', '-qdc', $packed]]
     );
+    if (exists $ENV{XZ_BENCH_LEVEL} && !defined $baseline) {
+        splice @methods, 2;
+        $methods[0][1][-1] = $level;
+        $methods[1][1][2] = "-$level";
+        $_->[0] .= "_$level" for @methods;
+    }
+    my $reference = "$dir/reference.xz";
+    if (defined $baseline) {
+        timed($reference, $baseline, '--xz-encode', $plain, $reference, $level);
+        timed($back, 'xz', '-T1', '-dc', $reference);
+        die "reference cross-decode failed" if compare($plain, $back);
+        unlink $back or die $!;
+        @methods = map {
+            [$_->[0], [$_->[1], '--xz-encode', $plain, $packed, $level],
+             [$_->[1], '--xz-decode', $reference, $back, $size]]
+        } (["baseline_xz_$level", $baseline], ["ada_xz_$level", $tool]);
+    }
     my (%encode, %decode, %bytes);
     for my $run (1 .. $runs) {
-        for my $i ($run % 2 ? (0 .. 3) : (reverse 0 .. 3)) {
+        for my $i ($run % 2 ? (0 .. $#methods) : (reverse 0 .. $#methods)) {
             my ($label, $enc, $dec) = @{$methods[$i]};
             push @{$encode{$label}}, $mib / timed($packed, @$enc);
             $bytes{$label} = -s $packed;
+            die "$label changed the encoded bytes" if defined $baseline && compare($packed, $reference);
             push @{$decode{$label}}, $mib / timed($back, @$dec);
             die "$label round trip failed" if compare($plain, $back);
             unlink $back or die $!;
-            if ($run == 1) {
+            if (!defined $baseline && $run == 1) {
                 timed($back, @{$methods[$i ^ 1][2]});
                 die "$label cross-decode failed" if compare($plain, $back);
                 unlink $back or die $!;
@@ -69,6 +92,7 @@ for my $set (@sets) {
             unlink $packed or die $!;
         }
     }
+    unlink $reference or die $! if defined $baseline;
     for my $method (@methods) {
         my $label = $method->[0];
         my @rates = map { (sort { $a <=> $b } @$_)[int($runs / 2)] } ($encode{$label}, $decode{$label});

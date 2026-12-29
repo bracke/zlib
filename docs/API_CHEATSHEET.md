@@ -75,6 +75,63 @@ synchronization.
 | Bound XZ decoding | Set `Max_Block_Bytes` and `Max_Index_Bytes` (includes padding and CRC32, minimum 8) |
 | XZ RISC-V at a halfword boundary | `XZ_LZMA2 (Data, [(XZ_RISCV, 1, 2)], XZ_CRC64, Status)` |
 | XZ at a branch origin | `XZ_LZMA2 (Data, [(XZ_ARM64, 1, 16#1000#)], XZ_CRC64, Status)` |
+| Match tree and automatic filter | Pass `Tuning => (Finder => Binary_Tree, Auto_Filter => True, others => <>)` |
+| Stream filtered or concatenated XZ in parallel | `XZ_Prepare`, `XZ_Parallel_Size`, `XZ_Parallel_Stream`, `XZ_Release` |
+| Resume a filter | `XZ_Checkpoint_Size`, `XZ_Save_State`, `XZ_Restore_State` with trusted v2 snapshots |
+| Seek within a block | `XZ_Read_Checkpoint` with a provisional early-output decoder checkpoint |
+| Bound retained history | `Early_Output => True` in both filter calls. Discard provisional bytes on failure |
+| Share one cache | `XZ_Read_Shared` and `XZ_Prefetch_Request.Start`, then `Wait` |
+| Reopen an immutable file or remote version | `XZ_Load_Index` with a trusted v2–v5 sidecar and `Trusted => True` |
+| Change level or collect block statistics | `XZ_Set_Tuning` between blocks and `Observe` at session start |
+| Seed raw LZMA2 | Supply matching `Preset` bytes to both ends |
+| Locate multiple failures | `XZ_Verify_All` with `Workers` and `Detail` |
+| Recover unchecked fragments | `XZ_Recover_Fragments` with Report and optional Known_Prefix for Delta |
+| Preserve stream grouping | `XZ_Rebuild_Index_File` with `Preserve_Layout => True` |
+| Reuse parallel workers | `XZ_Prepare`, `XZ_Run_Batch`, `XZ_Release` |
+| Retune a push encoder | Set Target_Rate, Trial_Interval and Trial_Budget on `XZ_Start` |
+| Adjust batch width | `XZ_Start` with Target_Rate and Adaptive_Workers, then query `XZ_Active_Workers` |
+| Pause within a parallel block | Supply Pause_At, Checkpoint and Checkpoint_Data sized by `XZ_Parallel_Checkpoint_Size` |
+| Run raw workers in caller storage | `XZ_Parallel_Stream` with `Raw => True` |
+| Read from remote snapshots | `XZ_Open_Checkpoints`, concurrent `XZ_Read_Saved_Range` calls, then `XZ_Close_Checkpoints` |
+| Check index pages on demand | Save with Disk_Backed and Paged, then load with Disk_Backed |
+| Recover a truncated prefix | `XZ_Recover_Tail` from the block header, treating all output as provisional |
+| Search every filter-kind chain | `XZ_Optimize` with `Exhaustive => True` |
+| Restart parallel streams | Save Checkpoint, reposition both callbacks and pass Resume to `XZ_Parallel_Stream` |
+| Verify using caller storage | `XZ_Verified_Into` with Temporary and an early-output decoder arena |
+| Persist a disk-backed index | Set Disk_Backed on `XZ_Save_Index` and `XZ_Load_Index` |
+| Find shifted blocks | `XZ_Recover_File` with Byte_Scan |
+| Export diagnostic records | `XZ_JSON` on a fragment extent, recovery event or decode observation |
+| Measure XZ settings | `XZ_Optimize` with throughput and memory targets |
+| Parallelize one XZ block | Pass Workers to the workspace overload of `XZ_LZMA2` |
+| Verify before delivery | `XZ_Verified_Stream` with Max_Temporary_Bytes |
+| Seek from saved positions | `XZ_Build_Checkpoints` with optional Incremental and `XZ_Read_Saved_Range` on immutable sources |
+| Bound resident block records | `XZ_Open_Disk_Index` |
+| Warm adjacent blocks | `XZ_Read_Shared` with `Read_Ahead => XZ_Auto_Read_Ahead` |
+| Profile decoding | Pass Observe to `XZ_Read_Ranges` or `XZ_Verify_All` |
+| Compare block filters | `XZ_Analyze_Block` or `XZ_Last_Block` for single-pass counters |
+| Save and reopen an index | `XZ_Save_Index`, `XZ_Load_Index` |
+| Read remote data | `XZ_Open_Index` with `Read_At`, `Size` and optional borrowed tables |
+| Warm a range cache | `XZ_Set_Cache` with FIFO or LRU, then `XZ_Prefetch` |
+| Report all block errors | `XZ_Verify_All` with an open index |
+| End a padded XZ stream | `XZ_End_Stream` or `End_Stream => True` on a step |
+| Resume XZ or raw LZMA2 with fixed buffers | `XZ_Filter_Start`, `XZ_Filter_Size`, `XZ_Step` and `Finish => True` on the final input |
+| Reuse decode scratch | `XZ_Decode_Step` with `XZ_Decoder_Workspace` |
+| Plan decoder workers | `XZ_Plan_Decoding`, or let `XZ_Decode_Stream_64` choose under the memory ceiling |
+| Stream large files | `XZ_File_To_Consumer_64` and `Compress_File` |
+| Choose search effort | `Profile => (Goal => Favor_Ratio, Adaptive_Properties => True, others => <>)` |
+| Batch cached ranges | `XZ_Set_Cache`, `XZ_Read_Ranges`, `XZ_Read_Into` and `XZ_Index_Usage` |
+| Locate corruption | `XZ_Verify_Block` or `XZ_Verify_File` with `Diagnostic` |
+| Rebuild checked data | `XZ_Rebuild_Index` or `XZ_Rebuild_Index_File` preserves packed blocks and `XZ_Repair_File` recompresses them |
+| Monitor a push session | Set `Workers` and `Spill_Threshold`, then query `XZ_Usage` |
+| Push XZ fragments | `XZ_Start`, `XZ_Update`, optional `XZ_Flush`, `XZ_Finish` or `XZ_Close` |
+| Caller-owned XZ buffers | `XZ_Arena_Size` and `XZ_Code_Into` for filtered blocks, concatenated decoding or raw chunks |
+| Raw LZMA2 | `LZMA2_Raw_Compress` and `LZMA2_Raw_Decompress` with matching dictionary log |
+| Inspect a file or snapshot | `XZ_Inspect_Stream`, `XZ_Stream_Count`, `XZ_Block_Count`, `XZ_Inspect_Block` |
+| Salvage checked blocks | `XZ_Recover` or `XZ_Recover_File` with a byte limit and offset-aware callback |
+| Share one push index | Start with `Single_Stream => True`, flush before `XZ_Set_Filters` |
+| Push raw LZMA2 | `XZ_Start` with `Raw => True` and matching dictionary logs |
+| Plan XZ memory | `XZ_Plan_Encoding`, `XZ_Compress_Bound` and `XZ_Decode_Memory` |
+| Verify without output | `XZ_Verify` or `XZ_Verify_File` |
 | Reuse XZ match tables | Declare `W : XZ_Workspace` and call `XZ_LZMA2 (Input, W, Status, (3, 16))` |
 | Parallel XZ decode | `XZ (Image, Max_Output_Bytes, Status, Workers => 4)` |
 | Read an exact XZ slice | `XZ_Read_Range (Image, Offset, Length, Status, Workers => 2)` |

@@ -17,7 +17,13 @@ Return a zero count at EOF. The encoder emits an end marker. Discard partial out
 
 For [other callback encoders](API.md#callback-codecs), `Compress_Stream`
 takes explicit `LZ4_Frame`, `Brotli_Stream`, `XZ_Stream` or `BZip2_Stream`.
-The XZ writer keeps one stream open and spools long indexes to temporary
+For caller-owned XZ scratch, prepare a pool and use `XZ_Parallel_Stream`.
+Reserve space for explicit filters with `Filtered => True` in
+`XZ_Parallel_Size`. Set Blocks_Per_Stream to split the output into
+concatenated streams. For periodic tuning set Target_Rate on `XZ_Start`. For manual tuning use
+[`XZ_Optimize`](API.md#xz-encoding-and-indexed-reads).
+
+The `Compress_Stream` XZ writer keeps one stream open and spools long indexes to temporary
 storage. Use `Workers` for independent blocks. Each XZ worker reuses
 match tables and starts a fresh dictionary per block. Defaults are level 3,
 64 KiB blocks and a 64 KiB dictionary. For larger matches, pass

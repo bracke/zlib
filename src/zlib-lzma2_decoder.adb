@@ -5,6 +5,90 @@ with Zlib.LZMA_Range_Decoders;
 package body Zlib.LZMA2_Decoder is
    use type Zlib.LZMA2_Framing.Control_Kind;
 
+   subtype U64 is Interfaces.Unsigned_64;
+   use type U64;
+   procedure Transfer
+     (Ctx : in out Context; Loading : Boolean;
+      Word : not null access procedure (V : in out Interfaces.Unsigned_32))
+   is
+      procedure Scalar (N : in out Natural) is
+         V : Interfaces.Unsigned_32 := 0;
+      begin
+         if not Loading then
+            V := Interfaces.Unsigned_32 (N);
+         end if;
+         Word (V);
+         if Loading then
+            N := Natural (V);
+         end if;
+      end Scalar;
+      procedure Flag (B : in out Boolean) is
+         V : Natural := (if Loading then 0 else Boolean'Pos (B));
+      begin
+         Scalar (V);
+         if Loading then
+            B := Boolean'Val (V);
+         end if;
+      end Flag;
+      procedure Table (Values : in out LZMA_Core.Prob_Array) is
+      begin
+         for V of Values loop
+            Word (V);
+         end loop;
+      end Table;
+      procedure Length (L : in out LZMA_Core.Len_Encoder) is
+      begin
+         Table (L.Choice);
+         Table (L.Low);
+         Table (L.Mid);
+         Table (L.High);
+      end Length;
+      Prev : Natural := (if Loading then 0 else Natural (Ctx.Prev));
+   begin
+      Scalar (Ctx.LC);
+      Scalar (Ctx.LP);
+      Scalar (Ctx.PB);
+      Flag (Ctx.Need_Reset);
+      Flag (Ctx.Props_Seen);
+      Scalar (Ctx.Dict_Base);
+      Scalar (Ctx.Window);
+      Scalar (Ctx.State);
+      Scalar (Prev);
+      if Loading then
+         Ctx.Prev := Byte (Prev);
+      end if;
+      Scalar (Ctx.Rep0);
+      Scalar (Ctx.Rep1);
+      Scalar (Ctx.Rep2);
+      Scalar (Ctx.Rep3);
+      Table (Ctx.Is_Match);
+      Table (Ctx.Is_Rep);
+      Table (Ctx.Is_Rep_G0);
+      Table (Ctx.Is_Rep_G1);
+      Table (Ctx.Is_Rep_G2);
+      Table (Ctx.Is_Rep0_Long);
+      Length (Ctx.Match_Len);
+      Length (Ctx.Rep_Len);
+      Table (Ctx.Pos_Slot);
+      Table (Ctx.Pos_Special);
+      Table (Ctx.Pos_Align);
+      Table (Ctx.Literals);
+   end Transfer;
+
+   procedure Initialize (Ctx : out Context) is
+   begin
+      --  An out parameter initializes the defaulted scalar fields, including
+      --  Need_Reset. Probability arrays are initialized on the first reset.
+      Ctx.Need_Reset := True;
+      Ctx.Props_Seen := False;
+   end Initialize;
+
+   procedure Seed (Ctx : out Context; Previous : Byte) is
+   begin
+      Initialize (Ctx);
+      Ctx.Prev := Previous;
+   end Seed;
+
    function Set_Properties
      (Ctx   : in out Context;
       Props : Byte) return Boolean
@@ -67,17 +151,54 @@ package body Zlib.LZMA2_Decoder is
       Plain     : in out Byte_Array;
       Out_Pos   : in out Natural;
       Chunk_Len : Natural;
-      Status    : in out Status_Code)
+      Status    : in out Status_Code;
+      Counters : access XZ_Decode_Counters := null)
    is
       D          : Zlib.LZMA_Range_Decoders.Decoder;
       Target_Pos : constant Natural := Out_Pos + Chunk_Len;
-      Pos_States : constant Natural := 2 ** Ctx.PB;
+      use type Interfaces.Unsigned_32;
+      subtype Word is Interfaces.Unsigned_32;
+      Pos_Mask : constant Word := 2 ** Ctx.PB - 1;
+      Literal_Mask : constant Word := 2 ** Ctx.LP - 1;
+
+      --  LZMA2 payloads are complete slices. Keep the direct input path
+      --  in the hot loop without testing for a stream callback on each bit.
+      function Bit (P : in out Word) return Natural with Inline_Always;
+      function Bit (P : in out Word) return Natural is
+         Bound : constant Word := Interfaces.Shift_Right (D.Range_Code, 11) * P;
+         Result : Natural;
+      begin
+         if D.Code < Bound then
+            D.Range_Code := Bound;
+            P := P + Interfaces.Shift_Right (LZMA_Core.Bit_Model_Total - P, LZMA_Core.Move_Bits);
+            Result := 0;
+         else
+            D.Code := D.Code - Bound;
+            D.Range_Code := D.Range_Code - Bound;
+            P := P - Interfaces.Shift_Right (P, LZMA_Core.Move_Bits);
+            Result := 1;
+         end if;
+         if D.Range_Code < LZMA_Core.Top_Value then
+            if D.Pos = Stream'Length then
+               Status := Unexpected_End_Of_Input;
+               return 0;
+            end if;
+            D.Range_Code := Interfaces.Shift_Left (D.Range_Code, 8);
+            D.Code := Interfaces.Shift_Left (D.Code, 8) or Word (Stream (Stream'First + D.Pos));
+            D.Pos := D.Pos + 1;
+         end if;
+         return Result;
+      end Bit;
 
       procedure Copy_Match (Distance, Length : Positive) is
          Start : constant Natural := Out_Pos + 1;
          Done : Natural := Natural'Min (Distance, Length);
          N : Natural;
       begin
+         if Counters /= null then
+            Counters.Matched_Bytes := Counters.Matched_Bytes + U64 (Length);
+            Counters.Maximum_Distance := U64'Max (Counters.Maximum_Distance, U64 (Distance));
+         end if;
          if Distance = 1 then
             Plain (Start .. Start + Length - 1) := [others => Plain (Out_Pos)];
          else
@@ -105,13 +226,11 @@ package body Zlib.LZMA2_Decoder is
 
       while Status = Ok and then Out_Pos < Target_Pos loop
          declare
-            Pos_State : constant Natural := (Out_Pos - Ctx.Dict_Base) mod Pos_States;
+            Position : constant Word := Word (Out_Pos - Ctx.Dict_Base);
+            Pos_State : constant Natural := Natural (Position and Pos_Mask);
             Match_Bit : constant Natural :=
-              Zlib.LZMA_Range_Decoders.Decode_Bit
-                (D, Stream,
-                 Ctx.Is_Match (Ctx.State * Zlib.LZMA_Core.Num_Pos_States_Max
-                               + Pos_State),
-                 Status);
+              Bit (Ctx.Is_Match (Ctx.State * Zlib.LZMA_Core.Num_Pos_States_Max
+                               + Pos_State));
          begin
             if Status /= Ok then
                exit;
@@ -120,8 +239,8 @@ package body Zlib.LZMA2_Decoder is
             if Match_Bit = 0 then
                declare
                   Context_Index : constant Natural :=
-                    Zlib.LZMA_Core.Literal_Context
-                      (Ctx.LC, Ctx.LP, Out_Pos - Ctx.Dict_Base, Ctx.Prev);
+                    Natural (Interfaces.Shift_Left (Position and Literal_Mask, Ctx.LC)
+                             or Interfaces.Shift_Right (Word (Ctx.Prev), 8 - Ctx.LC));
                   Symbol        : Natural := 1;
                begin
                   if Ctx.State >= 7
@@ -140,12 +259,9 @@ package body Zlib.LZMA2_Decoder is
                               Match_Bit_Literal : constant Natural :=
                                 ((Match_Byte / 16#100#) mod 2) * 16#100#;
                               Decoded_Bit : constant Natural :=
-                                Zlib.LZMA_Range_Decoders.Decode_Bit
-                                  (D, Stream,
-                                   Ctx.Literals
+                                Bit (Ctx.Literals
                                      (Context_Index * Zlib.LZMA_Core.Literal_Probs
-                                      + 16#100# + Match_Bit_Literal + Symbol),
-                                   Status);
+                                      + 16#100# + Match_Bit_Literal + Symbol));
                            begin
                               Symbol := Symbol * 2 + Decoded_Bit;
                               exit when Status /= Ok
@@ -159,11 +275,8 @@ package body Zlib.LZMA2_Decoder is
                   while Symbol < 16#100# loop
                      Symbol :=
                        Symbol * 2
-                       + Zlib.LZMA_Range_Decoders.Decode_Bit
-                         (D, Stream,
-                          Ctx.Literals
-                            (Context_Index * Zlib.LZMA_Core.Literal_Probs + Symbol),
-                          Status);
+                       + Bit (Ctx.Literals
+                            (Context_Index * Zlib.LZMA_Core.Literal_Probs + Symbol));
                      exit when Status /= Ok;
                   end loop;
 
@@ -173,26 +286,24 @@ package body Zlib.LZMA2_Decoder is
 
                   Out_Pos := Out_Pos + 1;
                   Plain (Out_Pos) := Byte (Symbol - 16#100#);
+                  if Counters /= null then
+                     Counters.Literals := Counters.Literals + 1;
+                  end if;
                   Ctx.Prev := Plain (Out_Pos);
                   Ctx.State := Zlib.LZMA_Core.Literal_State_After (Ctx.State);
                end;
             else
-               if Zlib.LZMA_Range_Decoders.Decode_Bit
-                 (D, Stream, Ctx.Is_Rep (Ctx.State), Status) /= 0
+               if Bit (Ctx.Is_Rep (Ctx.State)) /= 0
                then
                   declare
                      Distance : Natural := Ctx.Rep0;
                      Len      : Natural := Zlib.LZMA_Core.Min_Match_Length;
                   begin
-                     if Zlib.LZMA_Range_Decoders.Decode_Bit
-                       (D, Stream, Ctx.Is_Rep_G0 (Ctx.State), Status) = 0
+                     if Bit (Ctx.Is_Rep_G0 (Ctx.State)) = 0
                      then
-                        if Zlib.LZMA_Range_Decoders.Decode_Bit
-                          (D, Stream,
-                           Ctx.Is_Rep0_Long
+                        if Bit (Ctx.Is_Rep0_Long
                              (Ctx.State * Zlib.LZMA_Core.Num_Pos_States_Max
-                              + Pos_State),
-                           Status) = 0
+                              + Pos_State)) = 0
                         then
                            Len := 1;
                            Ctx.State := Zlib.LZMA_Core.Short_Rep_State_After (Ctx.State);
@@ -204,13 +315,11 @@ package body Zlib.LZMA2_Decoder is
                            Ctx.State := Zlib.LZMA_Core.Rep_State_After (Ctx.State);
                         end if;
                      else
-                        if Zlib.LZMA_Range_Decoders.Decode_Bit
-                          (D, Stream, Ctx.Is_Rep_G1 (Ctx.State), Status) = 0
+                        if Bit (Ctx.Is_Rep_G1 (Ctx.State)) = 0
                         then
                            Distance := Ctx.Rep1;
                         else
-                           if Zlib.LZMA_Range_Decoders.Decode_Bit
-                             (D, Stream, Ctx.Is_Rep_G2 (Ctx.State), Status) = 0
+                           if Bit (Ctx.Is_Rep_G2 (Ctx.State)) = 0
                            then
                               Distance := Ctx.Rep2;
                            else
@@ -240,6 +349,10 @@ package body Zlib.LZMA2_Decoder is
                         return;
                      end if;
 
+                     if Counters /= null then
+                        Counters.Repetitions := Counters.Repetitions + 1;
+                        Counters.Short_Reps := Counters.Short_Reps + Boolean'Pos (Len = 1);
+                     end if;
                      Copy_Match (Distance, Len);
 
                      Ctx.Prev := Plain (Out_Pos);
@@ -267,6 +380,9 @@ package body Zlib.LZMA2_Decoder is
                         return;
                      end if;
 
+                     if Counters /= null then
+                        Counters.Matches := Counters.Matches + 1;
+                     end if;
                      Copy_Match (Distance, Len);
 
                      Ctx.Rep3 := Ctx.Rep2;
@@ -289,13 +405,22 @@ package body Zlib.LZMA2_Decoder is
    procedure Decode_Chunk
      (Ctx : in out Context; Info : LZMA2_Framing.Control_Info;
       Payload : Byte_Array; Plain : in out Byte_Array; Used : in out Natural;
-      Length, Window : Natural; Status : out Status_Code)
+      Length, Window : Natural; Status : out Status_Code;
+      Counters : access XZ_Decode_Counters := null)
    is
       Start : Natural := Payload'First;
    begin
       Ctx.Window := Window;
       if Info.Reset_Dict then
          Reset_Dictionary (Ctx, Used);
+      end if;
+      if Counters /= null then
+         Counters.Dictionary_Resets := Counters.Dictionary_Resets + Boolean'Pos (Info.Reset_Dict);
+         Counters.Peak_History := U64'Max
+           (Counters.Peak_History, U64 (Natural'Min (Window, Used - Ctx.Dict_Base + Length)));
+         if Info.Kind = LZMA2_Framing.Uncompressed then
+            Counters.Stored_Bytes := Counters.Stored_Bytes + U64 (Length);
+         end if;
       end if;
       if Info.Kind = LZMA2_Framing.Uncompressed then
          Plain (Used + 1 .. Used + Length) := Payload;
@@ -324,7 +449,7 @@ package body Zlib.LZMA2_Decoder is
          return;
       end if;
       Status := Ok;
-      Decode_Compressed_Chunk (Ctx, Payload (Start .. Payload'Last), Plain, Used, Length, Status);
+      Decode_Compressed_Chunk (Ctx, Payload (Start .. Payload'Last), Plain, Used, Length, Status, Counters);
    end Decode_Chunk;
 
    procedure Decode_Stream
@@ -332,10 +457,11 @@ package body Zlib.LZMA2_Decoder is
       Write : not null access procedure (Data : Byte_Array);
       Limit : Interfaces.Unsigned_64; Window : Natural; Packed : out Interfaces.Unsigned_64;
       Size : out Interfaces.Unsigned_64; Status : out Status_Code;
-      Scratch : access Byte_Array := null)
+      Scratch : access Byte_Array := null;
+      Read_Payload : access procedure (Data : out Byte_Array) := null;
+      Counters : access XZ_Decode_Counters := null)
    is
       package Framing renames LZMA2_Framing;
-      use type Interfaces.Unsigned_64;
       First : Boolean := True;
       Local : Status_Code;
       Bad_Header, Over_Budget, Unsupported : exception;
@@ -430,12 +556,16 @@ package body Zlib.LZMA2_Decoder is
             if Scratch = null then
                Buffer := History.Data;
             end if;
-            for J in 1 .. Encoded loop
-               Payload.Data (J) := Get.all;
-            end loop;
+            if Read_Payload /= null then
+               Read_Payload (Payload.Data (1 .. Encoded));
+            else
+               for J in 1 .. Encoded loop
+                  Payload.Data (J) := Get.all;
+               end loop;
+            end if;
             Packed := Packed + Interfaces.Unsigned_64 (Encoded);
             LZMA2_Decoder.Decode_Chunk
-              (Decoder.Data.all, Info, Payload.Data (1 .. Encoded), Buffer.all, Used, Plain, Window, Local);
+              (Decoder.Data.all, Info, Payload.Data (1 .. Encoded), Buffer.all, Used, Plain, Window, Local, Counters);
             if Local = Insufficient_Memory then
                raise Over_Budget;
             elsif Local /= Ok then

@@ -105,6 +105,36 @@ available, and encrypted wrong-password checks.
   Reuse `XZ_Seek_Index` via `XZ_Open_Index`, `XZ_Read_Indexed` and `XZ_Close_Index`.
   `XZ_Decompress_Stream` supports ordered workers, memory limits and cancellation.
   Set `XZ_Settings` and `XZ_Block_Bytes` for stream and file encoding.
+  Pass `Tuning`, `Filters` and `Check` to select a match finder, prefilters and integrity checks.
+  `XZ_Start`, `XZ_Update`, `XZ_Flush`, `XZ_Finish` and `XZ_Close` support push sessions.
+  Set Single_Stream for one final index or Raw for LZMA2. Change filters with XZ_Set_Filters after flushing.
+  XZ_Filter_Start and XZ_Step support backpressure. XZ_Decode_Step uses a reusable XZ_Decoder_Workspace.
+  XZ_Plan_Decoding, XZ_Decode_Stream_64 and XZ_File_To_Consumer_64 support large streams.
+  XZ_Profile selects speed, ratio, extreme parsing, adaptive properties and dictionary bytes.
+  XZ_Read_Into and XZ_Read_Ranges share XZ_Set_Cache and XZ_Prefetch across worker counts.
+  XZ_Open_Index accepts remote reads or borrowed tables. XZ_Save_Index and XZ_Load_Index persist metadata.
+  Use XZ_Read_Shared with XZ_Prefetch_Request. Trusted sidecar loading requires an immutable source.
+  XZ_Parallel_Stream uses XZ_Parallel_Size with a prepared pool. XZ_Set_Tuning applies between blocks.
+  XZ_Save_State and XZ_Restore_State use trusted version 2 snapshots. XZ_Read_Checkpoint resumes a range.
+  XZ_Optimize measures settings. The workspace XZ_LZMA2 overload can parallelize a single block.
+  XZ_Verified_Stream defers output until validation. XZ_Open_Disk_Index stores block records on disk.
+  XZ_Build_Checkpoints and XZ_Read_Saved_Range require private storage and an immutable source.
+  XZ_Open_Checkpoints shares cached snapshots and one source hash across concurrent reads.
+  XZ_Start supports adaptive workers, preset raw encoding and parallel reset decoding. XZ_Verified_Into uses caller storage.
+  XZ_Parallel_Stream supports raw workers or framed pauses. Preserve Checkpoint_Data for partial Resume.
+  XZ_Recover_Tail returns provisional bytes from a truncated block. XZ_JSON includes decoder counters.
+  Set Disk_Backed on save and load for disk-resident block records. XZ_JSON serializes diagnostics.
+  Default v3–v5 XZ_Load_Index checks SHA-256. Paged v5 checks block rows on demand. XZ_Read_Ranges supports shared batches and decode statistics.
+  Early_Output and XZ_Recover_Fragments expose unchecked data. Default step decoding verifies each block.
+  XZ_Verify_All reports each failed block. XZ_Rebuild_Index_File copies blocks with optional strict recovery.
+  XZ_Prepare and XZ_Run_Batch reuse workers. XZ_Analyze_Block measures filter savings.
+  XZ_End_Stream and the step End_Stream flag support explicit boundaries. Raw steps use Raw => True.
+  XZ_Rebuild_Index and XZ_Repair_File preserve recoverable data. Check recovered block counts.
+  Use XZ_Plan_Encoding, XZ_Compress_Bound and XZ_Decode_Memory for capacity planning.
+  Use `XZ_Arena_Size` with `XZ_Code_Into` for caller-owned buffers.
+  `LZMA2_Raw_Compress` and `LZMA2_Raw_Decompress` handle raw LZMA2 chunks.
+  XZ_Inspect_Block and XZ_Inspect_Stream read file or snapshot metadata.
+  XZ_Verify and XZ_Verify_File validate without output. XZ_Recover and XZ_Recover_File salvage checked blocks.
   Run `./tools/bin/fuzz_xz 1000 76` to check XZ ranges and malformed streams.
 - `LZ4_Compress`, `Brotli_Compress` and `XZ_LZMA2` encode arrays.
 - RAR extraction refuses unchecked encrypted data by default. `Allow_Unverified => True`
@@ -215,6 +245,8 @@ alr exec -- gprbuild -P zlib.gpr
 ./tools/bin/check_all
 ```
 
+Build the release archive and SHA-256 file with `sh tools/package_release.sh`.
+Use `sh tools/check_release_package.sh` for the repeat build, package tests and consumer.
 Run `sh tools/check_reference_tools.sh` for the Linux reference comparisons.
 The optional compressed TAR crate has a separate check in `tar_streams/README.md`.
 

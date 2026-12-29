@@ -47,7 +47,20 @@ output and leave no partial file. These trials are separate from the CSV totals.
 
 The same probe sweeps allocation failures in XZ workspace encoding and
 indexed range decoding. It checks empty failure results, status codes and
-zero tracked live bytes after scope exit.
+zero tracked live bytes after scope exit. A separate XZ arena check runs
+binary-tree encoding across four filtered blocks and decodes two concatenated
+copies. It exercises all four checks and an unaligned
+scratch slice. The step probe encodes four full-chunk parser blocks into
+separate streams and decodes the concatenation. Both directions must make
+zero tracked allocations with the fixed arena. The pool probe prepares two
+workers before tracking, then encodes and decodes independent images in
+caller-owned slices. Both batches must also have zero tracked allocations.
+The same workers then encode and decode a single four-block XZ stream with
+128-byte blocks and a 256-byte index cap. They repeat with a Delta filter and
+a three-block stream limit and then use raw LZMA2 in both directions.
+All six calls require zero tracked allocations and zero live bytes.
+The probe repeats both framed decodes through `XZ_Verified_Into`
+with exact temporary capacity and the same zero-allocation checks.
 
 The 4 KiB run refused each of the 613 allocation attempts observed in the
 successful runs, one per process. At 64 KiB the probe refused 440 allocations.
@@ -82,7 +95,7 @@ how many allocations overlap.
 | Raw Deflate | 13,940 | 0 | 28,336,520 |
 | Independent LZ4 | 5,356 | 75,808 | 4,158,128 |
 | BZip2 | 29,236 | 0 | 13,523,912 |
-| XZ | 3,920 | 5,760 | 10,007,640 |
+| XZ | 4,076 | 5,792 | 11,436,028 |
 | Zstandard | 36,980 | 32 | 44,734,536 |
 | ZIP Deflate | 15,268 | 96 | 2,194,324 |
 | Non-solid 7z Deflate | 15,348 | 96 | 1,737,792 |
@@ -101,7 +114,7 @@ caller retained its array result on the secondary stack, peaking at
 Five additional two-worker cases give the first job a full block of
 pseudorandom data and the second just 13 bytes. All five produced the
 original bytes in order. The XZ worker secondary stack fell from 151,728 to
-76,768 bytes in this case with the new encoder. Workers borrow the input
+75,840 bytes in this case with the new encoder. Workers borrow the input
 block directly and keep the match and probability tables on the heap. The width-16 results above use a different input
 and cannot serve as upper bounds for other data.
 

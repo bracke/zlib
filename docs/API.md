@@ -53,7 +53,7 @@ independent LZ4 blocks, XZ blocks or BZip2 blocks in parallel. BZip2 combines
 block checksums and writes one stream.
 The XZ writer emits one stream with a final index. For `Compress_Stream`,
 `Compress_File` and encoding with `Process_Stream`, set `XZ_Settings` to an
-`XZ_Options` record. Set `XZ_Block_Bytes` from 1 to 16,777,216 to change
+`XZ_Options` record. Set `XZ_Block_Bytes` from 1 to 268,435,456 to change
 the independent block size. The writer still reads at most 64 KiB per call. Batches of 4 KiB
 of index records spill to a temporary file. The payload streams directly
 to the consumer. Temporary storage failures return `Output_File_Error`.
@@ -126,9 +126,52 @@ See [compressed TAR adapters](../tar_streams/README.md) for use with Tarlib.
 
 `XZ_LZMA2 (Input, Workspace, Status, Options, Filters, Check)` compresses a single
 block. Declare one `XZ_Workspace` per concurrent encoder. The first call
-allocates match tables, later calls reuse or grow them, and scope exit
-releases them. Each call resets the history. Output and probability tables
-still require temporary storage. The existing overloads use a local workspace.
+allocates match tables and model storage. Later calls reuse or grow them.
+Each call resets history and probabilities. Scope exit releases the storage.
+For a large single block pass `Workers` to the workspace overload. Each
+worker encodes a contiguous portion using preceding dictionary bytes and
+its own models. The writer merges the chunks in order under one block check.
+The width is capped at one worker per 64 KiB of input, rounded up. The workspace
+retains a set of match tables and models per worker for later calls.
+Each parallel call stages compressed results until ordered assembly.
+
+`XZ_Optimize` measures levels 1, 3, 5 and 7 on the first 64 KiB of a nonempty
+sample. Trials include unfiltered input, Delta, branch filters and combinations.
+Budget covers trial scratch and compressed output. The smallest result meeting
+Target_Bytes_Per_Second wins. If none meets it the fastest trial wins.
+Check Status before passing Options, Tuning and
+`Chain.Filters (1 .. Chain.Filter_Count)` to the workspace overload. For push
+encoding repeat the measurement on representative samples between blocks
+and apply the settings with `XZ_Set_Tuning` and `XZ_Set_Filters`. Measured_Rate
+is a sample estimate and can vary with CPU load. Set `Exhaustive => True`
+to try all 585 ordered filter-kind chains of length zero through three,
+including repeated kinds. This search uses zero branch origins and Delta
+distance one. Both search modes also rank Delta distances up to 256 by
+residual size over a common suffix and measure the winner alongside
+distances 1–4. Branch trials include zero, 4 KiB, 4 MiB and the negated
+sample size rounded to a 16-byte boundary. The encoded sizes include the
+extra bytes needed to signal a nonzero offset.
+It can take substantially longer than a single encode.
+
+For automatic adjustment during framed push encoding, pass a positive
+`Target_Rate` in bytes per second to `XZ_Start`. The encoder samples the
+first nonempty block and repeats every Trial_Interval blocks (default 16).
+It adjusts the per-worker target from actual encoding times, excluding
+callbacks. Trial_Budget covers the trial workspace and output. It does
+not limit the active workers. Exhaustive search is optional. Start without
+explicit filters. Calling `XZ_Set_Tuning` or `XZ_Set_Filters` takes manual
+control for the rest of the session. With `Adaptive_Workers => True`, a
+positive target starts the prepared pool at a batch width of one. After
+each batch the width can grow or shrink by one up to Workers. Query
+`XZ_Active_Workers` before finish. All tasks remain reserved. Explicit
+settings restore the original width.
+
+After success, `XZ_Last_Block (Workspace)` reports literal, normal match,
+repeated match and short repetition counts. Stored chunks contribute only
+to Stored_Bytes. Matched_Bytes includes every kind of match. Ratio is framed
+size divided by plain size, or zero for empty input. `XZ_Analyze_Block`
+performs a second encode with prefilters disabled. Subtract Encoded_Bytes
+from Unfiltered_Bytes to measure savings including framing.
 
 `XZ_Options.Level` ranges from 1 to 9 and defaults to 3. Level 1 indexes
 token starts. Higher levels index the entire match and search progressively
@@ -137,7 +180,10 @@ position. Levels 7–9 price literal, repeat and match paths over 64, 96 or
 128 bytes and take long matches directly. All levels track four repeat
 distances. These settings are specific to this library. A higher level can
 cost more time without reducing the output. `Dictionary_Log` ranges from
-12 to 24 and defaults to 16. The dictionary has `2 ** Dictionary_Log` bytes.
+12 to 30 and defaults to 16. The dictionary has `2 ** Dictionary_Log` bytes,
+up to 1 GiB. Encoder blocks can be up to 512 MiB. Check the 64-bit size
+query before converting to an array bound. Large workspaces can exceed
+the maximum size of a single Ada byte array.
 Dictionary history spans compressed and stored chunks inside a block.
 Each independent block starts fresh. A dictionary larger than the block
 cannot extend the match distance beyond the available data.
@@ -157,19 +203,534 @@ read repeatedly, declare a limited `XZ_Seek_Index` and call
 `XZ_Read_Indexed (Index, Offset, Length, Status, Workers)`. The reader
 uses a binary search and reuses per-worker history. Each read must fit
 the open-time budget including index storage and the result. Keep the
-file unchanged and use the index from one caller at a time. Reopening
+file unchanged. Shared reads, shared batches and background prefetch may overlap. Reopening
 releases previous state even if the new open fails. `XZ_Close_Index` is
 idempotent and scope exit closes the file automatically. Closed indexes
 report zero size and reads return `Invalid_Header`. A polling `Cancel`
 predicate can interrupt indexing or stop between batches. A cancelled
 read returns an empty result and leaves an open index available for reuse.
 
-A range read validates every stream header, index and footer, then decompresses
-and verifies each overlapping block in full. Corruption in a skipped block
+The array overload of `XZ_Open_Index` owns a snapshot of the supplied
+image. Include its size in the memory budget. The `Read_At` overload takes a
+stable remote object and its size. Reads use zero-based offsets. Return the
+number of bytes copied into the slice. Short reads are retried and zero is
+an input error. Calls are serialized and may run on worker tasks.
+
+All three overloads accept `Storage` with one-based block and stream tables.
+Keep both tables alive and exclusive until close. Insufficient capacity fails
+with `Insufficient_Memory`. Omit both to let the library grow them.
+`XZ_Open_Disk_Index` scans a file into a temporary directory of 40-byte
+records. It keeps stream descriptors in memory, reads individual block
+records on demand and deletes the temporary file on close. The Read_At
+overload does the same for remote sources.
+
+For a reusable disk index set `Disk_Backed => True` on both `XZ_Save_Index`
+and `XZ_Load_Index`. Version 4 stores absolute block offsets and lengths.
+Version 4 opening checks the sidecar sequentially and retains only stream descriptors.
+Random reads seek to the selected 40-byte records in the original sidecar.
+Keep both files unchanged and available through close. By default loading
+also checks the SHA-256 of the entire local or remote source. Trusted loading
+skips source reads and requires a separately established immutable version.
+
+For lazy validation, save with both `Disk_Backed => True` and `Paged => True`.
+Load with `Disk_Backed => True`. Version 5 checks stream descriptors and
+the fingerprint field at open and checks the CRC32 of each accessed page
+of up to 64 block rows. A damaged page can therefore be detected during
+a later lookup. Binary searches may touch pages outside the requested
+range. Default opening still hashes the entire source. Trusted opening
+requires a separately established binding to the same immutable source.
+
+By default `XZ_Save_Index` stages a version 3 binary sidecar. Use a distinct path.
+Saving and default v3 loading each read the full source for SHA-256.
+A changed payload with unchanged metadata returns `Invalid_Checksum`.
+Older sidecars have no source fingerprint.
+`XZ_Load_Index (Index, Path, Sidecar, Status)` reserves exact table sizes and
+validates stream offsets, padding, checks and block sizes against a fresh
+metadata scan. It rejects mismatched directories. Matching metadata alone
+does not authenticate payloads.
+
+The remote overload takes the same Read_At callback and object size as
+`XZ_Open_Index`. Both overloads accept `Trusted => True` for version 2 through 4
+sidecars saved against a known immutable source. That mode checks the
+sidecar CRC32, record counts, offsets and total source size without reading
+source metadata or recomputing the fingerprint. Bind the sidecar to an immutable object version yourself.
+Replacing the source with a different object of equal size can go undetected.
+Version 1 sidecars require the default scan. Selected blocks are still checked.
+
+By default, range reads validate stream headers, indexes and footers, then decompress
+and verify each overlapping block in full. Corruption in a skipped block
 can go undetected. A zero-length range at EOF is valid. An out-of-bounds
 range gives `Invalid_Header`. A selected block over the limit gives
 `Insufficient_Memory`. On failure the result is empty. See the
 [example](../examples/codec_writers.adb) and [measurements](BENCHMARKS.md#xz-encoder-and-indexed-decoder).
+
+#### Reading multiple ranges
+
+`XZ_Read_Into (Index, Offset, Output, Written, Status)` requests exactly
+`Output'Length` bytes. Check for `Ok` before using the buffer. With
+`XZ_Read_Ranges`, pass an array of 64-bit offset and length pairs and a
+consumer. All intervals are validated before delivery. A block shared by
+several requests is decoded once. The consumer sees the original request
+subscript, absolute decoded offset, bytes and a continuation flag. Delivery
+follows file order, then request order within each block. Copy any data
+needed beyond the callback. Clearing Continue ends the operation with
+`Ok`. Earlier verified slices remain delivered if a later block fails.
+
+`XZ_Set_Cache (Index, Bytes)` clears the cache and sets its byte limit.
+Zero disables caching, the default. Direct-buffer, batch and indexed reads
+share up to 16 verified blocks across worker counts. Select `FIFO` (default)
+or `Least_Recently_Used`. Optional caller-owned `Storage` is divided into
+`Slots` equal slices. Larger blocks bypass the cache. Keep that buffer
+exclusive until reconfiguration or close. The index budget takes precedence.
+`XZ_Prefetch` warms the cache with consecutive one-based block numbers.
+It verifies cache misses and reports errors just like an explicit read.
+Pass `Workers` to process independent misses in parallel. Range callbacks
+remain ordered on the caller task. The reader reduces batch width under
+memory pressure.
+`XZ_Verify_Block` bypasses the cache and checks even an empty block.
+
+For concurrent reads declare an aliased index and use `XZ_Read_Shared` with
+a separate output buffer per caller. Declare an `XZ_Prefetch_Request` with
+`Index'Access`. Enable caching, call its Start entry with a first block and
+count, then call Wait to collect the status before starting another request.
+Pass a thread-safe Cancel predicate to Start and keep it valid through Wait.
+An interrupted request reports `Cancelled`. Set `Read_Ahead` on
+`XZ_Read_Shared` to warm additional blocks synchronously after a successful
+read. Use `Read_Ahead => XZ_Auto_Read_Ahead` for a window that grows
+by one block per contiguous read up to the cache slot count and resets
+on seeks. Speculative failures leave the requested result intact. Set
+`Shared => True` in each concurrent `XZ_Read_Ranges` call.
+The index serializes source access and cache updates. Decoders can overlap
+within the combined memory budget. Remote callbacks can run on worker tasks
+and must not reenter the index. Finish all requests before other operations,
+including cache changes, inspection and close. See [codec_writers](../examples/codec_writers.adb).
+
+`XZ_Index_Usage` reports cumulative input and output, decoded blocks, worker
+batches, cache hits and the peak payload buffer capacity for range visits.
+A reopened index starts with an empty cache and counters.
+
+#### Encoder tuning
+
+The workspace overload, `Compress_Stream`, `Compress_File`, `XZ_LZMA2_File`
+and `Process_Stream` accept `Tuning`, `Filters` and `Check`. Stream and file
+writers apply the same check to every block. Each block starts the supplied
+filter chain at its configured offsets. Up to three prefilters can precede
+LZMA2. With no explicit chain, `Auto_Filter => True` samples up to 8 KiB per
+block. It recognizes little-endian ELF machine IDs for x86, ARM and ARM64,
+PE and Mach-O binaries, relative x86 calls and jumps, PCM WAVE, uncompressed
+24/32-bit BMP and small numeric differences at selected strides up to 256. The heuristic can increase the output size.
+
+```ada
+Zlib.Compress_File
+  (Zlib.XZ_Stream, Source, Target, Max_Input_Bytes, Status,
+   Workers => 2, XZ_Settings => (Level => 9, Dictionary_Log => 25),
+   XZ_Block_Bytes => 33_554_432, Check => Zlib.XZ_CRC64,
+   Tuning => (Finder => Zlib.Binary_Tree, Auto_Filter => True, others => <>));
+```
+
+Check `Status` before using the target. For tight memory limits use
+`Process_Stream` and its [preflight reservation](CODEC_RESOURCES.md).
+
+| XZ_Tuning field | Default | Meaning |
+|---|---:|---|
+| LC | 3 | High bits of the previous byte used for literal coding |
+| LP | 0 | Low position bits used for literal coding |
+| PB | 2 | Low position bits used for match and length coding |
+| Finder | Hash_Chain | Binary_Tree uses two child links per position and longer lookahead |
+| Nice_Length | 128 | Stop searching after a sufficiently long new match, 3–273 bytes |
+| Search_Depth | 0 | Zero selects 2 raised to level minus one, or specify 1–4096 candidates |
+| Auto_Filter | False | Select a prefilter per block when the explicit chain is empty |
+
+LC, LP and PB each range from 0 to 4. LC plus LP must be at most 4.
+The tree parser at levels 7–9 compares paths over 128, 192 and 256 bytes,
+respectively. It prices matches shorter than Nice_Length before choosing
+the next path. The default hash chain uses the shorter horizons above.
+
+`Hash_Chain_4` and `Binary_Tree_4` hash four bytes. Tree and four-byte
+searches keep multiple improving candidates so the parser can price shorter
+matches at closer distances. `Adaptive` samples up to 8 KiB per block to
+choose a finder and limit search on high-entropy input. Filter selection
+is independent. Pass `Store_Sizes => True` to the workspace, stream, file or
+push writer to include compressed and decoded sizes in each block header.
+
+#### Profiles and parsing
+
+The workspace writer, file and callback encoders, `Process_Stream` and
+push encoder accept `Profile`. Its default keeps the existing settings.
+`XZ_Select_Settings` exposes the choices for a supplied sample.
+
+| Goal | Search policy |
+|---|---|
+| `Manual` | Keep the requested level and finder |
+| `Favor_Speed` | Four-byte chains at level 1, 3 or 4 |
+| `Favor_Ratio` | Binary trees at level 5, 7 or 9 |
+| `Extreme` | Full-chunk parsing with depth 512 |
+| `Extreme_Max` | Full-chunk parsing with depth 4096 |
+
+`Full_Optimal` prices paths across each complete 64 KiB coding chunk.
+The parser keeps the cheapest path to each position using a fixed snapshot
+of the current prices. This increases CPU and memory use and cannot guarantee
+the smallest possible file. Native word comparisons and leading or trailing
+zero counts speed up long match comparisons on supported targets.
+
+Set `Adaptive_Properties` to choose LC, LP and PB from text density,
+alphabet size and repeats at power-of-two strides. `Adaptive_Blocks`
+lets streaming writers sample the first 8 KiB and shorten blocks up to the
+configured maximum. `XZ_Select_Block` exposes the boundary decision.
+For a conservative fixed-block output bound use the smaller of the configured
+maximum and 64 KiB. Manual flushes can add overhead.
+
+A nonzero `Dictionary_Bytes` overrides `Dictionary_Log`. The match finder
+limits distances to the requested size with a 4 KiB minimum. The header uses
+the next representable XZ size, including intermediate sizes such as 96 KiB.
+The match table uses the enclosing power of two. Apply dictionary ceilings
+to the advertised size.
+
+#### Memory planning
+
+`XZ_Compress_Bound (Input_Bytes, Block_Bytes)` returns a conservative 64-bit
+capacity for fixed block boundaries. Extra manual flushes can add overhead.
+`XZ_Plan_Encoding (Budget, Plan, Status, Options, Block_Bytes, Workers, Finder, Profile)`
+shrinks the block if needed, caps the dictionary and selects up to the
+requested number of workers. On `Ok`, pass `Plan.Settings`, `Plan.Block_Bytes`
+and `Plan.Workers` to `Process_Stream` with the same profile and manual finder.
+The plan reports the workspace reservation and separate arena requirement.
+It selects the profile's finder and rounds a custom dictionary up to the
+enclosing power of two for storage. Keep the requested byte count in Profile
+so the encoder writes the correct dictionary property. For callback
+decoding, use `XZ_Decode_Memory (Block_Bytes, Index_Bytes, Workers)`.
+`XZ_Plan_Decoding` selects the largest affordable worker count up to the
+request and returns the reservation. `XZ_Decode_Stream_64` applies this
+selection automatically. The existing `XZ_Decompress_Stream` requires
+the entire requested batch to fit. `XZ_File_To_Consumer_64` accepts
+64-bit input and output limits. Use `Compress_File` and `Process_Stream`
+for 64-bit encoding limits. Individual buffers and block limits must still
+fit their declared Ada subtypes. Use `Max_Dictionary_Bytes` on wide decode,
+verification and decoding sessions to reject oversized advertised dictionaries.
+See [resource limits](CODEC_RESOURCES.md).
+
+#### Raw streams and caller-owned storage
+
+`LZMA2_Raw_Compress (Input, Status, Options, Tuning)` writes chunks and a
+zero terminator. `LZMA2_Raw_Decompress (Input, Max_Output_Bytes, Status,
+Dictionary_Log)` requires that terminator at the end of the input. Supply
+the same dictionary log (default 16). Raw LZMA2 carries neither the XZ
+integrity check nor prefilter or dictionary metadata. Automatic filtering
+is rejected here. Standalone .lzma files use a different header and codec.
+
+Use `XZ_Arena_Size (Encoding, Input'Length, Options, Tuning.Finder)` for the
+required scratch bytes. The result is 64-bit. Check that it fits before
+converting to an array bound. Allocate the arena off the task stack.
+Pass disjoint input, output and arena arrays to `XZ_Code_Into`. This path
+supports raw LZMA2 with `Raw => True` or XZ with all four checks.
+For XZ encoding set `Block_Bytes` to split large inputs. Size the arena
+for the largest plain block and set `Filtered => True` in the size query
+for explicit filters or automatic selection. Raw encoding needs the full
+input length. XZ decoding reads the dictionary and filters from the headers
+and accepts multiple blocks, optional sizes, padding and concatenation.
+
+`Written` counts bytes starting at `Output'First`. On failure it is zero
+and the buffers can contain partial data. Insufficient scratch or output
+space returns `Insufficient_Memory`. No address is retained between calls.
+The caller can reuse both buffers immediately.
+
+#### Prepared parallel batches
+
+Call `XZ_Prepare (Pool, Workers, Status)` once. Each `XZ_Run_Batch` job is
+an independent image. Concatenate inputs in job order. Provide disjoint
+output and arena arrays sized to the sum of Output_Capacity values and the
+sum of the corresponding `XZ_Arena_Size` results. Match the options, finder
+and automatic filter setting. Each output starts after the preceding
+capacities, including unused space. Check overall success before taking
+Written bytes from each slice. Batches reuse the tasks without heap allocation.
+Use one caller per pool. `XZ_Release` or scope exit shuts the workers down.
+
+Use `XZ_Parallel_Stream` with the prepared pool. For explicit encoder Filters
+set `Filtered => True` in the size query. A positive Blocks_Per_Stream starts
+a new stream after that many blocks when more input is available. Zero
+writes one stream.
+Allocate the arena using `XZ_Parallel_Size` with the same direction, pool
+width, block size, index cap and settings. The caller task reads and writes
+in order. Return a zero read count at EOF. Workers use disjoint slices and
+reuse them on each batch without heap allocation. Decode accepts concatenated streams
+and four-byte padding groups. A block exceeding the plain or packed staging
+capacity returns `Insufficient_Memory`. Check the final status before
+committing output. A later index or footer failure can follow delivered blocks.
+
+For parallel restart, supply a Checkpoint callback. It receives cumulative
+input and output byte counts, direction and completed stream count after
+each stream has drained. Set Continue to False to pause with `Cancelled`.
+Seek the input to Input_Bytes and the output to Output_Bytes, discarding
+any later output. The reader can have fetched part of the next stream.
+Pass the saved `XZ_Parallel_Checkpoint` as Resume with the original total
+output limit. A different prepared pool may take over. Choose a positive
+Blocks_Per_Stream to create restart points within a parallel encode.
+For a pause inside a block, supply an absolute input byte count in `Pause_At`
+and a separate `Checkpoint_Data` buffer of `XZ_Parallel_Checkpoint_Size`
+bytes. The callback receives `Partial => True` after earlier jobs drain.
+Clear Continue and keep the buffer private. Resume with the same settings,
+buffer and recorded positions. The decoder replays the saved block prefix
+internally. Choose a position in block data, outside stream headers and trailers.
+
+For prepared raw LZMA2, pass `Raw => True` and omit filters, stream
+splitting and checkpoints. Encoding resets history for each worker block
+and writes one terminator. On decode every group from one dictionary reset
+to the next must fit in a worker's plain and packed slices.
+
+For validation before delivery, `XZ_Verified_Stream` spools decoded bytes
+to a temporary file up to Max_Temporary_Bytes. No output callback runs if
+stream validation or the size limit fails. Cancellation during replay can
+leave a verified prefix with the receiver. The scratch file is closed on exit.
+
+`XZ_Verified_Into` uses caller storage without codec allocations. Provide
+a disjoint Temporary buffer large enough for all decoded bytes and an Arena
+sized by `XZ_Filter_Size (False, Block_Bytes, Max_Index_Bytes, Options,
+Early_Output => True)`. Choose Options.Dictionary_Log to cover the required
+history. The receiver runs once for nonempty verified output. Temporary
+can contain provisional bytes after a failure. Discard those bytes.
+
+#### Resumable buffers
+
+Initialize an `XZ_Filter_State` with `XZ_Filter_Start`. Use the same
+settings with `XZ_Filter_Size` to allocate a disjoint arena off the task
+stack. Pass it unchanged to every `XZ_Step` until completion. Each call
+returns counts relative to the supplied slices. Advance input by Consumed,
+process the first Written output bytes and handle the result.
+
+| Result | Next action |
+|---|---|
+| `Need_Input` | Supply more compressed or plain data |
+| `Need_Output` | Supply more output space and resubmit the unconsumed input tail |
+| `Stream_Done` | All streams ended cleanly and pending output has drained |
+| `Step_Error` | Check Status and restart before reuse |
+
+Set `Finish => True` on the final fragment and keep it set while draining.
+An empty output slice is allowed. XZ decoding stages one LZMA2 chunk at a
+time and by default withholds each decoded block until its check passes. Concatenation
+and padding are accepted. Set `Raw => True` on both sides for terminated
+raw LZMA2 with matching dictionary logs and chunk-level delivery.
+Supply external history as Preset on the first `XZ_Step` or
+`XZ_Decode_Step` only. Pass its length as Preset_Bytes to `XZ_Filter_Size`.
+For one-shot raw buffers match Preset_Bytes in `XZ_Arena_Size` to Preset
+in `XZ_Code_Into`. A reset discards the seed.
+
+For XZ decoding set `Early_Output => True` in both the size query and
+initialization to deliver chunks before the block check. These bytes are
+provisional. Discard them on failure. Set Options.Dictionary_Log to cover
+the smaller of the required dictionary and the configured block limit.
+Block, dictionary and output limits still apply. The normal mode retains a
+full block so failures can withhold it.
+
+Between successful steps, allocate `XZ_Checkpoint_Size (State)` bytes and
+call `XZ_Save_State` with the original arena. Pass the written slice to
+`XZ_Restore_State` with a separate arena sized for the same settings.
+Resume at the returned cumulative input and output positions. Snapshots
+can contain plaintext, dictionary history and probability tables. Version 2
+stores fixed-width little-endian fields and enum positions. Restoring rebuilds
+alignment and runtime pointers. Use builds with matching version 2 fields and
+compatible CryptoLib SHA-256 streaming representations. Regenerate older
+snapshots. Use trusted private storage. The CRC detects
+accidental changes. Never accept a snapshot from an untrusted source.
+
+`XZ_Build_Checkpoints` writes a private checkpoint file at decoded position
+zero and every Spacing bytes. Choose Dictionary_Log to cover the source
+dictionary. Version 3 directories compress zero-filled regions of each
+version 2 snapshot and store an offset table for direct lookup. Regenerate
+older directories. Max_Directory_Bytes limits the resulting file, including
+the offset table and footer. The file is committed only after validation.
+`XZ_Read_Saved_Range` verifies the source size and SHA-256, the footer and
+the selected snapshot CRC, then resumes from the closest preceding snapshot.
+The path overload costs one full compressed source read per request.
+Keep the source immutable and the checkpoint file private.
+
+Use `Incremental => True` for version 4 directories. Every eighth snapshot
+starts a new group. The intervening entries store changed 64-byte groups
+of the decoder state, including history and models. For remote generation
+supply Source_Read and Source_Size, and use Directory_Write for staged
+delivery after validation. Publish only after a successful return.
+
+For repeated or concurrent requests call `XZ_Open_Checkpoints` once. Pass
+empty paths for callbacks and specify the corresponding Source_Size or
+Directory_Size. The reader hashes the source once, serializes I/O and
+optionally caches the last expanded snapshot. Call `XZ_Read_Saved_Range`
+with the reader and separate output buffers. Decoders share the memory
+budget. Wait for all calls before `XZ_Close_Checkpoints` or reopening.
+
+For partial reads, save decoder checkpoints during a sequential pass. Pick
+the latest one whose output position is at or before the desired offset.
+`XZ_Read_Checkpoint` uses Read_At to resume from that compressed position
+and fills the supplied output slice at the absolute decoded offset.
+An early checkpoint can stop inside a block. Treat its output as provisional
+until the corresponding block has passed verification.
+
+The XZ encoder accepts `Filters`, `Profile` and `Single_Stream`. Set
+`Filtered => True` in the size query for explicit filters. By default each
+block has its own stream. `Padding_Bytes` must be a multiple of four.
+For an explicit XZ boundary use `End_Stream => True` in place of Finish,
+repeat while draining, then begin the next stream after `Stream_Done`.
+For managed decoding use `XZ_Decode_Step` with an `XZ_Decoder_Workspace`.
+The workspace grows as needed and can serve successive independent decodes.
+Use one workspace per active decoder. See the [example](../examples/codec_writers.adb).
+
+#### Push sessions
+
+`XZ_Start` initializes a limited `XZ_Session`. Call `XZ_Update` with
+arbitrary fragments and a synchronous output procedure, then `XZ_Finish`.
+By default the encoder emits one complete XZ stream per full block. `XZ_Flush` emits
+a pending partial block. The resulting streams can be concatenated. Finishing
+empty input emits one valid empty stream. For a single final index over
+many blocks set `Single_Stream => True` at start. After flushing or at
+another block boundary, `XZ_Set_Filters (Session, Filters)` sets the next
+chain and disables automatic selection.
+At the same boundary `XZ_Set_Tuning` changes the level, dictionary,
+search parameters and profile for subsequent blocks. Queued blocks retain
+their settings. Parallel sessions retain their workers across updates and
+stream boundaries. Pass an `Observe` callback to the XZ encoder for ordered,
+one-based block numbers and `XZ_Block_Statistics` after publication. Keep the
+callback alive throughout the session.
+
+For parallel processing, set `Workers` to 2 through 16. The session
+queues blocks across fragmented updates and calls the consumer on the
+caller task in order. Flush and finish drain partial batches. For padded
+XZ streams set `Padding_Bytes` to a multiple of four. `XZ_End_Stream` closes
+the current stream and leaves the encoder ready for another update. With a single shared index, or on decode,
+set `Spill_Threshold` to a positive record byte count to spool index batches
+to temporary files. `Max_Index_Bytes` still limits the complete index.
+`XZ_Usage` retains transfer totals, blocks, parallel batches, spilled record
+bytes and peak input/history capacity after finish.
+
+For raw LZMA2 set `Raw => True` on both sessions and agree on the dictionary
+log. Omit prefilters, single-stream framing and size fields. Finish writes
+the terminator. Raw workers can encode with an external preset and retained
+history by taking the preceding dictionary suffix for each queued block.
+The encoder publishes chunks in order with one final terminator. Parallel
+raw decode batches independent reset chunks and drains before decoding
+dependent chunks with the last worker's state. Use one decoder worker
+when supplying a preset. The default `Reset_Dictionary`
+starts independent blocks. `Reset_Models` retains dictionary history and
+reuses previously signaled properties. `Reset_Models_And_Properties` also
+retains history and resends properties on compressed block starts.
+The raw decoder delivers each chunk without an integrity check.
+Supply the same `Preset` on both raw sessions or both one-shot raw LZMA2
+calls. Only the dictionary-sized suffix seeds the initial history. The
+preset is external and has no embedded identifier or checksum. A wrong
+preset can yield incorrect output. A dictionary reset drops that history.
+
+The XZ decoder consumes one LZMA2 chunk at a time, stages the decoded
+block until its check passes and
+compares the final index and footer to the observed blocks. It accepts
+concatenation and four-byte padding. Earlier blocks may have been published
+when a later trailer fails. A decoder flush retains incomplete input.
+`Block_Bytes` defaults to 64 KiB and bounds the plain block in either
+direction for XZ. `Max_Index_Bytes` defaults to 4 MiB.
+`Max_Output_Bytes` limits cumulative output. Call `XZ_Close` to abandon
+an operation. See [the push example](../examples/codec_writers.adb).
+
+#### Inspection and recovery
+
+`XZ_Verify` and `XZ_Verify_File` decode every block and validate stream
+metadata without delivering output. Supply a 64-bit output limit and use
+`Decoded_Size` on success. A stream with no block check provides no payload
+checksum.
+
+Long-running XZ calls accept a `Progress` function on the calling task.
+It receives cumulative 64-bit input and output byte counts for the call or
+push session. Input can include read-ahead. Indexed reads count selected
+blocks and requested output. Return False for `Cancelled`. Push operations
+close the session and raise `Zlib_Error` on cancellation.
+
+After `XZ_Open_Index`, query `XZ_Stream_Count` and `XZ_Block_Count`.
+`XZ_Inspect_Block (Index, Number, Info, Status)` uses one-based block and
+stream numbers. It validates the selected header and reports zero-based file
+and plain offsets, unpadded and decoded sizes, dictionary bytes, check
+type and `Info.Filters (1 .. Info.Filter_Count)`. It does not read the
+payload. `XZ_Inspect_Stream` reports the offsets, packed size excluding
+padding, padding length, decoded size, check, first block number (zero for
+an empty stream) and block count. A closed index reports zero counts.
+
+`XZ_Recover (Input, Max_Output_Bytes, Consumer, Recovered, Status,
+Max_Block_Bytes)` scans four-byte boundaries even if the index is lost.
+It stages one candidate at a time and calls the consumer with its
+zero-based compressed offset and decoded bytes only after verifying a
+CRC32, CRC64 or SHA-256 check. By default unchecked blocks are skipped. The default
+block limit is 64 MiB. Clearing Continue stops after that block.
+`Recovered` counts delivered blocks. A successful salvage can have gaps.
+`XZ_Recover_File` scans a path with a rolling buffer and 64-bit offsets.
+Keep offsets and use the ordinary decoder when completeness matters.
+
+`XZ_Rebuild_Index` copies verified compressed blocks into a new image and
+reconstructs stream headers, indexes and footers. A change of check starts
+a new stream. `XZ_Repair_File` rescans a file, recompresses recovered data
+with CRC64 and commits staged output only after success.
+`XZ_Rebuild_Index_File` instead copies each accepted compressed block
+into its own stream with fresh metadata. Both file writers support
+`Strict => True`, which requires intact metadata and complete recovery.
+The default policy for array and file recovery skips unchecked blocks. `Reject_Unchecked` fails on them
+and `Include_Unchecked` explicitly permits data without an integrity check.
+
+For either file writer or `XZ_Recover_File`, pass `Report` to receive
+compressed spans, recovered byte offsets, sizes and reasons. An intact
+directory gives exact skipped block extents. During fallback scanning,
+damaged regions describe unclassified gaps including lost metadata.
+Check `Recovered` for the number of blocks accepted. To enumerate errors
+with a readable directory, `XZ_Verify_All` bypasses cached blocks, calls
+Report for every failed block and returns the first failure and total count.
+Set Workers for parallel verification. The optional Detail callback receives
+the same ordered failures with the failing stage, covering source reads,
+block headers, filter properties, payload, sizes, padding and integrity checks.
+
+Pass Observe to `XZ_Verify_All` or `XZ_Read_Ranges` for one ordered record
+per decoded block, including elapsed time, unpadded size, expected and produced
+bytes, stage and status. Cache hits skip decoding. Detection_Offset identifies
+the observed failure byte, including the first differing check byte.
+The Counters record and JSON include literals, new matches, repetitions
+(including short repetitions), short repetitions, matched bytes, stored
+bytes, dictionary resets, maximum backward distance and peak history.
+On success, literals plus stored and matched bytes equal the decoded size.
+
+Use `Preserve_Layout => True` with `XZ_Rebuild_Index_File` to group retained
+blocks by source stream and preserve identifiable stream padding. A damaged
+directory can leave some original boundaries unknown. When the stream header
+is damaged, non-strict recovery with layout preservation or reporting can
+reconstruct boundaries using a surviving footer and index. When both
+the stream header and index are lost, `XZ_Recover_File` with
+`Byte_Scan => True` checks block header CRCs at every byte alignment and
+tries supported integrity checks. It can recover intact checked blocks
+after insertions or deletions. The normal scan uses four-byte alignment.
+
+`XZ_Recover_Fragments` is an explicit opt-in to unchecked data from an
+indexed block. A bounded search after lost framing looks for a dictionary
+reset followed by complete chunks ending at the indexed terminator. For
+Delta streams with surviving payloads and lengths, the decoder can
+rebuild stored controls or infer a missing compressed control from the
+indexed size and following chunks. Header repair can restore the size byte,
+a flipped bit, a damaged CRC or a simple unfiltered LZMA2 header. It accepts a repair
+only after the full block check passes. For other gaps supply Known_Prefix
+from the start of the decoded block through the gap. If the necessary
+history is unavailable the dependent extent is missing.
+BCJ conversion adjusts branch origins. Instructions across gaps can be wrong.
+The consumer receives original compressed and absolute decoded offsets.
+Report receives available and missing extents in order. Confidence is
+`Verified` after a successful whole-block check, `Reconstructed` for
+unchecked output using supplied history, `Provisional` for other unchecked
+output or `Missing` for gaps. These are evidence categories.
+`XZ_JSON` returns one JSON object per fragment, recovery event or decoded
+block observation. Write one object per line for a streaming report.
+Recovered counts bytes. Even an Ok result can represent partial recovery
+and provides no block integrity guarantee.
+
+For a truncated final block, pass bytes starting at its block header to
+`XZ_Recover_Tail`. Supply output space for the declared compressed chunks'
+decoded sizes. The decoder can return a prefix from a partial chunk.
+All Written bytes are provisional, including any incomplete BCJ instruction
+at the end. No footer, index or block integrity check is required.
+
+Pass an aliased `XZ_Diagnostic` via `Diagnostic => Location'Access` to
+verification, wide decoding or batched reads. Stream and block numbers are
+one-based, with zero for unknown or metadata outside a block. Byte offsets
+are zero-based. Serial verification reports the scan position at detection.
+Selected-block reads and failed worker jobs identify the block start.
+A checksum failure cannot identify the original byte that changed.
 
 ## Binary data types
 

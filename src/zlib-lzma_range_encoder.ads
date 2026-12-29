@@ -6,7 +6,12 @@ package Zlib.LZMA_Range_Encoder is
    --  Support level: private internal implementation.
    --  Range-encoder emission helpers shared by LZMA and LZMA2 writers.
 
+   subtype Chunk_Buffer is Byte_Array (1 .. 65_536);
    type Encoder is record
+      --  XZ borrows a fixed buffer. Count excess bytes so the caller can
+      --  switch to stored chunks without growing the buffer.
+      Buffer : access Chunk_Buffer := null;
+      Used : Natural := 0;
       Low        : Interfaces.Unsigned_64 := 0;
       Range_Code : Interfaces.Unsigned_32 := Interfaces.Unsigned_32'Last;
       Cache      : Interfaces.Unsigned_32 := 0;

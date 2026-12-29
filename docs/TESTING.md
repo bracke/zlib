@@ -191,7 +191,7 @@ stream larger than the 32 KiB Deflate history window to catch behavior changes
 from internal optimization work. These tests must not assert wall-clock timing.
 
 Optional benchmark executables live under `tools/` and are built with
-`alr exec -- gprbuild -P tools/tools.gpr`; they are for local smoke measurements only.
+`(cd tools && alr build)`; they are for local smoke measurements only.
 
 ## Conformance suites
 
@@ -254,8 +254,8 @@ Run the full test executable with:
 The public examples and tools must compile, and the smoke test must exercise both zlib and gzip streaming compression output:
 
 ```sh
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
@@ -383,8 +383,8 @@ Standard test command:
 Release verification also builds examples and tools and runs the smoke tests:
 
 ```sh
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
@@ -536,7 +536,7 @@ targets fail CI. The suite also replays the small ASCII-hex fixtures under
 
 Heavy fuzzing remains manual and tool-driven. `tools/bin/check_all` only runs
 short deterministic smoke passes after the ordinary build, test, example, and
-Ada smoke-test checklist has already passed. Use `alr exec -- gprbuild -P tools/tools.gpr`
+Ada smoke-test checklist has already passed. Use `(cd tools && alr build)`
 to build the `tools/fuzz/` drivers for manual hardening passes, including
 `fuzz_compress_levels`, `fuzz_mutation`, `fuzz_flush`, `fuzz_lifecycle`, and
 `fuzz_tiny_buffers`.
@@ -630,7 +630,8 @@ silicon job and optional big-endian and 32-bit jobs compare release
 throughput at levels 6, 10, 11 and 12. Each decoder reads both encoders’
 frames and checks all output bytes.
 On Linux x86-64, use `ZLIB_ZSTD_PORTABLE=true` to compile those paths
-without the x86-specific implementations. This still uses the host ABI.
+without the x86-specific implementations. This also selects the portable XZ
+match comparison and CRC paths. The build still uses the host ABI.
 
 ```sh
 (cd tests && ZLIB_ZSTD_PORTABLE=true alr exec -- gprbuild -P tests.gpr --subdirs=portable && ./bin/portable/tests)
@@ -668,7 +669,15 @@ a 1 MiB dictionary and 96 KiB blocks. Stock XZ also decodes a repeated
 64 KiB input segment to exercise history across LZMA2 chunks.
 The AUnit XZ cases cover all nine levels, workspace growth, repeated file
 index reads, cross-stream ranges, cancellation, memory budgets, exact
-limits, corrupt blocks and damaged indexes. See [XZ errors](ERRORS.md#xz-decoding-and-indexed-reads).
+limits, corrupt blocks and damaged indexes. They also cover single-index
+push sessions, raw chunks, filtered arenas, verification, progress cancellation
+and file recovery across multiple reads. The tests exercise fragmented
+input with three-byte output slices, zero-capacity backpressure, cached
+overlaps, block diagnostics, raw resets, index spilling and repair.
+Additional cases exercise fragmented worker batches, explicit padding,
+raw steps, short remote reads, borrowed tables, LRU prefetch, sidecar
+validation, multiple block errors and strict staged repair.
+The external script checks an extreme profile with a 96 KiB dictionary. See [XZ errors](ERRORS.md#xz-decoding-and-indexed-reads).
 The program checks XZ filters in both directions with zero and nonzero branch offsets, decodes
 LZMA-alone with a 4 KiB dictionary and compares extracted bytes for each
 supported ZIP method. Stock 7-Zip supplies Stored, Deflate, Deflate64, BZip2,
@@ -756,7 +765,38 @@ injects Storage_Error during delivery.
 Run `./tools/bin/fuzz_xz 1000 76` to compare serial and indexed decoding,
 including concatenated streams, mutations, exact ranges and truncation.
 The aggregate checker runs 64 iterations. The reference script checks
-native levels 1, 3, 7, 8 and 9 with the stock XZ decoder.
+native levels 1, 3, 7, 8 and 9 with the stock XZ decoder. It also checks
+a tuned binary-tree stream with a 32 MiB dictionary and exchanges raw LZMA2
+with XZ Utils in both directions. XZ regressions cover trusted local and remote reloads,
+shared reads during prefetch, ordered failure stages, reset recovery, stream layout,
+raw presets, checkpoint relocation and filtered early output with SHA-256.
+The XZ streaming test checks measured tuning, parallel chunks inside a
+single block, filtered worker streams, preset arenas, verified replay,
+saved ranges, disk indexes, prefetch cancellation, same-size source changes,
+header reconstruction, filtered resynchronization and detection offsets.
+Additional cases cover exhaustive filter trials, online retuning, independent
+raw workers, stream-boundary restart, source fingerprints, direct remote
+sidecars, missing stream metadata, Delta reconstruction and JSON records.
+The XZ tests exercise a 1 GiB dictionary property on a small block,
+adaptive worker growth, parallel preset history, raw prepared workers,
+mid-block restart in both directions and corrupt checkpoint rejection.
+They also cover concurrent short-read remote requests across incremental
+anchors, lazy page CRC failures, lost compressed controls, damaged header
+sizes, truncated compressed and stored chunks and decoder byte totals.
+The suite also covers one-byte fragments, flush and finish, caller buffers,
+block inspection and recovery after corrupting a block check.
+
+The GNAT 15.2 development and release builds on Linux x86-64 each wrote
+and read the other build's checkpoint directory. With 235,002 bytes cycling
+through values 0–250, XZ Utils 5.4.5, SHA-256, Delta distance four, a 64 KiB
+dictionary and 72,000-byte spacing, both files were byte-identical.
+The sparse directory occupied 1,617,148 bytes, compared with 17,828,372
+for the previous fixed-width directory. Sizes depend on the input.
+
+A separate scale check used one million zero bytes compressed by
+`xz -0 --block-size=1`. The release build created a disk index, saved a
+40,000,096-byte version 4 sidecar and reopened it under a 2,000,000-byte
+index budget. The last four decoded bytes matched before and after reopening.
 
 Run `XZ_MATRIX=1 sh tools/check_codec_interop.sh` to test every ordered sequence
 of zero to three prefilters, including repetitions, followed by LZMA2.
@@ -766,6 +806,39 @@ default filter properties for this sweep. With RISC-V support the sweep covers
 585 orders. The native tests still exercise RISC-V.
 
 See also [TAR integration](../tar_streams/README.md).
+
+## Release source archive
+
+Start in a clean source checkout on Linux with GNU tar, GNU coreutils, gzip
+and the GNAT 15 Alire toolchain. The verification step uses the sibling
+`../cryptolib` checkout. It needs AUnit from the configured Alire index.
+
+```sh
+sh tools/package_release.sh
+(cd obj/packages && sha256sum -c SHA256SUMS)
+sh tools/check_release_package.sh
+```
+
+Both scripts take an optional output directory. The default `obj/packages`
+is separate from earlier validation snapshots. The builder reads the stable
+version from `alire.release.toml`, installs it as the pin-free root `alire.toml`
+and writes `zlib-<version>.tar.gz` and `SHA256SUMS`. It includes sources,
+examples, tests, fixtures, tools, adapters and guides from the working tree.
+Use a clean checkout because matching untracked source files are included.
+The builder normalizes entry order, timestamps, modes and ownership and
+omits the original name and timestamp from the gzip header.
+
+The verifier rebuilds in a temporary directory, compares both files byte for
+byte, checks SHA-256, extracts the archive and checks for local build state.
+It runs the packaged tests and a fresh consumer with temporary local pins.
+The root release manifest stays unchanged. After publication, also run the
+index-only consumer check below.
+
+The [release workflow](../.github/workflows/release.yml) accepts manual runs
+and tags matching `v*`. A tag must match the manifest version exactly, for
+example `v0.1.0`. After verification the workflow uploads the archive and
+checksum together as a GitHub Actions artifact named `zlib-source-<commit>`.
+Creating a GitHub release and submitting to Alire remain manual steps.
 
 ## Release consumer and regression checks
 

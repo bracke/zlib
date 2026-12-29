@@ -8,9 +8,21 @@ procedure XZ_Wide_Stream
    Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last;
    History : access Byte_Array := null;
    Expected : Interfaces.Unsigned_64 := 0; Check_Id : Byte := 0;
-   Workers : Compression_Workers := 1; Cancel : access function return Boolean := null)
+   Workers : Compression_Workers := 1; Cancel : access function return Boolean := null;
+      Progress : access function (Input_Bytes, Output_Bytes : Interfaces.Unsigned_64)
+        return Boolean := null;
+      Max_Dictionary_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Diagnostic : access XZ_Diagnostic := null;
+      Failure_Stage : access XZ_Failure_Stage := null;
+      Counters : access XZ_Decode_Counters := null)
 is
    Bad_Header, Truncated, Unsupported, Bad_Check, Over_Budget, Stopped : exception;
+   procedure At_Stage (Value : XZ_Failure_Stage) is
+   begin
+      if Failure_Stage /= null then
+         Failure_Stage.all := Value;
+      end if;
+   end At_Stage;
    Chunk : Byte_Array (1 .. 4_096);
    Pos : Natural := 1;
    Last : Natural := 0;
@@ -21,6 +33,8 @@ is
       Raw : Byte_Vectors.Vector;
       Plain : Heap_Bytes.Holder;
       Size, Unpadded : U64;
+      Location : XZ_Diagnostic;
+      Failed : Boolean := False;
       Check : Byte;
    end record;
    Batch : array (1 .. (if Workers = 1 then 0 else Workers)) of Job;
@@ -31,9 +45,34 @@ is
                 2 * U64'Min (U64 (Natural'Last), U64'Min (Max_Output_Bytes, Max_Block_Bytes)));
    Interrupted : exception;
 
+   Received : U64 := 0;
+   Number : Natural := 0;
+   Worker_Error : Boolean := False;
+   Rewind : U64 := 1;
+   procedure Compare_Check (Value : U64; Data : Byte_Array) is
+   begin
+      for I in 0 .. Data'Length - 1 loop
+         if Byte (Interfaces.Shift_Right (Value, 8 * I) and 255) /= Data (Data'First + I) then
+            Rewind := U64 (Data'Length - I);
+            raise Bad_Check;
+         end if;
+      end loop;
+   end Compare_Check;
+   procedure Mark is
+   begin
+      if Diagnostic /= null and then not Worker_Error then
+         Diagnostic.File_Offset := Received - U64 (Natural'Max (0, Last - Pos + 1));
+         if Failure_Stage /= null and then Status /= Ok then
+            Diagnostic.File_Offset := Diagnostic.File_Offset - U64'Min (Diagnostic.File_Offset, Rewind);
+         end if;
+         Diagnostic.Plain_Offset := Decoded_Size;
+      end if;
+   end Mark;
    procedure Poll is
    begin
-      if Cancel /= null and then Cancel.all then
+      if (Cancel /= null and then Cancel.all)
+        or else (Progress /= null and then not Progress (Received, Decoded_Size))
+      then
          raise Interrupted;
       end if;
    end Poll;
@@ -66,6 +105,7 @@ is
          if Result = Ok and then (Size /= Item.Size or else U64 (Used) /= Size) then
             Result := Invalid_Header;
          end if;
+         Item.Failed := Result /= Ok;
       end Decode;
    begin
       if Filled = 0 then
@@ -73,6 +113,15 @@ is
       end if;
       Poll;
       Parallel_Jobs.Run (Filled, Decode'Access, Local);
+      if Local /= Ok and then Diagnostic /= null then
+         for J in 1 .. Filled loop
+            if Batch (J).Failed then
+               Diagnostic.all := Batch (J).Location;
+               Worker_Error := True;
+               exit;
+            end if;
+         end loop;
+      end if;
       case Local is
          when Ok => null;
          when Insufficient_Memory => raise Over_Budget;
@@ -109,6 +158,7 @@ is
       if Pos > Last then
          Poll;
          Read (Chunk, Last);
+         Received := Received + U64 (Last);
          if Last > Chunk'Length then
             raise Bad_Header;
          end if;
@@ -131,6 +181,23 @@ is
       Pos := Pos + 1;
       return Chunk (Pos - 1);
    end Get;
+
+   --  Only the serial decoder consumes payloads here. The parallel
+   --  scanner captures its own copy while determining block boundaries.
+   procedure Read_Payload (Data : out Byte_Array) is
+      First : Positive := Data'First;
+      N : Positive;
+   begin
+      while First <= Data'Last loop
+         if not Available then
+            raise Truncated;
+         end if;
+         N := Positive'Min (Last - Pos + 1, Data'Last - First + 1);
+         Data (First .. First + N - 1) := Chunk (Pos .. Pos + N - 1);
+         Pos := Pos + N;
+         First := First + N;
+      end loop;
+   end Read_Payload;
 
    procedure Fill (Data : out Byte_Array) is
    begin
@@ -178,9 +245,8 @@ is
       procedure Block (Code : Byte) is
          Header_Size : constant Natural := Natural (Code) * 4;
          Header : Byte_Array (1 .. Header_Size);
-         Cursor : Natural := 3;
          Packed : Interfaces.Unsigned_64 := 0;
-         CRC32 : CryptoLib.Checksums.CRC32_State;
+         CRC32 : Interfaces.Unsigned_32 := 0;
          CRC64 : Interfaces.Unsigned_64 := 0;
          SHA : CryptoLib.Hashes.SHA256_Context;
          type Stage is record
@@ -204,25 +270,13 @@ is
          Legacy : Boolean := False;
          Window : Natural := Natural'Last;
 
-         function Field return Interfaces.Unsigned_64 is
-            Value : Interfaces.Unsigned_64;
-         begin
-            if not Read_VLI (Header, Cursor, Header_Size, Value) then
-               raise Bad_Header;
-            end if;
-            return Value;
-         end Field;
-
          procedure Emit (Data : Byte_Array) is
          begin
             if Data'Length = 0 then
                return;
             end if;
             case Check_Size is
-               when 4 =>
-                  for B of Data loop
-                     CryptoLib.Checksums.CRC32_Update (CRC32, Stream_Element (B));
-                  end loop;
+               when 4 => CRC32 := Compute_XZ_CRC32 (Data, CRC32);
                when 8 => CRC64 := Compute_XZ_CRC64 (Data, CRC64);
                when 32 =>
                   declare
@@ -322,6 +376,7 @@ is
             Packed := U64 (Raw.Length) - Start;
          end Scan_Chunks;
       begin
+         At_Stage (XZ_Block_Header);
          Header (1) := Code;
          Fill (Header (2 .. Header'Last));
          Fill (Word);
@@ -335,61 +390,29 @@ is
             end if;
             Count := 0;
          else
-            if Compute_CRC32 (Header) /= U32_LE_At (Word, 1) then
-               raise Bad_Check;
-            end if;
-            if (Header (2) and 16#3C#) /= 0 then
-               raise Bad_Header;
-            end if;
-            Count := Natural (Header (2) and 3);
-            if (Header (2) and 64) /= 0 then
-               Declared_Packed := Field;
-            end if;
-            if (Header (2) and 128) /= 0 then
-               Declared_Plain := Field;
-            end if;
-            for I in 1 .. Count loop
-               declare
-                  Id : constant Interfaces.Unsigned_64 := Field;
-                  Length : constant Interfaces.Unsigned_64 := Field;
-               begin
-                  if Id = 3 and then Length = 1 and then Cursor <= Header_Size then
-                     Filters (I) := (XZ_Delta, Natural (Header (Cursor)) + 1, 0);
-                     Cursor := Cursor + 1;
-                  elsif Id in 4 .. 11 and then Length in 0 | 4 then
-                     Filters (I) := (XZ_Filter_Kind'Val (Natural (Id) - 3), 1, 0);
-                     if Length = 4 then
-                        if Cursor + 3 > Header_Size then
-                           raise Bad_Header;
-                        end if;
-                        Filters (I).Start_Offset := U32_LE_At (Header, Cursor);
-                        if not Valid_XZ_Offset (Filters (I)) then
-                           raise Unsupported;
-                        end if;
-                        Cursor := Cursor + 4;
-                     end if;
-                  else
-                     raise Unsupported;
-                  end if;
-               end;
-            end loop;
-            if Field /= 16#21# or else Field /= 1 or else Cursor > Header_Size or else Header (Cursor) > 40 then
-               raise Unsupported;
-            end if;
+            Compare_Check (U64 (Compute_CRC32 (Header)), Word);
             declare
-               Prop : constant Natural := Natural (Header (Cursor));
+               Info : XZ_Block_Metadata;
             begin
-               if Prop < 38 then
-                  Window := (2 + Prop mod 2) * 2 ** (11 + Prop / 2);
+               At_Stage (XZ_Filter_Properties);
+               Parse_XZ_Header (Header, Info, Declared_Packed, Declared_Plain, Local);
+               case Local is
+                  when Ok => null;
+                  when Unsupported_Method => raise Unsupported;
+                  when others => raise Bad_Header;
+               end case;
+               Count := Info.Filter_Count;
+               Filters := Info.Filters;
+               if Info.Dictionary_Bytes > Max_Dictionary_Bytes then
+                  raise Over_Budget;
                end if;
+               Window := Natural (U64'Min (Info.Dictionary_Bytes, U64 (Natural'Last)));
             end;
-            for I in Cursor + 1 .. Header_Size loop
-               if Header (I) /= 0 then
-                  raise Bad_Header;
-               end if;
-            end loop;
          end if;
 
+         if Legacy and then U64 (Window) > Max_Dictionary_Bytes then
+            raise Over_Budget;
+         end if;
          if Declared_Plain /= Interfaces.Unsigned_64'Last
            and then Declared_Plain > Interfaces.Unsigned_64'Min (Remaining, Max_Block_Bytes)
          then
@@ -397,14 +420,14 @@ is
          end if;
          --  Every block requires at least two one-byte VLIs.
          Check_Index_Space (Blocks + 1, 2);
-         CryptoLib.Checksums.CRC32_Reset (CRC32);
+         At_Stage (XZ_Payload);
          CryptoLib.Hashes.Initialize_SHA256 (SHA);
          if Workers > 1 then
             Scan_Chunks;
          else
             LZMA2_Decoder.Decode_Stream
               (Get'Access, Write'Access, Interfaces.Unsigned_64'Min (Remaining, Max_Block_Bytes),
-               Window, Packed, Size, Local, History);
+               Window, Packed, Size, Local, History, Read_Payload'Access, Counters);
             case Local is
                when Ok => null;
                when Insufficient_Memory => raise Over_Budget;
@@ -412,6 +435,7 @@ is
                when others => raise Unsupported;
             end case;
          end if;
+         At_Stage (XZ_Sizes);
          if (Declared_Packed /= Interfaces.Unsigned_64'Last
              and then Declared_Packed /= Packed)
            or else (Declared_Plain /= Interfaces.Unsigned_64'Last
@@ -422,11 +446,13 @@ is
          if Legacy then
             Fill (Check);
          end if;
+         At_Stage (XZ_Padding);
          for I in 1 .. (4 - Natural (Packed mod 4)) mod 4 loop
             if Get /= 0 then
                raise Bad_Header;
             end if;
          end loop;
+         At_Stage (XZ_Integrity);
          if not Legacy then
             Fill (Check);
          end if;
@@ -457,16 +483,17 @@ is
          end;
          Blocks := Blocks + 1;
          Feed (Count, [], True);
-         if (Check_Size = 4 and then CryptoLib.Checksums.CRC32_Value (CRC32) /= U32_LE_At (Check, 1))
-           or else (Check_Size = 8 and then CRC64 /= U64_LE_At (Check, 1))
-         then
-            raise Bad_Check;
+         if Check_Size = 4 then
+            Compare_Check (U64 (CRC32), Check);
+         elsif Check_Size = 8 then
+            Compare_Check (CRC64, Check);
          elsif Check_Size = 32 then
             declare
                Digest : constant CryptoLib.Hashes.SHA256_Digest := CryptoLib.Hashes.Finalize (SHA);
             begin
                for I in Digest'Range loop
                   if Byte (Digest (I)) /= Check (I) then
+                     Rewind := U64 (Check'Last - I + 1);
                      raise Bad_Check;
                   end if;
                end loop;
@@ -522,13 +549,25 @@ is
                return;
             end if;
             exit when Code = 0;
+            if Diagnostic /= null then
+               Number := Number + 1;
+               Diagnostic.Block_Number := Number;
+            end if;
             if Workers > 1 then
+               Batch (Filled + 1).Failed := False;
+               if Diagnostic /= null then
+                  Batch (Filled + 1).Location :=
+                    (Diagnostic.Stream_Number, Number, Received - U64 (Last - Pos + 2), Max_Output_Bytes - Remaining);
+               end if;
                Batch (Filled + 1).Raw.Append (Code);
                Capturing := True;
             end if;
             Block (Code);
          end;
       end loop;
+      if Diagnostic /= null then
+         Diagnostic.Block_Number := 0;
+      end if;
       --  Match canonical VLI records against the observed block boundaries.
       Check_Index_Space (Blocks, 0);
       CryptoLib.Checksums.CRC32_Reset (Index_CRC);
@@ -565,7 +604,13 @@ is
    end Stream;
 begin
    Decoded_Size := 0;
+   if Diagnostic /= null then
+      Diagnostic.all := (others => <>);
+   end if;
    loop
+      if Diagnostic /= null then
+         Diagnostic.Stream_Number := Diagnostic.Stream_Number + 1;
+      end if;
       Stream;
       exit when Expected > 0;
       while Available and then Chunk (Pos) = 0 loop
@@ -574,13 +619,15 @@ begin
       exit when Pos > Last;
    end loop;
    Flush;
+   Poll;
    Status := Ok;
+   Mark;
 exception
-   when Interrupted => Status := Cancelled;
-   when Stopped => Status := Ok;
-   when Bad_Header | Constraint_Error => Status := Invalid_Header;
-   when Bad_Check => Status := Invalid_Checksum;
-   when Unsupported => Status := Unsupported_Method;
-   when Truncated => Status := Unexpected_End_Of_Input;
-   when Over_Budget | Storage_Error => Status := Insufficient_Memory;
+   when Interrupted => Status := Cancelled; Mark;
+   when Stopped => Status := Ok; Mark;
+   when Bad_Header | Constraint_Error => Status := Invalid_Header; Mark;
+   when Bad_Check => Status := Invalid_Checksum; Mark;
+   when Unsupported => Status := Unsupported_Method; Mark;
+   when Truncated => Status := Unexpected_End_Of_Input; Mark;
+   when Over_Budget | Storage_Error => Status := Insufficient_Memory; Mark;
 end XZ_Wide_Stream;

@@ -45,6 +45,31 @@ stock 7z hedges the same way.
 
 ## XZ decoding and indexed reads
 
+XZ push sessions raise `Status_Error` for lifecycle misuse and `Zlib_Error`
+for malformed data, cancellation or exceeded limits. A failed update, flush or finish
+closes the session and propagates callback exceptions. Earlier verified
+blocks can already have reached the callback. Repeated close is safe.
+The resumable buffer API returns `Step_Error` and a status on data or limit
+failures. Restart the filter after an error. Replacing the arena midstream
+raises `Status_Error`. For diagnostic offsets see [inspection](API.md#inspection-and-recovery).
+Failed file repair and index rebuilding discard staged output. Strict mode
+requires complete recovery. `Reject_Unchecked` returns `Unsupported_Method`
+for unchecked blocks. `XZ_Verify_All` returns the first error after reporting
+each failed block. Remote reads that return zero signal `Input_File_Error`.
+`XZ_Recover` and `XZ_Recover_File` return `Invalid_Header` if no eligible block was recovered
+and `Insufficient_Memory` for a block over budget. Check `Recovered` even
+on failure. `XZ_Code_Into` returns zero written bytes on failure.
+`XZ_Step` can report bytes from earlier verified blocks before a later failure.
+Early_Output also exposes provisional bytes from the failing block. Discard them.
+A damaged checkpoint or v2–v5 sidecar CRC returns `Invalid_Checksum`. Trusted
+loading requires a matching immutable source. A valid CRC cannot establish identity.
+A checkpoint directory or v3–v5 sidecar source fingerprint mismatch returns `Invalid_Checksum` on default loading.
+A version 5 block page can fail on first use after a successful open.
+A shared checkpoint reader returns `Insufficient_Memory` when concurrent
+decoders exhaust the configured budget. `XZ_Recover_Tail` returns provisional
+bytes even on success. `XZ_Recover_Fragments` can deliver unchecked bytes. Inspect reported gaps even
+on success. When automatic Delta repair fails, supply Known_Prefix through the gap. Clearing Continue returns `Cancelled`.
+
 Check `Status` even when the result is empty. Failed indexed reads return
 an empty array, and a zero-length range at the decoded end of file returns
 an empty array with `Ok`. Offsets are zero-based.
@@ -57,9 +82,9 @@ an empty array with `Ok`. Offsets are zero-based.
 | `Unexpected_End_Of_Input` | A callback source ended while the decoder still needed bytes. |
 | `Input_File_Error` | The indexed reader could not open or read the file. |
 | `Insufficient_Memory` | A size limit or the combined workspace budget was exceeded, or allocation failed. |
-| `Cancelled` | The caller's `Cancel` predicate returned True. |
+| `Cancelled` | The caller returned True from `Cancel` or False from `Progress`. |
 
-`XZ_Open_Index` releases the previous index before opening a file. A failed
+`XZ_Open_Index` releases the previous index before opening a file or snapshot. A failed
 open leaves the index closed. Cancelling `XZ_Read_Indexed` leaves the open
 index reusable. A running batch finishes before cancellation returns.
 Range reads verify the stream metadata and decode each overlapping block

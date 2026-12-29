@@ -22,7 +22,11 @@ procedure Fuzz_XZ is
       N : constant Natural := (if Step = 1 then 0 else Draw (Data'Length + 1));
       Plain : Byte_Array renames Data (1 .. N);
       Status : Status_Code;
-      Options : constant XZ_Options := (1 + Step mod 9, 12 + Step mod 13);
+      Options : constant XZ_Options := (1 + Step mod 9, 12 + Step mod 19);
+      Tuning : constant XZ_Tuning :=
+        (LC => Step mod 5, LP => 4 - Step mod 5, PB => Step / 5 mod 5,
+         Finder => XZ_Match_Finder'Val ((Step / 7) mod (XZ_Match_Finder'Pos (XZ_Match_Finder'Last) + 1)),
+         Auto_Filter => Step mod 3 = 0, others => <>);
       Alphabet : constant Positive := 2 ** (1 + Draw (8));
 
       procedure Compare (Image : Byte_Array; Valid : Boolean) is
@@ -41,7 +45,10 @@ procedure Fuzz_XZ is
          B := Byte (Draw (Alphabet));
       end loop;
       declare
-         Part : constant Byte_Array := XZ_LZMA2 (Plain, Work, Status, Options);
+         Part : constant Byte_Array := XZ_LZMA2 (Plain, Work, Status, Options, Tuning => Tuning,
+                                                  Store_Sizes => Step mod 2 = 0,
+                                                  Profile => (Dictionary_Bytes => (if Step mod 5 = 0 then 6_144 else 0),
+                                                              Adaptive_Properties => Step mod 11 = 0, others => <>));
          Image : Byte_Array := Part & Part;
          Offset : constant Natural := Draw (2 * N + 1);
          Length : constant Natural := Draw (2 * N - Offset + 1);

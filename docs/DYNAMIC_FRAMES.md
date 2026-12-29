@@ -1,7 +1,7 @@
 # Dynamic frames
 
-The [current survey](STACK_USAGE.md#compiler-survey) has 78 dynamic
-frames without a compiler bound. The optimized-site check located 34
+The [current survey](STACK_USAGE.md#compiler-survey) has 82 dynamic
+frames without a compiler bound. The optimized-site check located 36
 allocation expressions in records with no named dynamic objects.
 The 7z entry reader has a 3,312-byte reported frame plus a salt
 array limited to 16 bytes. The shared layout and coder readers each use
@@ -9,11 +9,21 @@ array limited to 16 bytes. The shared layout and coder readers each use
 LZMA-alone writer uses 208 static bytes. Its dictionary and probability
 tables are heap-owned. Frame sizes exclude callees.
 
-The XZ callback decoder has a 5,008-byte frame plus up to 16 job
+The XZ callback decoder has a 4,896-byte frame plus up to 16 job
 descriptors. Compressed and decoded payloads are heap-owned. Its workers
 decode one block with the serial path and cannot launch another batch.
-The index scanner has an 8,448-byte static frame including its 8 KiB page.
-The indexed read and encoder frames are bounded at 624 and 1,568 bytes.
+The index scanner has an 8,592-byte static frame including its 8 KiB page.
+The indexed read and encoder loop frames are bounded at 816 and 1,200 bytes.
+The outer encoder uses 544 static bytes. The arena codec uses 608 static bytes.
+The push loop uses 240 static bytes with queued jobs in the heap-owned session.
+Trailer comparison uses a fixed 4 KiB page in the bounded 4,304-byte decoder frame.
+The verified range visitor has a 1,008-byte frame plus at most 16 jobs.
+Each job holds a pointer to its verified output.
+The caller-buffer verifier has an 8,752-byte bounded frame, including an
+8 KiB input page. Checkpoint creation uses a bounded 17,872-byte frame
+and a 4,224-byte save helper. Saved reads use a bounded 4,992-byte frame
+and an 8,416-byte source fingerprint helper. Both keep snapshot and
+decoder arenas on the heap.
 
 Six records from the earlier review appeared with
 the callback codecs and parallel archive writers.

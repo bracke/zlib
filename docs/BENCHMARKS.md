@@ -9,9 +9,200 @@ comparisons can separate deterministic output size from timing variance.
 
 ## XZ encoder and indexed decoder
 
+`XZ_Optimize` times trial encodes on up to 64 KiB. Record the sample,
+throughput target, workspace budget and selected chain when comparing runs.
+Include Exhaustive, Trial_Interval and Trial_Budget when timing a push
+session with Target_Rate. Report wall time including trial encodes. The
+feedback loop measures worker time separately. For single-block scaling
+vary Workers and distinguish the first call from workspace reuse. Linux ARM64
+uses NEON match comparison and checks hardware CRC32 availability at runtime.
+Set `ZLIB_ZSTD_PORTABLE=true` when building a scalar comparison.
+
 The XZ encoder tracks four repeat distances and carries dictionary history
 across LZMA2 chunks. Levels 7–9 use a bounded price-based parser. The default
 keeps 64 KiB of history and uses level 3. The 7z writer retains its own parser.
+
+### XZ range decoding, match comparison and checksums
+
+On Linux x86-64 the build selects a match comparison at runtime from the
+baseline, AVX2 and AVX-512 variants. CRC32 and CRC64 use carryless
+multiplication on processors with PCLMULQDQ for inputs of at least 128 bytes.
+Other builds use the portable code. The comparison below also includes the
+specialized LZMA2 range decoder. It measures the combined effect.
+
+The baseline was the local release build immediately before these changes.
+Both builds used GNAT 15.2 on Linux x86-64. The paired file benchmark on CPU 2
+used level 3, a 64 KiB dictionary, one worker and five alternating runs per
+build. Values are median MiB/s including process startup and I/O. Both decoders
+read identical streams. All three encoded files were byte-identical.
+The inputs match the Ada, guides and tool files in the paired copying
+benchmark below. Use its commands with the saved baseline and these same files.
+
+| Input | Plain bytes | XZ bytes | Earlier encode | Current encode | Earlier decode | Current decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Ada | 2,345,936 | 450,136 | 10.721 | 12.397 | 17.602 | 19.968 |
+| Guides | 643,188 | 223,652 | 6.210 | 7.346 | 9.512 | 10.489 |
+| Tool | 10,292,608 | 3,687,508 | 5.822 | 6.736 | 10.909 | 12.737 |
+
+Encoding was faster in 3 of 3 cases and decoding in 3 of 3. The host was
+busy. An earlier five-run pass also favored the new code in 3 of 3 cases
+in each direction, but executable decoding measured 9.478 and 9.615 MiB/s.
+Treat the size of the speedup as noisy.
+
+For a separate size comparison, the binary-tree mode on the first 256 KiB
+of the Ada input changed level 7 from 46,712 to 46,700 bytes. Levels 8 and
+9 stayed at 46,092 and 45,768 bytes. Stock XZ decoded all three outputs.
+These are single encodes for size only.
+
+### XZ levels against XZ Utils
+
+GNAT 15.2 release on Linux x86-64, CPU 2. Each row compares the same
+numeric level on the first 256 KiB of the concatenated Ada bodies. The
+native encoder uses a 64 KiB dictionary, hash chains and CRC32. XZ Utils
+5.4.5 uses its stock single-thread preset. The two encoders have different
+search settings and dictionary sizes. Ratios are encoded bytes divided by
+input bytes. Throughput is plain MiB/s, the median of five processes per
+direction with alternating order, startup and file I/O included. Each
+decoder reads its own encoder's file. The first run also cross-decodes
+each file and checks the result.
+
+| Level | Ada bytes | xz bytes | Ada ratio | xz ratio | Ada encode | xz encode | Ada decode | xz decode |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 73,048 | 49,824 | 27.87% | 19.01% | 21.543 | 15.443 | 24.547 | 44.646 |
+| 2 | 61,372 | 47,828 | 23.41% | 18.24% | 20.856 | 12.116 | 25.671 | 50.554 |
+| 3 | 57,508 | 46,976 | 21.94% | 17.92% | 18.637 | 4.537 | 20.845 | 20.945 |
+| 4 | 53,028 | 46,084 | 20.23% | 17.58% | 5.852 | 1.733 | 10.237 | 15.106 |
+| 5 | 51,396 | 43,072 | 19.61% | 16.43% | 5.277 | 1.105 | 10.036 | 14.988 |
+| 6 | 50,220 | 42,204 | 19.16% | 16.10% | 4.701 | 0.960 | 10.904 | 19.225 |
+| 7 | 50,132 | 42,204 | 19.12% | 16.10% | 0.502 | 0.836 | 10.038 | 19.056 |
+| 8 | 48,732 | 42,204 | 18.59% | 16.10% | 0.443 | 0.853 | 10.894 | 15.311 |
+| 9 | 47,968 | 42,204 | 18.30% | 16.10% | 0.334 | 0.858 | 10.507 | 17.462 |
+
+Ada encoded faster in 6 of 9 cases, decoded faster in 0 of 9 and produced
+a smaller file in 0 of 9. These short runs were noisy on a busy host.
+Use larger representative files to choose a level for an application.
+The x86-64 release binary used 128-bit vector XOR for long match comparisons
+and for mixing CRC32 and CRC64 before slicing by 16.
+
+```sh
+(cd tools && alr build --profiles='*=release' -- codec_interop_check.adb)
+export LC_ALL=C
+unset XZ_BASELINE
+cat src/*.adb | head -c 262144 > /tmp/xz-ada-sample
+for level in 1 2 3 4 5 6 7 8 9; do
+    XZ_BENCH_LEVEL=$level XZ_BENCH_RUNS=5 taskset -c 2 perl tools/compare_xz.pl /tmp/xz-ada-sample
+done
+```
+
+### Full-chunk parsing
+
+One size-only run of the GNAT 15.2 release tool on the same 256 KiB Ada
+sample produced 47,968 bytes with `--xz-encode`, 45,768 with `--xz-tree`
+and 45,712 with `--xz-extreme`. Each command used level 9 and one worker.
+The first two used a 64 KiB dictionary and CRC32. Extreme used a 96 KiB
+dictionary, adaptive properties, CRC64 and both optional header sizes.
+These results compare the combined settings. XZ Utils 5.4.5 decoded all
+three to the original bytes. No timings were recorded.
+
+### Pricing shorter matches
+
+After retaining multiple match candidates, binary-tree output shrank in
+3 of 3 cases compared with the earlier tree sizes below. Against the default
+chain it produced smaller files in 3 of 3 and encoded faster in 1 of 3.
+The same 256 KiB Ada sample, 64 KiB dictionary, CRC32 and GNAT 15.2 release
+build were used throughout. Each row gives the median and range from five
+alternating single-worker file runs on CPU 2. Timings on this busy host
+overlapped. Stock XZ decoded each file and its output matched the input.
+Decoding was untimed.
+
+| Level | Tree bytes | Chain encode MiB/s | Tree encode MiB/s |
+|---|---:|---:|---:|
+| 7 | 46,712 | 0.458 (0.351–0.532) | 0.336 (0.282–0.338) |
+| 8 | 46,092 | 0.382 (0.311–0.405) | 0.323 (0.236–0.347) |
+| 9 | 45,768 | 0.302 (0.293–0.524) | 0.336 (0.315–0.516) |
+
+### Binary-tree search and extended lookahead
+
+On the first 256 KiB of the Ada input described below, tree search reduced
+size in 3 of 3 cases. Encoding was faster in 1 of 3. Use the same release
+`codec_interop_check` executable with `--xz-encode` for hash chains and
+`--xz-tree` for binary trees, followed by input path, fresh output path
+and level. Both used a 64 KiB dictionary, default contexts and CRC32.
+XZ Utils verified each output. No decode timings were taken for this pair.
+
+| Level | Chain bytes | Tree bytes | Chain encode MiB/s | Tree encode MiB/s |
+|---|---:|---:|---:|---:|
+| 7 | 50,132 | 47,280 | 0.501 | 0.352 |
+| 8 | 48,732 | 46,704 | 0.398 | 0.371 |
+| 9 | 47,968 | 46,432 | 0.328 | 0.364 |
+
+These are medians of five alternating single-worker processes on CPU 2,
+GNAT 15.2 release, Linux x86-64, including file I/O. Host performance
+varied considerably. Level 9 tree rates ranged from 0.249 to 0.393 MiB/s,
+overlapping the 0.295 to 0.334 MiB/s range for hash chains.
+
+After adding tuning and the fixed coding buffer, a second level 3 check
+against `7c5679f` using the same inputs and five-run method below preserved
+all three compressed images. Encoding was faster in 3 of 3 cases and
+indexed decoding in 3 of 3. The host was noisy, especially for executable
+decoding, where the new build ranged from 12.38 to 31.76 MiB/s.
+
+| Input | Old encode | New encode | Old decode | New decode |
+|---|---:|---:|---:|---:|
+| Ada | 10.33 | 12.96 | 15.67 | 19.71 |
+| Guides | 6.45 | 7.28 | 9.37 | 11.50 |
+| Tool | 6.01 | 6.79 | 22.07 | 27.89 |
+
+### Paired throughput after reducing XZ copying and repeated work
+
+The encoder appends compressed chunks directly to the output, inlines the
+hash and reuses match prices within each level 7–9 lookahead. The decoder
+reads chunk payloads in slices and masks position bits. Both paths use
+byte tables for the CRC32 and CRC64 block checks.
+
+The baseline used the codec sources in `7c5679f`. Both Linux x86-64 GNAT
+15.2 release builds ran on CPU 2 in alternating order. Each rate is the
+median of five single-worker processes in MiB/s, including startup and file
+I/O. Level 3 used a 64 KiB dictionary. Both indexed decoders read the same
+baseline streams. Every timed encode matched the baseline byte for byte
+and XZ Utils decoded each stream. Inputs were concatenated Ada bodies,
+Markdown guides and the baseline release executable.
+
+| Input | Plain bytes | XZ bytes | Old encode | New encode | Old decode | New decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Ada | 2,345,936 | 450,136 | 23.82 | 34.30 | 33.91 | 46.47 |
+| Guides | 643,188 | 223,652 | 16.79 | 22.13 | 21.32 | 25.91 |
+| Tool | 10,292,608 | 3,687,508 | 16.51 | 21.25 | 23.78 | 29.68 |
+
+Encoding was faster in 3 of 3 cases and decoding in 3 of 3. Short file
+runs vary with system load. For example, the new guide encoding rate
+ranged from 20.06 to 23.79 MiB/s. Compare rates within this run.
+
+On the first 256 KiB of the same Ada input, encoding was faster in 3 of 3
+high-effort cases under the same conditions. The encoded sizes again matched.
+
+| Level | XZ bytes | Old encode | New encode |
+|---|---:|---:|---:|
+| 7 | 50,132 | 0.96 | 1.53 |
+| 8 | 48,732 | 0.74 | 1.22 |
+| 9 | 47,968 | 0.56 | 0.95 |
+
+To repeat, save the baseline release `codec_interop_check` outside the build
+tree before building the new version. Paired mode uses the saved executable
+as the binary input and fails on any change to the compressed bytes.
+Pass file paths to select a custom corpus. The script concatenates them in
+argument order.
+
+```sh
+(cd tools && alr build --profiles='*=release' -- codec_interop_check.adb)
+export XZ_BASELINE=/path/to/saved/codec_interop_check XZ_BENCH_RUNS=5
+taskset -c 2 perl tools/compare_xz.pl
+cat src/*.adb | head -c 262144 > /tmp/xz-ada-sample
+for level in 7 8 9; do
+    XZ_BENCH_LEVEL=$level taskset -c 2 perl tools/compare_xz.pl /tmp/xz-ada-sample
+done
+unset XZ_BASELINE XZ_BENCH_RUNS
+```
 
 ### Dictionary continuity and decoder changes
 
@@ -217,7 +408,7 @@ alr build
 alr exec -- gprbuild -P zlib.gpr
 cd tests && alr exec -- gprbuild -P tests.gpr
 cd tests && ./bin/tests
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
