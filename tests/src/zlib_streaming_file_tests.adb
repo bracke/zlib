@@ -662,6 +662,13 @@ package body Zlib_Streaming_File_Tests is
                Assert (XZ (Image, Status) = Source (17 .. Last) and then Status = Ok, "XZ random" & Level'Image);
             end;
          end loop;
+         Source (75_017 .. 150_016) := Source (17 .. 75_016);
+         declare
+            Image : constant Byte_Array := XZ_LZMA2 (Source, Work, Status, (7, 24));
+         begin
+            Assert (Status = Ok and then Image'Length < 80_000, "XZ history across stored chunks");
+            Assert (XZ (Image, Status) = Source and then Status = Ok, "XZ distant repeats");
+         end;
          Source := [others => 42];
          declare
             A : constant Byte_Array := XZ_LZMA2 (Source, Work, Status, (6, 20), Check => XZ_SHA256);
@@ -680,6 +687,31 @@ package body Zlib_Streaming_File_Tests is
             Assert (XZ_Read_Range (Image, U64 (N + 5), 0, Status)'Length = 0 and then Status = Ok, "XZ EOF");
             Assert (XZ_Read_Range (Image, U64'Last, 1, Status)'Length = 0
                     and then Status = Invalid_Header, "XZ offset overflow");
+            declare
+               Path : constant String := "indexed-xz-test.xz";
+               Table : XZ_Seek_Index;
+               function Stop return Boolean is (True);
+            begin
+               Write_Bytes (Path, Image);
+               Assert (XZ_Read_File_Range (Path, U64 (N), 5, Status) = Plain and then Status = Ok, "XZ file");
+               XZ_Open_Index (Table, Path, Status, 32);
+               Assert (Status = Insufficient_Memory, "XZ index budget");
+               XZ_Open_Index (Table, Path, Status, 4_194_304);
+               Assert (Status = Ok and then XZ_Indexed_Size (Table) = U64 (N + 5), "XZ open");
+               for J in 1 .. 3 loop
+                  Assert (XZ_Read_Indexed (Table, U64 (N - 1), 3, Status, 2) = [42, 2, 4]
+                          and then Status = Ok, "XZ repeat read");
+               end loop;
+               Assert (XZ_Read_Indexed (Table, 0, 1, Status, Cancel => Stop'Access)'Length = 0
+                       and then Status = Cancelled, "XZ indexed cancel");
+               XZ_Close_Index (Table);
+               XZ_Close_Index (Table);
+               Assert (XZ_Read_Indexed (Table, 0, 0, Status)'Length = 0
+                       and then Status = Invalid_Header, "XZ closed");
+               Delete_If_Exists (Path);
+               Assert (XZ_Read_Range (Image, 0, 1, Status, Max_Memory_Bytes => 100_000)'Length = 0
+                       and then Status = Insufficient_Memory, "XZ history budget");
+            end;
             Image (Image'First + 24) := 0;
             Assert (XZ_Read_Range (Image, U64 (N), 5, Status) = Plain and then Status = Ok, "XZ skip damaged block");
             Assert (XZ (Image, N + 5, Status, 2)'Length = 0 and then Status /= Ok, "XZ reject damaged block");
@@ -922,7 +954,8 @@ package body Zlib_Streaming_File_Tests is
             Continue := True;
          end Consume;
       begin
-         Zlib.Compress_Stream (Format, Read'Access, Write'Access, Status, Workers => 2);
+         Zlib.Compress_Stream (Format, Read'Access, Write'Access, Status, Workers => 2,
+                               XZ_Settings => (8, 21), XZ_Block_Bytes => 32_768);
          Assert (Status = Zlib.Ok, "parallel output " & Format'Image);
          case Format is
             when Zlib.LZ4_Frame =>
@@ -936,9 +969,17 @@ package body Zlib_Streaming_File_Tests is
                   --  This small index fits in a one-byte backward size.
                   Index : constant Natural := Used - 11 - 4 * (Natural (Buffer.Data (Used - 7)) + 1);
                begin
-                  Assert (Buffer.Data (Index .. Index + 1) = [0, 3], "one XZ index for three blocks");
+                  Assert (Buffer.Data (Index .. Index + 1) =
+                            [0, Zlib.Byte ((Plain'Length + 32_767) / 32_768)], "XZ custom blocks");
                end;
-               Zlib.XZ_Decompress_Stream (Supply'Access, Consume'Access, Plain'Length, Count, Status, 65_536, 64);
+               Zlib.XZ_Decompress_Stream (Supply'Access, Consume'Access, Plain'Length, Count, Status,
+                                          32_768, 64, 2, Max_Memory_Bytes => 1);
+               Assert (Status = Zlib.Insufficient_Memory and then Cursor = 0, "XZ stream budget");
+               Zlib.XZ_Decompress_Stream (Supply'Access, Consume'Access, Plain'Length, Count, Status,
+                                          32_768, 64, 2, Cancel => Abort_Job'Access);
+               Assert (Status = Zlib.Cancelled and then Cursor = 0, "XZ stream cancellation");
+               Zlib.XZ_Decompress_Stream (Supply'Access, Consume'Access, Plain'Length, Count, Status,
+                                          32_768, 64, 2);
          end case;
          Assert (Status = Zlib.Ok and then Received = Plain'Length
                  and then Count = Interfaces.Unsigned_64 (Received), "decoded " & Format'Image);

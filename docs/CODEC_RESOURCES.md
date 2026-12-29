@@ -23,15 +23,21 @@ measurements](STACK_USAGE.md) and [heap measurements](HEAP_USAGE.md).
 | BZip2 and XZ callback decoders | Max_Output_Bytes, XZ also has Max_Block_Bytes and Max_Index_Bytes | BZip2 inverse transform and 16 KiB drain, XZ chunk, dictionary history, transforms and index |
 | File_To_Consumer variants | Compressed file cap, decoded cap where provided | Corresponding callback decoder and read buffer |
 | LZ4_Compress, Brotli_Compress, XZ_LZMA2, XZ and legacy standalone file encoders | Array or file bounds, XZ decode cap where supplied | Entire result, plus codec state. Standalone XZ and BZip2 file encoders use the callback pipeline |
-| Compress_Stream and Compress_File | Caller counts input or passes file input cap | 64 KiB input per job plus codec tables and encoded data. At most 16 jobs. LZ4 holds preset or linked history. Brotli keeps the selected window. XZ spools index batches to disk |
+| Compress_Stream and Compress_File | Input count or file input cap | See job storage below |
 | Process_Stream | 64-bit input and output totals, workspace, Natural-sized XZ block and index caps | Reserves the job batch before reading and returns Codec_Usage |
 | Deflate_Raw_Stream | Caller counts transfers. Optional memory limit of 8 MiB per configured worker and cancellation polling | Per worker, one 32 KiB input, preceding history, Deflate state and pending block |
+
+Each of up to 16 jobs holds input (64 KiB by default), codec tables and encoded data.
+LZ4 holds preset or linked history. Brotli keeps the selected window. XZ spools index batches to disk.
 
 The XZ array writer retains a 65,536-entry hash table and one position per
 byte up to the configured dictionary size in `XZ_Workspace`. The table
 grows to fit the largest request so far. The indexed XZ reader stores one
-descriptor per stream, up to 16 jobs, decoder history per active job and
-the requested result. A short range can still require decoding a large
+descriptor per block. Budget 64 KiB plus 48 bytes per allocated record
+including overlapping tables during growth, twice the result size and
+1 MiB plus the largest selected decoded block per active worker.
+`XZ_Seek_Index` caches history between reads and evicts excess capacity
+when the next read needs that space. A short range can still require decoding a large
 block. Bound that work with `Max_Block_Bytes`.
 
 Reservations count planned workspace, including transient growth. They exclude
@@ -39,6 +45,13 @@ caller buffers, runtime overhead and disk spools. They are conservative and
 can reject a job whose actual allocation would be smaller. The XZ estimate
 uses the configured block and index maxima. Choose both when setting a
 memory ceiling. An early stop skips unread trailers.
+
+For XZ callback decoding let B be the smaller of the block and output
+limits and I the index cap (also bounded by input in `Process_Stream`).
+Reserve 1 MiB + 6I, then add 2B for serial decoding or 2 MiB + 12B per
+parallel worker for staging, vector growth, history and decoded bytes.
+For `Process_Stream` encoding, reserve 1 MiB plus the larger of 16 MiB
+and 16 times `XZ_Block_Bytes` per worker.
 
 The [worker audit](HEAP_USAGE.md#worker-batches) covers encoders with
 1, 2 and 16 workers. At width 16, observed heap peaks for raw Deflate,

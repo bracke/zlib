@@ -78,6 +78,10 @@ synchronization.
 | Reuse XZ match tables | Declare `W : XZ_Workspace` and call `XZ_LZMA2 (Input, W, Status, (3, 16))` |
 | Parallel XZ decode | `XZ (Image, Max_Output_Bytes, Status, Workers => 4)` |
 | Read an exact XZ slice | `XZ_Read_Range (Image, Offset, Length, Status, Workers => 2)` |
+| Read an XZ file slice | `XZ_Read_File_Range (Path, Offset, Length, Status)` |
+| Reuse an XZ index | `XZ_Open_Index`, `XZ_Indexed_Size`, `XZ_Read_Indexed`, `XZ_Close_Index` |
+| Tune XZ block encoding | Pass `XZ_Settings => (7, 20), XZ_Block_Bytes => 1_048_576` to `Compress_File` |
+| Bound parallel XZ callbacks | Pass `Workers`, block, index and memory caps to `XZ_Decompress_Stream` |
 | XZ with an integrity check | `XZ_LZMA2 (Input, XZ_SHA256, Status)` |
 | ZIP with Zstandard | `ZIP (Input, Name, ZIP_Zstandard, Status)` |
 | Mixed-method ZIP | `ZIP_Files (Paths, Target, Names, Status, Methods, Workers => 2)` |

@@ -26,6 +26,7 @@ project Tools is
       "zlib_bench_matrix.adb",
       "zstd_file.adb",
       "zlib_bench_zstd.adb",
+      "fuzz_xz.adb",
       "fuzz_zstd_roundtrip.adb",
       "fuzz_zstd_mutation.adb",
       "smoke_test.adb",

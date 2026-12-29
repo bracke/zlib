@@ -6,6 +6,7 @@ with Ada.Streams.Stream_IO;
 with Interfaces;
 
 with Zlib;
+with Zlib.Wait_For_CPU_Tick;
 with Zlib.Zstd_Decoder;
 with Zlib.Zstd_Bits;
 with Zlib.Zstd_Encoder;
@@ -2075,7 +2076,8 @@ package body Zlib_Zstd_Tests is
                    (Index, 0, 4_001, Status, Options => (Max_Blocks => 1, others => <>))'Length = 0
                  and then Status = Zlib.Cancelled, "block budget across indexed frames");
          Assert (Zlib.Zstd_Read_Indexed
-                   (Index, 0, 1, Status, Options => (Max_CPU_Time => Duration'Small, others => <>))'Length = 0
+                   (Index, 0, 1, Status, Options => (Max_CPU_Time => Duration'Small,
+                     Cancel => Zlib.Wait_For_CPU_Tick'Access, others => <>))'Length = 0
                  and then Status = Zlib.Cancelled, "indexed CPU budget");
          Zlib.Zstd_Close_Index (Index);
          Ada.Directories.Delete_File (Source);
@@ -2448,7 +2450,7 @@ package body Zlib_Zstd_Tests is
       Assert (Status = Ok, "decode status");
       Reject ((Max_Frames => 1, others => <>));
       Reject ((Max_Blocks => Info.Block_Count, others => <>));
-      Reject ((Max_CPU_Time => Duration'Small, others => <>));
+      Reject ((Max_CPU_Time => Duration'Small, Cancel => Zlib.Wait_For_CPU_Tick'Access, others => <>));
    end Test_Parallel;
 
    procedure Test_Match_Prefixes (T : in out AUnit.Test_Cases.Test_Case'Class) is

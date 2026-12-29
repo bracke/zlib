@@ -64,7 +64,7 @@ package body Zlib.Seven_Zip_Header_Encryption is
 
             return
               Zlib.Seven_Zip_Container.Encrypted_Header_Archive
-                (Main_Pack, HE, HC'Length, Plain_Hdr'Length, IV, LZMA_Props,
+                (Main_Pack, HE, HC'Length, Plain_Hdr, IV, LZMA_Props,
                  Status);
          end;
       end;

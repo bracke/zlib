@@ -38,7 +38,7 @@ procedure Codec_Writers is
             when Zlib.LZ4_Frame => return Zlib.LZ4_Compress (Plain, Status, Preset => [65], Dictionary_ID => 42);
             when Zlib.Brotli_Stream => return Zlib.Brotli_Compress (Plain, Status);
             when Zlib.XZ_Stream =>
-               return Zlib.XZ_LZMA2 (Plain, XZ_State, Status, (Level => 4, Dictionary_Log => 16),
+               return Zlib.XZ_LZMA2 (Plain, XZ_State, Status, (Level => 7, Dictionary_Log => 18),
                                      Check => Zlib.XZ_SHA256);
             when Zlib.BZip2_Stream =>
                return Zlib.ZIP (Plain, "example", Zlib.ZIP_BZip2, Status, Password => Demo_Password);
@@ -54,7 +54,8 @@ procedure Codec_Writers is
          declare
             Pair : constant Zlib.Byte_Array := Image & Image;
             Part : constant Zlib.Byte_Array :=
-              Zlib.XZ_Read_Range (Pair, 510, 4, Status, Workers => 2, Max_Block_Bytes => Plain'Length);
+              Zlib.XZ_Read_Range (Pair, 510, 4, Status, Workers => 2,
+                                  Max_Block_Bytes => Plain'Length, Max_Memory_Bytes => 4_194_304);
          begin
             if Status /= Zlib.Ok or else Part /= Plain (511 .. 512) & Plain (1 .. 2) then
                raise Program_Error with "XZ range failed";

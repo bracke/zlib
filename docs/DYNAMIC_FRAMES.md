@@ -1,7 +1,7 @@
 # Dynamic frames
 
 The [current survey](STACK_USAGE.md#compiler-survey) has 78 dynamic
-frames without a compiler bound. The optimized-site check located 37
+frames without a compiler bound. The optimized-site check located 34
 allocation expressions in records with no named dynamic objects.
 The 7z entry reader has a 3,312-byte reported frame plus a salt
 array limited to 16 bytes. The shared layout and coder readers each use
@@ -9,10 +9,11 @@ array limited to 16 bytes. The shared layout and coder readers each use
 LZMA-alone writer uses 208 static bytes. Its dictionary and probability
 tables are heap-owned. Frame sizes exclude callees.
 
-The additional dynamic frame is the GNAT vector insertion routine for
-the XZ stream catalogue. Each append adds a single fixed-size descriptor.
-The indexed reader uses a bounded batch of at most 16 jobs. Its own frame
-is 5,552 bytes and the encoder frame is 1,248 bytes, both compiler bounded.
+The XZ callback decoder has a 5,008-byte frame plus up to 16 job
+descriptors. Compressed and decoded payloads are heap-owned. Its workers
+decode one block with the serial path and cannot launch another batch.
+The index scanner has an 8,448-byte static frame including its 8 KiB page.
+The indexed read and encoder frames are bounded at 624 and 1,568 bytes.
 
 Six records from the earlier review appeared with
 the callback codecs and parallel archive writers.

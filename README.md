@@ -140,8 +140,8 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - [Callback codecs](docs/API.md#callback-codecs) for LZ4, Brotli, BZip2, LZMA-alone and XZ
 - `Process_Stream` with 64-bit cumulative transfer limits, workspace reservations and cancellation
 - Ordered parallel raw Deflate, BZip2, XZ and independent LZ4 blocks, ZIP members and non-solid 7z folders
-- XZ levels 1–9, reusable match tables and 4 KiB to 1 MiB dictionaries
-- [Parallel XZ decoding and indexed reads](docs/API.md#xz-encoding-and-indexed-reads) across concatenated streams
+- XZ levels 1–9, reusable match tables and 4 KiB to 16 MiB dictionaries
+- [Parallel XZ decoding and indexed reads](docs/API.md#xz-encoding-and-indexed-reads) for arrays and open files
 - XZ branch filters, including RISC-V, accept aligned 32-bit start offsets through `XZ_Filter.Start_Offset`.
 - [Optional Tarlib adapters](tar_streams/README.md) for compressed TAR streams
 - native [Zstandard](docs/API.md#zstandard-streaming) byte arrays, callback
@@ -500,6 +500,7 @@ deterministic fuzz drivers which use the internal deterministic `Zlib.Fuzzing` h
 - `tools/check_zstd_interop.sh` differential CLI and independent seek-table checks
 - `tools/compare_zstd.pl` end-to-end comparison and regression thresholds
 - `tools/soak_zstd.sh` extended Zstandard fuzz campaign
+- `tools/fuzz/fuzz_xz.adb`
 - `tools/fuzz/fuzz_zstd_roundtrip.adb`
 - `tools/fuzz/fuzz_zstd_mutation.adb`
 - `zlib_bench_matrix.adb` optional compact compression benchmark matrix

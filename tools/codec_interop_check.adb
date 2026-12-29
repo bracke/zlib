@@ -555,6 +555,31 @@ procedure Codec_Interop_Check is
       IO.Close (File);
    end Check_Chain;
 
+   procedure Check_XZ_Batch (Image, Plain : Byte_Array) is
+      Cursor, Received : Natural := 0;
+      Total : Interfaces.Unsigned_64;
+      procedure Supply (Data : out Byte_Array; Count : out Natural) is
+      begin
+         Count := Natural'Min (Data'Length, Image'Length - Cursor);
+         Data (Data'First .. Data'First + Count - 1) := Image (Cursor + 1 .. Cursor + Count);
+         Cursor := Cursor + Count;
+      end Supply;
+      procedure Consume (Data : Byte_Array; Continue : in out Boolean) is
+      begin
+         if Plain (Received + 1 .. Received + Data'Length) /= Data then
+            raise Program_Error with "parallel XZ callback mismatch";
+         end if;
+         Received := Received + Data'Length;
+         Continue := True;
+      end Consume;
+   begin
+      XZ_Decompress_Stream (Supply'Access, Consume'Access, Plain'Length, Total, Status, Workers => 3);
+      Check;
+      if Received /= Plain'Length or else Natural (Total) /= Received then
+         raise Program_Error with "parallel XZ output size";
+      end if;
+   end Check_XZ_Batch;
+
    procedure Check_Files is
       Source : constant String := Ada.Command_Line.Argument (1);
       Target : constant String := Ada.Command_Line.Argument (2);
@@ -573,12 +598,17 @@ procedure Codec_Interop_Check is
                if Extract_ZIP (Image, "data", Status) /= Plain then
                   raise Program_Error with "reference ZIP mismatch " & Status'Image;
                end if;
+            elsif XZ_Read_File_Range (Path, 0, Plain'Length, Status, Workers => 2) /= Plain or else Status /= Ok then
+               raise Program_Error with "XZ file range mismatch " & Status'Image;
             elsif XZ (Image, Plain'Length, Status, Workers => 2) /= Plain then
                raise Program_Error with "indexed XZ mismatch " & Status'Image;
             elsif XZ_Read_Range (Image, 0, Plain'Length, Status, Workers => 2) /= Plain then
                raise Program_Error with "XZ range mismatch " & Status'Image;
             elsif XZ (Image, Plain'Length, Status) /= Plain then
                raise Program_Error with "reference XZ mismatch " & Status'Image;
+            else
+               Check;
+               Check_XZ_Batch (Image, Plain);
             end if;
             Check;
          end;
@@ -926,7 +956,8 @@ begin
          then
             Compress_File ((if Ada.Command_Line.Argument (1) = "--xz-blocks" then XZ_Stream else BZip2_Stream),
                            Ada.Command_Line.Argument (2), Ada.Command_Line.Argument (3),
-                           Interfaces.Unsigned_64'Last, Status, Workers => 2);
+                           Interfaces.Unsigned_64'Last, Status, Workers => 2,
+                           XZ_Settings => (7, 20), XZ_Block_Bytes => 98_304);
             Check;
          else
             Check_Files;

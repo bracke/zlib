@@ -25,9 +25,9 @@ describes the separate checks.
 - GNATprove at level 4 discharged 1,021 checks in the analyzed units, with 310 by flow analysis
   and 711 by provers. None were justified or unproved.
 - Both `check_zlib` and the clean snapshot's `tools/bin/check_all` passed. The aggregate checker
-  verified codec boundaries and ran 13 fuzz targets for 780 runs without crashes.
+  verified codec boundaries and ran 14 fuzz targets for 732 iterations without crashes.
   In [driver order](../tools/check_all.adb), the seeds were
-  74, 75, 63, 64, 65, 72, 634, 67, 68, 69, 73, 70, 71.
+  76, 74, 75, 63, 64, 65, 72, 634, 67, 68, 69, 73, 70, 71.
 - The Zstandard CLI interoperability check passed. The soak ran 1,000 round trips and 1,000 mutations
   per seed for 74, 917, 31415 and 98765. All 4,000 round trips passed. Mutations produced successful
   decodes or deterministic errors. There were no crashes or failing seeds to retain.

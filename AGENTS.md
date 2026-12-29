@@ -30,6 +30,9 @@ reading and writing, and other archive readers.
   prepared workspaces, caller-owned arenas, workers and seekable frames.
   Check the relevant limits, cancellation and ownership rules in
   [the Zstandard API](docs/API.md#zstandard-streaming).
+- Keep XZ history across LZMA2 chunks within each independent block. Preserve
+  ordered callbacks and the combined memory limits for parallel decoding.
+  Indexed reads verify all stream metadata and only the selected blocks.
 - Keep worker batches bounded and publish results in input order. Preserve
   `Process_Stream` transfer counts separately from workspace reservations.
   See [resource inventory](docs/CODEC_RESOURCES.md) for staging and limits.

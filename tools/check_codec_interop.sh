@@ -252,6 +252,10 @@ do
     xz --block-size=4096 "$option" --lzma2 -c "$source_file" > "$dir/ref.xz"
     "$tool" "$source_file" "$dir/" "$dir/ref.xz"
 done
+for level in 1 3 7 8 9; do
+    "$tool" --xz-encode "$source_file" "$dir/native-$level.xz" "$level"
+    xz -dc "$dir/native-$level.xz" | cmp - "$source_file"
+done
 # Threaded XZ includes both optional block sizes. Surround it with
 # zero-block streams and padding to check transitions into and out of EOF.
 xz -c </dev/null > "$dir/empty.xz"
@@ -321,6 +325,11 @@ done
 "$tool" --bz-blocks "$dir/mixed" "$dir/parallel.bz2"
 bzip2 -dc "$dir/parallel.bz2" > "$dir/back"
 cmp "$dir/mixed" "$dir/back"
+for level in 3 7 9; do
+    "$tool" --xz-encode "$dir/mixed" "$dir/mixed-$level.xz" "$level"
+    xz -dc "$dir/mixed-$level.xz" > "$dir/back"
+    cmp "$dir/mixed" "$dir/back"
+done
 # Two independently compressed blocks must share a single stream index.
 "$tool" --xz-blocks "$dir/mixed" "$dir/parallel.xz"
 xz --robot --list "$dir/parallel.xz" | awk '$1 == "totals" && $2 == 1 && $3 == 2 {ok=1} END {exit !ok}'

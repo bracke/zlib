@@ -6,7 +6,8 @@ private package Zlib.Stream_Encoders is
       Write  : not null access procedure (Bytes : Byte_Array);
       Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536);
 
    function Encode_Array
      (Format : Stream_Format; Input : Byte_Array; Status : out Status_Code;

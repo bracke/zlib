@@ -79,13 +79,13 @@ how many allocations overlap.
 
 | Encoder | Worker stack | Worker secondary | Peak heap |
 | --- | ---: | ---: | ---: |
-| Raw Deflate | 13,940 | 0 | 26,981,368 |
-| Independent LZ4 | 5,228 | 75,808 | 4,869,088 |
-| BZip2 | 29,220 | 0 | 20,436,488 |
-| XZ | 4,076 | 5,808 | 8,094,800 |
-| Zstandard | 36,980 | 32 | 45,317,964 |
-| ZIP Deflate | 15,268 | 96 | 5,138,192 |
-| Non-solid 7z Deflate | 15,348 | 96 | 6,029,792 |
+| Raw Deflate | 13,940 | 0 | 28,336,520 |
+| Independent LZ4 | 5,356 | 75,808 | 4,158,128 |
+| BZip2 | 29,236 | 0 | 13,523,912 |
+| XZ | 3,920 | 5,760 | 10,007,640 |
+| Zstandard | 36,980 | 32 | 44,734,536 |
+| ZIP Deflate | 15,268 | 96 | 2,194,324 |
+| Non-solid 7z Deflate | 15,348 | 96 | 1,737,792 |
 
 Each BINARY_V1 stream uses 65,536 bytes per configured worker plus 13 bytes. Raw
 Deflate uses 32 KiB jobs, so its 16-worker run created 32 tasks in two

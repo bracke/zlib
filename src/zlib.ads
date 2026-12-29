@@ -338,16 +338,34 @@ package Zlib is
    --  @param Status set to Ok on success or a deterministic failure code
    --  @return inflated bytes when Status is Ok; otherwise invalid partial data
 
+   subtype Compression_Workers is Positive range 1 .. 16;
+   subtype XZ_Block_Size is Positive range 1 .. 16_777_216;
+   --  Independent XZ encoder block size in bytes.
+
+   type XZ_Options is record
+      Level : Positive range 1 .. 9 := 3;
+      Dictionary_Log : Positive range 12 .. 24 := 16;
+   end record;
+   --  Level controls search depth and parsing strategy. Dictionary size in
+   --  bytes is two raised to Dictionary_Log. These are native encoder settings.
+
    procedure XZ_Decompress_Stream
      (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
       Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
       Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
-      Max_Block_Bytes : Natural := Natural'Last; Max_Index_Bytes : Natural := Natural'Last);
-   --  Read XZ sequentially, delivering chunks before block and index verification.
+      Max_Block_Bytes : Natural := Natural'Last; Max_Index_Bytes : Natural := Natural'Last;
+      Workers : Compression_Workers := 1;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null);
+   --  With one worker, output can precede block verification. Parallel workers
+   --  stage complete blocks and deliver verified batches in input order.
    --  Limits cover cumulative decoded bytes, decoded block size and index size.
    --  Reject oversized declared output before decoding a block. Index size
    --  includes the indicator, count, records, padding and CRC32.
-   --  Clear Continue to stop without reading the remaining blocks or footer.
+   --  Clear Continue to stop delivery. Workers may already have read ahead.
+   --  @param Workers maximum concurrent block decoders
+   --  @param Max_Memory_Bytes combined parallel workspace and index budget
+   --  @param Cancel optional predicate polled on the caller task
    --  @param Read fills the supplied slice and sets Count
    --  @param Count number of bytes read, zero at end of input
    --  @param Consumer receives consecutive output slices synchronously
@@ -376,13 +394,15 @@ package Zlib is
    --  @param Status set to Ok on success or a deterministic failure code
    --  @return decoded bytes when Status is Ok; otherwise empty array
 
-   subtype Compression_Workers is Positive range 1 .. 16;
-
    function XZ
      (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
-      Workers : Compression_Workers) return Byte_Array;
+      Workers : Compression_Workers;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) return Byte_Array;
    --  Validate XZ indexes and decode independent blocks in bounded batches.
    --  Includes concatenated streams and verifies every block before returning.
+   --  @param Max_Memory_Bytes combined budget for index, result and workers
+   --  @param Cancel optional predicate polled on the caller task
    --  @param Input complete XZ image
    --  @param Max_Output_Bytes cumulative decoded byte limit
    --  @param Status Ok on success or the failure code
@@ -391,10 +411,14 @@ package Zlib is
 
    function XZ_Read_Range
      (Input : Byte_Array; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
-      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024) return Byte_Array;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) return Byte_Array;
    --  Read an exact range across indexed XZ blocks and concatenated streams.
    --  All stream headers, indexes and footers are checked. Only overlapping
    --  blocks are decoded and verified. Invalid ranges return Invalid_Header.
+   --  @param Max_Memory_Bytes combined budget for index, result and workers
+   --  @param Cancel optional predicate polled on the caller task
    --  @param Input complete XZ image
    --  @param Offset zero-based offset in the uncompressed data
    --  @param Length requested byte count
@@ -402,6 +426,59 @@ package Zlib is
    --  @param Workers maximum number of concurrent decoders
    --  @param Max_Block_Bytes decoded byte limit per selected block
    --  @return requested bytes on success or an empty array on failure
+
+   type XZ_Seek_Index is limited private;
+   --  Owns an open file, block offsets and reusable per-worker history.
+   --  Use one index per caller and keep the file unchanged while open.
+
+   procedure XZ_Open_Index
+     (Index : in out XZ_Seek_Index; Path : String; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null);
+   --  Close any previous index and validate the metadata of each XZ stream.
+   --  @param Index reusable file index
+   --  @param Path input file
+   --  @param Status Ok on success or the failure code
+   --  @param Max_Memory_Bytes total index and read workspace budget
+   --  @param Cancel optional caller-side cancellation predicate
+
+   procedure XZ_Close_Index (Index : in out XZ_Seek_Index);
+   --  Release the file and all cached memory. Safe to repeat and automatic at scope exit.
+   --  @param Index index to release
+
+   function XZ_Indexed_Size (Index : XZ_Seek_Index) return Interfaces.Unsigned_64;
+   --  @param Index file index
+   --  @return total indexed decoded bytes, zero for a closed index
+
+   function XZ_Read_Indexed
+     (Index : in out XZ_Seek_Index; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Cancel : access function return Boolean := null) return Byte_Array;
+   --  Read a decoded interval from an open index. Only selected blocks are verified.
+   --  @param Index open index and reusable decoder workspace
+   --  @param Offset zero-based decoded offset
+   --  @param Length requested bytes
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum concurrent jobs
+   --  @param Max_Block_Bytes maximum decoded size of each selected block
+   --  @param Cancel optional caller-side cancellation predicate
+   --  @return requested bytes or an empty array on failure
+
+   function XZ_Read_File_Range
+     (Path : String; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) return Byte_Array;
+   --  Open, read and close an indexed XZ file.
+   --  @param Path input file
+   --  @param Offset zero-based decoded offset
+   --  @param Length requested bytes
+   --  @param Status Ok on success or the failure code
+   --  @param Workers maximum concurrent jobs
+   --  @param Max_Block_Bytes maximum decoded size of each selected block
+   --  @param Max_Memory_Bytes combined budget for index, result and workers
+   --  @param Cancel optional caller-side cancellation predicate
+   --  @return requested bytes or an empty array on failure
 
    type Stream_Format is (LZ4_Frame, Brotli_Stream, BZip2_Stream, XZ_Stream);
    --  Explicit compression format. BZip2 and XZ may contain consecutive streams.
@@ -452,13 +529,16 @@ package Zlib is
       Limits : Codec_Limits; Usage : out Codec_Usage; Status : out Status_Code;
       Workers : Compression_Workers := 1; Options : LZ4_Options := (others => <>);
       Brotli_Window : Brotli_Window_Log := 16; Cancel : access function return Boolean := null;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536);
    --  Run the callback codecs with cumulative 64-bit input and output limits.
    --  Reserve codec workspace and queued jobs before reading. Report the
    --  peak reservation separately from bytes transferred. The reservation
    --  excludes caller buffers and runtime overhead. Block and index caps
    --  apply to XZ decoding. Cancel returns Cancelled. Clearing Continue
    --  returns Ok and stops without validating unread input.
+   --  @param XZ_Settings XZ encoder level and dictionary
+   --  @param XZ_Block_Bytes independent XZ encoder block size
    --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
    --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
    --  @param Format explicit framing and codec selection
@@ -481,12 +561,15 @@ package Zlib is
       Write  : not null access procedure (Bytes : Byte_Array);
       Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536);
    --  Read up to 64 KiB at a time. Return Count = 0 at EOF. Write consumes
    --  each chunk synchronously. Workers parallelize independent LZ4 blocks
    --  and XZ or BZip2 blocks. XZ writes one stream, spilling long indexes
    --  to temporary storage. Brotli keeps one continuous bit stream.
    --  Callbacks run on the calling task. Storage_Error maps to Insufficient_Memory.
+   --  @param XZ_Settings XZ encoder level and dictionary
+   --  @param XZ_Block_Bytes independent XZ encoder block size
    --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
    --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
    --  @param Format explicit framing and codec selection
@@ -502,8 +585,11 @@ package Zlib is
      (Format : Stream_Format; Input_Path, Output_Path : String;
       Max_Input_Bytes : Interfaces.Unsigned_64; Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0);
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536);
    --  Compress with bounded reads and publish the file only on success.
+   --  @param XZ_Settings XZ encoder level and dictionary
+   --  @param XZ_Block_Bytes independent XZ encoder block size
    --  @param Preset optional LZ4 dictionary, using its last 65,535 bytes
    --  @param Dictionary_ID application identifier stored or checked in the LZ4 frame
    --  @param Format explicit framing and codec selection
@@ -1717,13 +1803,6 @@ package Zlib is
       Start_Offset : Interfaces.Unsigned_32 := 0;
    end record;
    type XZ_Filter_Array is array (Positive range <>) of XZ_Filter;
-
-   type XZ_Options is record
-      Level : Positive range 1 .. 9 := 3;
-      Dictionary_Log : Positive range 12 .. 20 := 16;
-   end record;
-   --  Level controls hash-chain depth and lazy parsing. Dictionary size in
-   --  bytes is two raised to Dictionary_Log. These are native encoder settings.
 
    type XZ_Workspace is limited private;
    --  Reusable match tables, allocated on first use and released automatically.
@@ -4098,6 +4177,24 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
 
 private
+   type XZ_Block_Info is record
+      Start, Position, Packed, Plain : Interfaces.Unsigned_64;
+      Check : Byte;
+   end record;
+   type XZ_Block_Table is array (Positive range <>) of XZ_Block_Info;
+   type XZ_Table_Access is access XZ_Block_Table;
+   type XZ_Buffer is access Byte_Array;
+   type XZ_Buffers is array (Compression_Workers) of XZ_Buffer;
+   type XZ_Seek_Index is new Ada.Finalization.Limited_Controlled with record
+      File : Ada.Streams.Stream_IO.File_Type;
+      Blocks : XZ_Table_Access;
+      History : XZ_Buffers;
+      Count : Natural := 0;
+      Total, Budget : Interfaces.Unsigned_64 := 0;
+      Ready : Boolean := False;
+   end record;
+   overriding procedure Finalize (Index : in out XZ_Seek_Index);
+
    type XZ_Positions is array (Natural range <>) of Natural;
    type XZ_Positions_Access is access XZ_Positions;
    type XZ_Workspace is new Ada.Finalization.Limited_Controlled with record
@@ -4110,7 +4207,10 @@ private
       Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
       Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64;
       Status : out Status_Code;
-      Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last);
+      Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last;
+      History : access Byte_Array := null;
+      Expected : Interfaces.Unsigned_64 := 0; Check_Id : Byte := 0;
+      Workers : Compression_Workers := 1; Cancel : access function return Boolean := null);
    type Zstd_Context is abstract tagged limited null record;
    type Zstd_Context_Access is access Zstd_Context'Class;
    type Zstd_Dictionary_Set is new Ada.Finalization.Controlled with record

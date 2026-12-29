@@ -18,10 +18,11 @@ Return a zero count at EOF. The encoder emits an end marker. Discard partial out
 For [other callback encoders](API.md#callback-codecs), `Compress_Stream`
 takes explicit `LZ4_Frame`, `Brotli_Stream`, `XZ_Stream` or `BZip2_Stream`.
 The XZ writer keeps one stream open and spools long indexes to temporary
-storage. Use `Workers` for independent blocks. The serial XZ writer reuses
-its match tables across 64 KiB blocks. Both paths use level 3 and a 64 KiB
-dictionary. The [array writer](API.md#xz-encoding-and-indexed-reads) also
-accepts explicit level and dictionary settings. Pass `Preset` and
+storage. Use `Workers` for independent blocks. Each XZ worker reuses
+match tables and starts a fresh dictionary per block. Defaults are level 3,
+64 KiB blocks and a 64 KiB dictionary. For larger matches, pass
+`XZ_Settings => (7, 20), XZ_Block_Bytes => 1_048_576` to the stream or file
+encoder. See [XZ settings](API.md#xz-encoding-and-indexed-reads). Pass `Preset` and
 `Dictionary_ID` for LZ4 frames with shared history.
 
 Only the root package is required:

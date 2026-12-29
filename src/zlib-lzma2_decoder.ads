@@ -9,7 +9,8 @@ package Zlib.LZMA2_Decoder is
      (Get : not null access function return Byte;
       Write : not null access procedure (Data : Byte_Array);
       Limit : Interfaces.Unsigned_64; Window : Natural; Packed : out Interfaces.Unsigned_64;
-      Size : out Interfaces.Unsigned_64; Status : out Status_Code);
+      Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Scratch : access Byte_Array := null);
 
    type Context is private;
 

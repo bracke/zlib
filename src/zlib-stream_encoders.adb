@@ -24,7 +24,8 @@ package body Zlib.Stream_Encoders is
       Write  : not null access procedure (Bytes : Byte_Array);
       Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0)
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536)
    is
       use type Interfaces.Unsigned_64;
       Linked : constant Boolean := Format = LZ4_Frame and then Options.Linked_Blocks;
@@ -34,7 +35,8 @@ package body Zlib.Stream_Encoders is
       History : Heap_Bytes.Holder;
       Available : Natural := 0;
       XZ_State : XZ_Workspace;
-      Source : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Block_Size);
+      Target : constant Positive := (if Format = XZ_Stream then XZ_Block_Bytes else Block_Size);
+      Source : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Target);
       Data : Byte_Array renames Source.Data.all;
       Table : Tables.Holder;
       Heads : Positions renames Table.Data.all;
@@ -458,6 +460,7 @@ package body Zlib.Stream_Encoders is
       end End_Frame;
 
       procedure Parallel_Blocks is
+         Spaces : array (1 .. Workers) of XZ_Workspace;
          Stream : BZip2_Bit_Writer.Writer;
          Combined : Word := 0;
          type Job is limited record
@@ -485,7 +488,8 @@ package body Zlib.Stream_Encoders is
                   elsif Format = XZ_Stream then
                      --  Each job is already one complete block. Borrow it
                      --  directly instead of staging another callback stream.
-                     Item.Result.Data := new Byte_Array'(XZ_LZMA2 (Item.Input.Data (1 .. Item.Length), Status));
+                     Item.Result.Data := new Byte_Array'
+                       (XZ_LZMA2 (Item.Input.Data (1 .. Item.Length), Spaces (Index), Status, XZ_Settings));
                      return;
                   end if;
                   Item.Result.Data := new Byte_Array'
@@ -494,10 +498,12 @@ package body Zlib.Stream_Encoders is
                end Work;
             begin
                for Item of Batch loop
-                  Heap_Bytes.Allocate (Item.Input, Block_Size);
-                  while Item.Length < Block_Size loop
-                     Read (Item.Input.Data (Item.Length + 1 .. Block_Size), Count);
-                     if Count > Block_Size - Item.Length then
+                  Heap_Bytes.Allocate (Item.Input, Target);
+                  while Item.Length < Target loop
+                     Read
+                       (Item.Input.Data (Item.Length + 1 .. Item.Length +
+                          Natural'Min (Block_Size, Target - Item.Length)), Count);
+                     if Count > Natural'Min (Block_Size, Target - Item.Length) then
                         Status := Input_File_Error;
                         return;
                      elsif Count = 0 then
@@ -613,9 +619,9 @@ package body Zlib.Stream_Encoders is
          end if;
          while not EOF loop
             Size := 0;
-            while Size < Block_Size loop
-               Read (Data (Size + 1 .. Block_Size), Count);
-               if Count > Block_Size - Size then
+            while Size < Target loop
+               Read (Data (Size + 1 .. Size + Natural'Min (Block_Size, Target - Size)), Count);
+               if Count > Natural'Min (Block_Size, Target - Size) then
                   Status := Input_File_Error;
                   return;
                elsif Count = 0 then
@@ -638,7 +644,7 @@ package body Zlib.Stream_Encoders is
                when XZ_Stream =>
                   declare
                      Packed : constant Byte_Array :=
-                       XZ_LZMA2 (Data (1 .. Size), XZ_State, Status);
+                       XZ_LZMA2 (Data (1 .. Size), XZ_State, Status, XZ_Settings);
                   begin
                      if Status /= Ok then
                         return;

@@ -25,7 +25,7 @@ package Zlib.LZMA_Range_Decoders is
      (D      : in out Decoder;
       Stream : Byte_Array;
       Prob   : in out Interfaces.Unsigned_32;
-      Status : in out Status_Code) return Natural;
+      Status : in out Status_Code) return Natural with Inline;
 
    function Decode_Bit_Tree
      (D      : in out Decoder;

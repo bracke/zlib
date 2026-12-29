@@ -6,7 +6,8 @@ procedure Process_Stream
       Limits : Codec_Limits; Usage : out Codec_Usage; Status : out Status_Code;
       Workers : Compression_Workers := 1; Options : LZ4_Options := (others => <>);
       Brotli_Window : Brotli_Window_Log := 16; Cancel : access function return Boolean := null;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0)
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536)
 is
    subtype U64 is Interfaces.Unsigned_64;
    MiB : constant := 1_048_576;
@@ -23,13 +24,13 @@ is
             when LZ4_Frame => 2 * MiB,
             when Brotli_Stream => 2 * MiB + 2 ** Brotli_Window,
             when BZip2_Stream => 6 * MiB,
-            when XZ_Stream => 16 * MiB)
+            when XZ_Stream => U64'Max (16 * MiB, 16 * U64 (XZ_Block_Bytes)))
       else
         (case Format is
             when LZ4_Frame => 16 * MiB,
             when Brotli_Stream => 4 * MiB + 2 * U64'Min (16 * MiB, Limits.Max_Output_Bytes),
             when BZip2_Stream => 5 * MiB,
-            when XZ_Stream => MiB + 2 * Block_Limit + 6 * U64 (Index_Limit)));
+            when XZ_Stream => XZ_Reservation (Block_Limit, Index_Limit, Workers)));
    Stopped : exception;
    Reason : Status_Code := Ok;
    Interrupted : Boolean := False;
@@ -93,7 +94,8 @@ begin
    begin
       if Encoding then
          Compress_Stream
-           (Format, Supply'Access, Send'Access, Status, Workers, Options, Brotli_Window, Preset, Dictionary_ID);
+           (Format, Supply'Access, Send'Access, Status, Workers, Options, Brotli_Window, Preset, Dictionary_ID,
+            XZ_Settings, XZ_Block_Bytes);
       else
          case Format is
             when LZ4_Frame =>
@@ -105,7 +107,8 @@ begin
                BZip2_Decoder.Decode_Wide_Stream (Supply'Access, Receive'Access, Output_Limit, Delivered, Status);
             when XZ_Stream =>
                XZ_Wide_Stream
-                 (Supply'Access, Receive'Access, Output_Limit, Delivered, Status, Block_Limit, Index_Limit);
+                 (Supply'Access, Receive'Access, Output_Limit, Delivered, Status, Block_Limit, Index_Limit,
+                  Workers => Workers);
          end case;
       end if;
    exception

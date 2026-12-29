@@ -228,6 +228,7 @@ are built by `tools/tools.gpr` and accept optional positional arguments:
 
 Available drivers:
 
+- `fuzz_xz`
 - `fuzz_zstd_roundtrip`
 - `fuzz_zstd_mutation`
 - `fuzz_inflate`
@@ -253,6 +254,7 @@ Fuzz driver coverage:
 
 | Driver | Purpose |
 | --- | --- |
+| `fuzz_xz` | XZ levels, dictionaries, indexed ranges, mutations and truncation |
 | `fuzz_zstd_roundtrip` | Zstandard level and incremental decode round trips |
 | `fuzz_zstd_mutation` | coverage-guided mutation of Zstandard frames and seek tables |
 | `fuzz_inflate` | arbitrary complete zlib/gzip/raw inflate inputs |

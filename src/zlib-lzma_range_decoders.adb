@@ -78,12 +78,16 @@ package body Zlib.LZMA_Range_Decoders is
 
       if D.Range_Code < Zlib.LZMA_Core.Top_Value then
          D.Range_Code := Interfaces.Shift_Left (D.Range_Code, 8);
-         declare
-            Next_Byte : constant Interfaces.Unsigned_32 :=
-              Read_Stream_Byte (D, Stream, Status);
-         begin
-            D.Code := Interfaces.Shift_Left (D.Code, 8) or Next_Byte;
-         end;
+         if D.Source = null and then D.Pos < Stream'Length then
+            D.Code := Interfaces.Shift_Left (D.Code, 8) or Interfaces.Unsigned_32 (Stream (Stream'First + D.Pos));
+            D.Pos := D.Pos + 1;
+         else
+            declare
+               Next : constant Interfaces.Unsigned_32 := Read_Stream_Byte (D, Stream, Status);
+            begin
+               D.Code := Interfaces.Shift_Left (D.Code, 8) or Next;
+            end;
+         end if;
       end if;
 
       return Bit;

@@ -739,6 +739,11 @@ no bytes.
 The standalone codec test stalls the consumer, cancels after a batch and
 injects Storage_Error during delivery.
 
+Run `./tools/bin/fuzz_xz 1000 76` to compare serial and indexed decoding,
+including concatenated streams, mutations, exact ranges and truncation.
+The aggregate checker runs 64 iterations. The reference script checks
+native levels 1, 3, 7, 8 and 9 with the stock XZ decoder.
+
 Run `XZ_MATRIX=1 sh tools/check_codec_interop.sh` to test every ordered sequence
 of zero to three prefilters, including repetitions, followed by LZMA2.
 The script tests each order with all four checks in both directions. It uses

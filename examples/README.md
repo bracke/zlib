@@ -6,7 +6,7 @@ end-marker LZMA streams and checks both bounded decodes. Run `./obj/lzma_alone_r
 `codec_writers.adb` round-trips LZ4 with a preset dictionary, Brotli, XZ with SHA-256 and a ZIP
 entry compressed with BZip2 and protected by WinZip AES-256. It sets an XZ
 level and dictionary size, then reads across two concatenated XZ streams
-with two workers. It also checks input and output limits with
+with two workers under a 4 MiB memory limit. It also checks input and output limits with
 `Process_Stream`. It uses only the public root package. For encrypted ZIP files, the
 seekable reader stages decrypted compressed bytes on disk. Set
 `Archive_Limits.Max_Temporary_Bytes` when extracting to a directory.

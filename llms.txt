@@ -101,7 +101,11 @@ available, and encrypted wrong-password checks.
   See docs/API.md for callback decoders and parallel worker settings.
 - `XZ_LZMA2` accepts an `XZ_Workspace` and `XZ_Options` for reusable encoding.
   `XZ (Input, Limit, Status, Workers)` decodes indexed blocks in parallel.
-  `XZ_Read_Range` decodes only overlapping blocks of an in-memory image.
+  `XZ_Read_Range` and `XZ_Read_File_Range` verify only overlapping blocks.
+  Reuse `XZ_Seek_Index` via `XZ_Open_Index`, `XZ_Read_Indexed` and `XZ_Close_Index`.
+  `XZ_Decompress_Stream` supports ordered workers, memory limits and cancellation.
+  Set `XZ_Settings` and `XZ_Block_Bytes` for stream and file encoding.
+  Run `./tools/bin/fuzz_xz 1000 76` to check XZ ranges and malformed streams.
 - `LZ4_Compress`, `Brotli_Compress` and `XZ_LZMA2` encode arrays.
 - RAR extraction refuses unchecked encrypted data by default. `Allow_Unverified => True`
   requires independent verification by the caller.

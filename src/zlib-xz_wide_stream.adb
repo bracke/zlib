@@ -1,10 +1,14 @@
+with Zlib.LZMA2_Framing;
 separate (Zlib)
 procedure XZ_Wide_Stream
   (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
    Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
    Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64;
       Status : out Status_Code;
-   Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last)
+   Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last;
+   History : access Byte_Array := null;
+   Expected : Interfaces.Unsigned_64 := 0; Check_Id : Byte := 0;
+   Workers : Compression_Workers := 1; Cancel : access function return Boolean := null)
 is
    Bad_Header, Truncated, Unsupported, Bad_Check, Over_Budget, Stopped : exception;
    Chunk : Byte_Array (1 .. 4_096);
@@ -12,9 +16,98 @@ is
    Last : Natural := 0;
    Remaining : Interfaces.Unsigned_64 := Max_Output_Bytes;
 
+   subtype U64 is Interfaces.Unsigned_64;
+   type Job is limited record
+      Raw : Byte_Vectors.Vector;
+      Plain : Heap_Bytes.Holder;
+      Size, Unpadded : U64;
+      Check : Byte;
+   end record;
+   Batch : array (1 .. (if Workers = 1 then 0 else Workers)) of Job;
+   Filled : Natural := 0;
+   Capturing : Boolean := False;
+   Packed_Limit : constant U64 :=
+     U64'Min (U64 (Natural'Last), 65_536 +
+                2 * U64'Min (U64 (Natural'Last), U64'Min (Max_Output_Bytes, Max_Block_Bytes)));
+   Interrupted : exception;
+
+   procedure Poll is
+   begin
+      if Cancel /= null and then Cancel.all then
+         raise Interrupted;
+      end if;
+   end Poll;
+
+   procedure Flush is
+      Local : Status_Code;
+      Continue : Boolean := True;
+      procedure Decode (Slot : Positive; Result : out Status_Code) is
+         Item : Job renames Batch (Slot);
+         Cursor, Used : Natural := 0;
+         Size : U64;
+         procedure Supply (B : out Byte_Array; N : out Natural) is
+         begin
+            N := Natural'Min (B'Length, Natural (Item.Raw.Length) - Cursor);
+            for I in 1 .. N loop
+               B (B'First + (I - 1)) := Item.Raw.Element (Cursor);
+               Cursor := Cursor + 1;
+            end loop;
+         end Supply;
+         procedure Store (B : Byte_Array; More : in out Boolean) is
+         begin
+            Item.Plain.Data (Used + 1 .. Used + B'Length) := B;
+            Used := Used + B'Length;
+            More := True;
+         end Store;
+      begin
+         Heap_Bytes.Allocate (Item.Plain, Natural (Item.Size));
+         XZ_Wide_Stream (Supply'Access, Store'Access, Item.Size, Size, Result, Item.Size,
+                         Expected => Item.Unpadded, Check_Id => Item.Check);
+         if Result = Ok and then (Size /= Item.Size or else U64 (Used) /= Size) then
+            Result := Invalid_Header;
+         end if;
+      end Decode;
+   begin
+      if Filled = 0 then
+         return;
+      end if;
+      Poll;
+      Parallel_Jobs.Run (Filled, Decode'Access, Local);
+      case Local is
+         when Ok => null;
+         when Insufficient_Memory => raise Over_Budget;
+         when Invalid_Checksum => raise Bad_Check;
+         when Unsupported_Method => raise Unsupported;
+         when Unexpected_End_Of_Input => raise Truncated;
+         when others => raise Bad_Header;
+      end case;
+      for I in 1 .. Filled loop
+         declare
+            Item : Job renames Batch (I);
+            Sent : Natural := 0;
+            Finish : Natural;
+         begin
+            while Sent < Item.Plain.Data'Length loop
+               Poll;
+               Finish := Sent + Natural'Min (16_384, Item.Plain.Data'Length - Sent);
+               Decoded_Size := Decoded_Size + U64 (Finish - Sent);
+               Consumer (Item.Plain.Data (Sent + 1 .. Finish), Continue);
+               if not Continue then
+                  raise Stopped;
+               end if;
+               Sent := Finish;
+            end loop;
+            Heap_Bytes.Finalize (Item.Plain);
+            Item.Raw.Clear;
+         end;
+      end loop;
+      Filled := 0;
+   end Flush;
+
    function Available return Boolean is
    begin
       if Pos > Last then
+         Poll;
          Read (Chunk, Last);
          if Last > Chunk'Length then
             raise Bad_Header;
@@ -28,6 +121,12 @@ is
    begin
       if not Available then
          raise Truncated;
+      end if;
+      if Capturing then
+         if U64 (Batch (Filled + 1).Raw.Length) >= Packed_Limit then
+            raise Over_Budget;
+         end if;
+         Batch (Filled + 1).Raw.Append (Chunk (Pos));
       end if;
       Pos := Pos + 1;
       return Chunk (Pos - 1);
@@ -69,7 +168,6 @@ is
 
       procedure Check_Index_Space (Count, Extra : Natural) is
          --  Include indicator, record count, four-byte alignment and CRC.
-         subtype U64 is Interfaces.Unsigned_64;
          Bytes : constant U64 := 1 + U64 (VLI_Length (U64 (Count))) + U64 (Records.Length) + U64 (Extra);
       begin
          if (Bytes + 3) / 4 * 4 + 4 > U64 (Max_Index_Bytes) then
@@ -185,6 +283,44 @@ is
             Feed (Count, Data, False);
          end Write;
 
+         --  Determine boundaries without decoding symbols. The worker
+         --  subsequently validates the entire block including its check.
+         procedure Scan_Chunks is
+            use Zlib.LZMA2_Framing;
+            Raw : Byte_Vectors.Vector renames Batch (Filled + 1).Raw;
+            Start : constant U64 := U64 (Raw.Length);
+            Limit : constant U64 := U64'Min (U64 (Natural'Last), U64'Min (Remaining, Max_Block_Bytes));
+            Control, Hi, Lo, Ignore : Byte;
+            Info : Control_Info;
+            N : Natural;
+         begin
+            loop
+               Control := Get;
+               Info := Decode_Control (Control, Size = 0);
+               exit when Info.Kind = End_Marker;
+               if Info.Kind = Invalid then
+                  raise Bad_Header;
+               end if;
+               Hi := Get;
+               Lo := Get;
+               if Info.Kind = Uncompressed then
+                  N := Uncompressed_Size (Hi, Lo);
+                  Size := Size + U64 (N);
+               else
+                  Size := Size + U64 (Compressed_Unpacked_Size (Control, Hi, Lo));
+                  Hi := Get;
+                  Lo := Get;
+                  N := Packed_Size (Hi, Lo) + Boolean'Pos (Info.Need_Props);
+               end if;
+               if Size > Limit then
+                  raise Over_Budget;
+               end if;
+               for I in 1 .. N loop
+                  Ignore := Get;
+               end loop;
+            end loop;
+            Packed := U64 (Raw.Length) - Start;
+         end Scan_Chunks;
       begin
          Header (1) := Code;
          Fill (Header (2 .. Header'Last));
@@ -263,15 +399,19 @@ is
          Check_Index_Space (Blocks + 1, 2);
          CryptoLib.Checksums.CRC32_Reset (CRC32);
          CryptoLib.Hashes.Initialize_SHA256 (SHA);
-         LZMA2_Decoder.Decode_Stream
-           (Get'Access, Write'Access, Interfaces.Unsigned_64'Min (Remaining, Max_Block_Bytes),
-            Window, Packed, Size, Local);
-         case Local is
-            when Ok => null;
-            when Insufficient_Memory => raise Over_Budget;
-            when Invalid_Header => raise Bad_Header;
-            when others => raise Unsupported;
-         end case;
+         if Workers > 1 then
+            Scan_Chunks;
+         else
+            LZMA2_Decoder.Decode_Stream
+              (Get'Access, Write'Access, Interfaces.Unsigned_64'Min (Remaining, Max_Block_Bytes),
+               Window, Packed, Size, Local, History);
+            case Local is
+               when Ok => null;
+               when Insufficient_Memory => raise Over_Budget;
+               when Invalid_Header => raise Bad_Header;
+               when others => raise Unsupported;
+            end case;
+         end if;
          if (Declared_Packed /= Interfaces.Unsigned_64'Last
              and then Declared_Packed /= Packed)
            or else (Declared_Plain /= Interfaces.Unsigned_64'Last
@@ -295,9 +435,25 @@ is
               Interfaces.Unsigned_64 (Header_Size + (if Legacy then 8 else 4) + Check_Size) + Packed;
             Plain : constant Interfaces.Unsigned_64 := Size;
          begin
+            if Expected > 0 and then Expected /= Unpadded then
+               raise Bad_Header;
+            end if;
             Check_Index_Space (Blocks + 1, VLI_Length (Unpadded) + VLI_Length (Plain));
             Append_VLI (Records, Unpadded);
             Append_VLI (Records, Plain);
+            if Workers > 1 then
+               Capturing := False;
+               Filled := Filled + 1;
+               Batch (Filled).Unpadded := Unpadded;
+               Batch (Filled).Size := Size;
+               Batch (Filled).Check := Flags (2);
+               Remaining := Remaining - Size;
+               Blocks := Blocks + 1;
+               if Filled = Workers then
+                  Flush;
+               end if;
+               return;
+            end if;
          end;
          Blocks := Blocks + 1;
          Feed (Count, [], True);
@@ -332,13 +488,17 @@ is
          Index_Length := Index_Length + 1;
       end Match_Index_Byte;
    begin
-      Expect ([16#FD#, 16#37#, 16#7A#, 16#58#, 16#5A#, 0]);
-      Fill (Flags);
-      Fill (Word);
-      if Flags (1) /= 0 or else Flags (2) > 15 then
-         raise Bad_Header;
-      elsif Compute_CRC32 (Flags) /= U32_LE_At (Word, 1) then
-         raise Bad_Check;
+      if Expected > 0 then
+         Flags := [0, Check_Id];
+      else
+         Expect ([16#FD#, 16#37#, 16#7A#, 16#58#, 16#5A#, 0]);
+         Fill (Flags);
+         Fill (Word);
+         if Flags (1) /= 0 or else Flags (2) > 15 then
+            raise Bad_Header;
+         elsif Compute_CRC32 (Flags) /= U32_LE_At (Word, 1) then
+            raise Bad_Check;
+         end if;
       end if;
       case Flags (2) is
          when 0 => Check_Size := 0;
@@ -351,7 +511,21 @@ is
          declare
             Code : constant Byte := Get;
          begin
+            if Expected > 0 then
+               if Code = 0 then
+                  raise Bad_Header;
+               end if;
+               Block (Code);
+               if Available then
+                  raise Bad_Header;
+               end if;
+               return;
+            end if;
             exit when Code = 0;
+            if Workers > 1 then
+               Batch (Filled + 1).Raw.Append (Code);
+               Capturing := True;
+            end if;
             Block (Code);
          end;
       end loop;
@@ -393,13 +567,16 @@ begin
    Decoded_Size := 0;
    loop
       Stream;
+      exit when Expected > 0;
       while Available and then Chunk (Pos) = 0 loop
          Expect ([0, 0, 0, 0]);
       end loop;
       exit when Pos > Last;
    end loop;
+   Flush;
    Status := Ok;
 exception
+   when Interrupted => Status := Cancelled;
    when Stopped => Status := Ok;
    when Bad_Header | Constraint_Error => Status := Invalid_Header;
    when Bad_Check => Status := Invalid_Checksum;

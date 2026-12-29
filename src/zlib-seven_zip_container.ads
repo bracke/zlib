@@ -183,6 +183,7 @@ package Zlib.Seven_Zip_Container is
       Encrypted_Size  : Interfaces.Unsigned_64;
       Compressed_Size : Interfaces.Unsigned_64;
       Plain_Size      : Interfaces.Unsigned_64;
+      Plain_CRC       : Interfaces.Unsigned_32;
       IV              : Byte_Array;
       LZMA_Props      : Byte) return Byte_Array;
    --  Build kEncodedHeader StreamsInfo for an AES -> LZMA header folder.
@@ -191,7 +192,7 @@ package Zlib.Seven_Zip_Container is
      (Main_Pack         : Byte_Array;
       Encrypted_Header  : Byte_Array;
       Compressed_Size   : Natural;
-      Plain_Header_Size : Natural;
+      Plain_Header      : Byte_Array;
       IV                : Byte_Array;
       LZMA_Props        : Byte;
       Status            : out Status_Code) return Byte_Array;

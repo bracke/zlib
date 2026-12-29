@@ -31,6 +31,7 @@ executables = [
    "zlib_bench_matrix",
    "zstd_file",
    "zlib_bench_zstd",
+   "fuzz_xz",
    "fuzz_zstd_roundtrip",
    "fuzz_zstd_mutation",
    "smoke_test",

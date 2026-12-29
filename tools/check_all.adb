@@ -136,6 +136,7 @@ begin
    Require_Readme_Tool ("check_all.adb");
    Require_Readme_Tool ("zstd_file.adb");
    Require_Readme_Tool ("zlib_bench_zstd.adb");
+   Require_Readme_Tool ("tools/fuzz/fuzz_xz.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_zstd_roundtrip.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_zstd_mutation.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_inflate.adb");
@@ -689,6 +690,7 @@ begin
    Run ("smoke test", Root, "./tools/bin/smoke_test", []);
    Run ("codec boundaries", Root, "./tools/bin/codec_interop_check", []);
 
+   Run ("fuzz XZ", Root, "./tools/bin/fuzz_xz", [new String'("64"), new String'("76")]);
    Run ("fuzz Zstandard roundtrip", Root, "./tools/bin/fuzz_zstd_roundtrip",
         [new String'("64"), new String'("74")]);
    Run ("fuzz Zstandard mutation", Root, "./tools/bin/fuzz_zstd_mutation",

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Native ZIP and 7z file metadata, independent of the larger codec fixtures.
 set -eu
+if test "$(uname -s)" = Darwin; then set -x; fi
 tool=${1:-tools/bin/codec_interop_check}
 case $tool in /*) ;; *) tool="$PWD/$tool" ;; esac
 dir=$(mktemp -d)
@@ -11,7 +12,18 @@ ln -s file first
 ln -s first second
 touch -h -t 202002020202.02 first
 stamp() {
-    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+    case $(uname -s) in
+        Darwin|FreeBSD) stat -f '%m' "$1" ;;
+        *) stat -c '%Y' "$1" ;;
+    esac
+}
+check_stamp() {
+    expected=$(stamp "$1")
+    actual=$(stamp "$2")
+    if test "$expected" != "$actual"; then
+        echo "$2 link timestamp was $actual, expected $expected" >&2
+        exit 1
+    fi
 }
 for fmt in zip 7z; do
     "$tool" --write-"$fmt" first "link.$fmt" first
@@ -19,10 +31,10 @@ for fmt in zip 7z; do
         out="$fmt-$reader"
         "$tool" --"$reader" "link.$fmt" "$out"
         test "$(readlink "$out/first")" = file
-        test "$(stamp first)" = "$(stamp "$out/first")"
+        check_stamp first "$out/first"
     done
     "$tool" --entry "link.$fmt" first "named-$fmt"
-    test "$(stamp first)" = "$(stamp "named-$fmt")"
+    check_stamp first "named-$fmt"
     if test "$(uname -s)" = Linux; then
         mkdir "src-$fmt"
         cp file "src-$fmt/file"

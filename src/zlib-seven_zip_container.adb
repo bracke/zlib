@@ -1322,6 +1322,7 @@ package body Zlib.Seven_Zip_Container is
       Encrypted_Size  : Interfaces.Unsigned_64;
       Compressed_Size : Interfaces.Unsigned_64;
       Plain_Size      : Interfaces.Unsigned_64;
+      Plain_CRC       : Interfaces.Unsigned_32;
       IV              : Byte_Array;
       LZMA_Props      : Byte) return Byte_Array
    is
@@ -1352,6 +1353,11 @@ package body Zlib.Seven_Zip_Container is
       Header.Append (16#0C#); --  CodersUnPackSize
       Append_Number (Header, Compressed_Size);
       Append_Number (Header, Plain_Size);
+      --  A decoder can produce the requested length even for a wrong
+      --  password. Verify the unpacked header before parsing its records.
+      Header.Append (16#0A#); --  kCRC
+      Header.Append (1);      --  all defined
+      Append_U32_LE (Header, Plain_CRC);
       Header.Append (16#00#); --  end UnPackInfo
       Header.Append (16#00#); --  end StreamsInfo
 
@@ -1362,7 +1368,7 @@ package body Zlib.Seven_Zip_Container is
      (Main_Pack         : Byte_Array;
       Encrypted_Header  : Byte_Array;
       Compressed_Size   : Natural;
-      Plain_Header_Size : Natural;
+      Plain_Header      : Byte_Array;
       IV                : Byte_Array;
       LZMA_Props        : Byte;
       Status            : out Status_Code) return Byte_Array
@@ -1381,7 +1387,8 @@ package body Zlib.Seven_Zip_Container is
              (Pack_Offset     => Interfaces.Unsigned_64 (Main_Pack'Length),
               Encrypted_Size  => Interfaces.Unsigned_64 (Encrypted_Header'Length),
               Compressed_Size => Interfaces.Unsigned_64 (Compressed_Size),
-              Plain_Size      => Interfaces.Unsigned_64 (Plain_Header_Size),
+              Plain_Size      => Interfaces.Unsigned_64 (Plain_Header'Length),
+              Plain_CRC       => Compute_CRC32 (Plain_Header),
               IV              => IV,
               LZMA_Props      => LZMA_Props);
          Storage : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Main_Pack'Length + Encrypted_Header'Length);

@@ -48,10 +48,13 @@ Workers, Mode, Max_Memory_Bytes and Cancel. Reserve 8 MiB per configured
 worker. The caller task polls cancellation before reading or writing. Jobs inherit the preceding 32 KiB and use byte-aligned
 flush boundaries. Only the last job finishes the raw stream.
 
-The compressor batches 64 KiB of input per worker. Up to 16 workers encode
+By default the compressor batches 64 KiB of input per worker. Up to 16 workers encode
 independent LZ4 blocks, XZ blocks or BZip2 blocks in parallel. BZip2 combines
 block checksums and writes one stream.
-The XZ writer emits one stream with a final index. Batches of 4 KiB
+The XZ writer emits one stream with a final index. For `Compress_Stream`,
+`Compress_File` and encoding with `Process_Stream`, set `XZ_Settings` to an
+`XZ_Options` record. Set `XZ_Block_Bytes` from 1 to 16,777,216 to change
+the independent block size. The writer still reads at most 64 KiB per call. Batches of 4 KiB
 of index records spill to a temporary file. The payload streams directly
 to the consumer. Temporary storage failures return `Output_File_Error`.
 Brotli uses one bit stream with literal contexts, backward copies, static
@@ -97,6 +100,16 @@ includes the indicator, record count, records, padding and CRC32. Even an
 empty stream needs eight index bytes. Records are checked against the
 incoming index without buffering a second copy.
 
+With `Workers > 1`, `XZ_Decompress_Stream` and XZ decoding in `Process_Stream`
+stage a batch of complete blocks. The caller reads ahead and delivers
+verified blocks in order. A later index or footer can still fail. Parallel
+staging limits packed bytes per block to twice the smaller of the total
+and block output caps plus 64 KiB, capped at Natural'Last. Use one worker
+for incremental delivery or unusually large packed blocks.
+Set `Max_Memory_Bytes` together with both caps as described in
+[codec resources](CODEC_RESOURCES.md). The optional `Cancel` predicate
+runs on the caller. A running batch joins before cancellation returns.
+
 `XZ (Input, Max_Output_Bytes, Status)` also limits concatenated streams.
 `BZip2_File_To_Consumer` and `XZ_File_To_Consumer` accept an output limit
 after the input limit. `XZ_LZMA2 (Input, Filters, Check, Status)` accepts
@@ -119,12 +132,15 @@ still require temporary storage. The existing overloads use a local workspace.
 
 `XZ_Options.Level` ranges from 1 to 9 and defaults to 3. Level 1 indexes
 token starts. Higher levels index the entire match and search progressively
-longer hash chains. Levels 4–9 also compare short matches with the next
-position. These settings are specific to this library. A higher level can
+longer hash chains. Levels 4–6 compare short matches with the next
+position. Levels 7–9 price literal, repeat and match paths over 64, 96 or
+128 bytes and take long matches directly. All levels track four repeat
+distances. These settings are specific to this library. A higher level can
 cost more time without reducing the output. `Dictionary_Log` ranges from
-12 to 20 and defaults to 16. The dictionary has `2 ** Dictionary_Log` bytes.
-The writer resets history at chunk boundaries and falls back to stored
-chunks when compression would increase the size.
+12 to 24 and defaults to 16. The dictionary has `2 ** Dictionary_Log` bytes.
+Dictionary history spans compressed and stored chunks inside a block.
+Each independent block starts fresh. A dictionary larger than the block
+cannot extend the match distance beyond the available data.
 
 `XZ (Input, Max_Output_Bytes, Status, Workers)` checks the combined decoded
 size before allocating the result and decodes all blocks in batches of up
@@ -133,6 +149,20 @@ Max_Block_Bytes)` reads exactly Length bytes at a zero-based decoded offset.
 It defaults to one worker and a 64 MiB limit per selected block. The input
 must contain the entire compressed image. Both calls support concatenated
 streams and four-byte padding. Each call scans the indexes afresh.
+
+For a file, use `XZ_Read_File_Range (Path, Offset, Length, Status)`. To
+read repeatedly, declare a limited `XZ_Seek_Index` and call
+`XZ_Open_Index (Index, Path, Status, Max_Memory_Bytes)` once. Check for
+`Ok` before using `XZ_Indexed_Size (Index)` and
+`XZ_Read_Indexed (Index, Offset, Length, Status, Workers)`. The reader
+uses a binary search and reuses per-worker history. Each read must fit
+the open-time budget including index storage and the result. Keep the
+file unchanged and use the index from one caller at a time. Reopening
+releases previous state even if the new open fails. `XZ_Close_Index` is
+idempotent and scope exit closes the file automatically. Closed indexes
+report zero size and reads return `Invalid_Header`. A polling `Cancel`
+predicate can interrupt indexing or stop between batches. A cancelled
+read returns an empty result and leaves an open index available for reuse.
 
 A range read validates every stream header, index and footer, then decompresses
 and verifies each overlapping block in full. Corruption in a skipped block
@@ -742,6 +772,11 @@ An empty ZIP or 7z returns an empty catalogue and `Ok`. Directory extraction
 succeeds without creating any files. A named lookup still requires a member.
 The 32-byte empty 7z form must have a valid start checksum, zero next-header
 offset and size, and the CRC of the empty sequence.
+
+New 7z archives with encrypted headers include the standard unpacked header CRC32
+in the folder metadata. The reader checks this value after decoding the header.
+A mismatch returns `Invalid_Password`. A CRC cannot distinguish a wrong password
+from damaged data.
 
 Use UTF-8 for 7z passwords. Both encrypted headers and payloads use the
 UTF-16LE representation without normalization or a terminating zero.

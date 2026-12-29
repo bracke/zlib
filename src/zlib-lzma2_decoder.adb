@@ -72,6 +72,25 @@ package body Zlib.LZMA2_Decoder is
       D          : Zlib.LZMA_Range_Decoders.Decoder;
       Target_Pos : constant Natural := Out_Pos + Chunk_Len;
       Pos_States : constant Natural := 2 ** Ctx.PB;
+
+      procedure Copy_Match (Distance, Length : Positive) is
+         Start : constant Natural := Out_Pos + 1;
+         Done : Natural := Natural'Min (Distance, Length);
+         N : Natural;
+      begin
+         if Distance = 1 then
+            Plain (Start .. Start + Length - 1) := [others => Plain (Out_Pos)];
+         else
+            --  Copy a disjoint prefix, then double it for overlapping matches.
+            Plain (Start .. Start + Done - 1) := Plain (Start - Distance .. Start - Distance + Done - 1);
+            while Done < Length loop
+               N := Natural'Min (Done, Length - Done);
+               Plain (Start + Done .. Start + Done + N - 1) := Plain (Start .. Start + N - 1);
+               Done := Done + N;
+            end loop;
+         end if;
+         Out_Pos := Out_Pos + Length;
+      end Copy_Match;
    begin
       if Status /= Ok then
          return;
@@ -221,10 +240,7 @@ package body Zlib.LZMA2_Decoder is
                         return;
                      end if;
 
-                     for I in 1 .. Len loop
-                        Out_Pos := Out_Pos + 1;
-                        Plain (Out_Pos) := Plain (Out_Pos - Distance);
-                     end loop;
+                     Copy_Match (Distance, Len);
 
                      Ctx.Prev := Plain (Out_Pos);
                   end;
@@ -251,10 +267,7 @@ package body Zlib.LZMA2_Decoder is
                         return;
                      end if;
 
-                     for I in 1 .. Len loop
-                        Out_Pos := Out_Pos + 1;
-                        Plain (Out_Pos) := Plain (Out_Pos - Distance);
-                     end loop;
+                     Copy_Match (Distance, Len);
 
                      Ctx.Rep3 := Ctx.Rep2;
                      Ctx.Rep2 := Ctx.Rep1;
@@ -318,7 +331,8 @@ package body Zlib.LZMA2_Decoder is
      (Get : not null access function return Byte;
       Write : not null access procedure (Data : Byte_Array);
       Limit : Interfaces.Unsigned_64; Window : Natural; Packed : out Interfaces.Unsigned_64;
-      Size : out Interfaces.Unsigned_64; Status : out Status_Code)
+      Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Scratch : access Byte_Array := null)
    is
       package Framing renames LZMA2_Framing;
       use type Interfaces.Unsigned_64;
@@ -328,6 +342,7 @@ package body Zlib.LZMA2_Decoder is
       Payload : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 65_537);
       History : Heap_Bytes.Holder;
       Capacity, Used : Natural := 0;
+      Buffer : access Byte_Array := Scratch;
       package Contexts is new Heap_Objects (Context);
       Decoder : Contexts.Holder;
       function Take return Byte is
@@ -338,6 +353,15 @@ package body Zlib.LZMA2_Decoder is
       end Take;
       procedure Reserve (Length : Positive; Reset : Boolean) is
       begin
+         if Scratch /= null then
+            if Reset then
+               Used := 0;
+            end if;
+            if Length > Scratch'Length - Used then
+               raise Over_Budget;
+            end if;
+            return;
+         end if;
          if Reset then
             Used := 0;
          elsif Capacity - Used < Length and then Used > Window then
@@ -403,12 +427,15 @@ package body Zlib.LZMA2_Decoder is
             end if;
             Size := Size + Interfaces.Unsigned_64 (Plain);
             Reserve (Plain, Info.Reset_Dict);
+            if Scratch = null then
+               Buffer := History.Data;
+            end if;
             for J in 1 .. Encoded loop
                Payload.Data (J) := Get.all;
             end loop;
             Packed := Packed + Interfaces.Unsigned_64 (Encoded);
             LZMA2_Decoder.Decode_Chunk
-              (Decoder.Data.all, Info, Payload.Data (1 .. Encoded), History.Data.all, Used, Plain, Window, Local);
+              (Decoder.Data.all, Info, Payload.Data (1 .. Encoded), Buffer.all, Used, Plain, Window, Local);
             if Local = Insufficient_Memory then
                raise Over_Budget;
             elsif Local /= Ok then
@@ -418,7 +445,7 @@ package body Zlib.LZMA2_Decoder is
                declare
                   N : constant Natural := Natural'Min (Plain, 16_384);
                begin
-                  Write (History.Data (Used - Plain + 1 .. Used - Plain + N));
+                  Write (Buffer (Used - Plain + 1 .. Used - Plain + N));
                   Plain := Plain - N;
                end;
             end loop;

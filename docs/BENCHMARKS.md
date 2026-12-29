@@ -9,14 +9,30 @@ comparisons can separate deterministic output size from timing variance.
 
 ## XZ encoder and indexed decoder
 
-The XZ writer now searches one hash chain per token, reuses the most
-recent distance and takes long matches directly. The previous encoder
-priced seven property combinations per 4 KiB chunk. On a repeated sentence,
-a Linux `perf record` profile of the earlier probe attributed 66.6% of
-samples to `LZMA_Match_Finder.Match_Length`. The current default keeps
-64 KiB of history and uses level 3. The 7z writer retains its own parser.
+The XZ encoder tracks four repeat distances and carries dictionary history
+across LZMA2 chunks. Levels 7–9 use a bounded price-based parser. The default
+keeps 64 KiB of history and uses level 3. The 7z writer retains its own parser.
 
-### Paired XZ measurements
+### Dictionary continuity and decoder changes
+
+Compared with `88946c4`, the level 3 writer reduced all three test files.
+The Linux x86-64 GNAT 15 release executables ran on CPU 2 in alternating
+order. Each figure is the median of three single-worker processes including
+file I/O. Both decoders read identical baseline streams. Stock XZ verified
+each new stream. The inputs were concatenated Ada bodies (2,344,969 bytes),
+Markdown guides (632,959 bytes) and the old release tool (10,311,512 bytes).
+
+| Input | Old bytes | New bytes | Old encode MiB/s | New encode MiB/s | Old decode MiB/s | New decode MiB/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Ada | 478,124 | 449,808 | 7.44 | 7.20 | 10.35 | 9.68 |
+| Guides | 229,760 | 218,980 | 4.72 | 4.08 | 4.97 | 4.87 |
+| Tool | 3,919,348 | 3,682,320 | 4.97 | 4.47 | 6.78 | 7.33 |
+
+Encoding was faster in 0 of 3 cases and decoding in 1 of 3. Concurrent
+builds made timings noisy. An earlier pass had faster decoding in 2 of 3.
+On the same Ada input levels 7 and 9 produced 385,076 and 367,124 bytes.
+
+### Earlier paired XZ measurements through 88946c4
 
 Linux x86-64, Ryzen 7 7840U, GNAT 15.2 release builds, CPU 2, three timed
 processes per input and revision. The first revision alternated by run.
@@ -50,12 +66,12 @@ used its preset 3 dictionary. Both Ada Zstandard and the Zstandard 1.5.5 CLI
 used level 3. Timings include startup and file I/O. Every output was checked
 against the original bytes and cross-decoded by the other implementation.
 
-| Ada source, 2,317,565 bytes | Encoded bytes | Encode MiB/s | Decode MiB/s |
+| Ada source, 2,344,988 bytes | Encoded bytes | Encode MiB/s | Decode MiB/s |
 |---|---:|---:|---:|
-| Ada XZ | 472,248 | 28.191 | 33.411 |
-| XZ Utils | 341,372 | 10.774 | 108.394 |
-| Ada Zstandard | 425,473 | 160.380 | 327.487 |
-| Zstandard CLI | 422,314 | 163.797 | 271.707 |
+| Ada XZ | 449,804 | 7.492 | 12.785 |
+| XZ Utils | 345,944 | 3.181 | 42.223 |
+| Ada Zstandard | 431,219 | 27.425 | 118.115 |
+| Zstandard CLI | 428,118 | 37.130 | 88.943 |
 
 Ada XZ encoded faster than stock XZ in 3 of 3 cases and decoded faster in
 0 of 3. Stock XZ produced smaller files in all three. Ada Zstandard was

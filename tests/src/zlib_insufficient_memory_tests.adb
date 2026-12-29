@@ -89,7 +89,7 @@ package body Zlib_Insufficient_Memory_Tests is
       Key : constant Byte_Array := AES.Derive_Key ("test", Empty, 19);
       Status : Status_Code := Ok;
       Image : constant Byte_Array := Container.Encrypted_Header_Archive
-        (Empty, AES.Encrypt_CBC (Key, IV, AES.Pad_To_Block (Packed)), Packed'Length, 1, IV, 16#5D#, Status);
+        (Empty, AES.Encrypt_CBC (Key, IV, AES.Pad_To_Block (Packed)), Packed'Length, [1], IV, 16#5D#, Status);
       Info : Container.Start_Header_Info;
       Passed : Boolean := False;
       Fail : Boolean := False;

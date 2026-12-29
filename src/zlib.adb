@@ -4395,7 +4395,8 @@ package body Zlib is
      (Format : Stream_Format; Input_Path, Output_Path : String;
       Max_Input_Bytes : Interfaces.Unsigned_64; Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0)
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536)
    is
       Input : Codec_Input;
       Output : Staged_Output.Staged_File;
@@ -4411,7 +4412,8 @@ package body Zlib is
       Open_Codec_Input (Input, Input_Path, Max_Input_Bytes);
       Staged_Output.Create (Output, Output_Path);
       Compress_Stream
-        (Format, Read'Access, Write'Access, Status, Workers, Options, Brotli_Window, Preset, Dictionary_ID);
+        (Format, Read'Access, Write'Access, Status, Workers, Options, Brotli_Window, Preset, Dictionary_ID,
+         XZ_Settings, XZ_Block_Bytes);
       SIO.Close (Input.File);
       if Status = Ok then
          Staged_Output.Commit (Output);
@@ -7575,16 +7577,41 @@ package body Zlib is
       Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
       Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64;
       Status : out Status_Code;
-      Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last) is separate;
+      Max_Block_Bytes : Interfaces.Unsigned_64; Max_Index_Bytes : Natural := Natural'Last;
+      History : access Byte_Array := null;
+      Expected : Interfaces.Unsigned_64 := 0; Check_Id : Byte := 0;
+      Workers : Compression_Workers := 1; Cancel : access function return Boolean := null) is separate;
+
+   function XZ_Reservation
+     (Block_Limit : Interfaces.Unsigned_64; Index_Limit : Natural; Workers : Compression_Workers)
+      return Interfaces.Unsigned_64
+   is
+      subtype U64 is Interfaces.Unsigned_64;
+      MiB : constant := 1_048_576;
+   begin
+      return MiB + 6 * U64 (Index_Limit) +
+        (if Workers = 1 then 2 * Block_Limit else U64 (Workers) * (2 * MiB + 12 * Block_Limit));
+   end XZ_Reservation;
 
    procedure XZ_Decompress_Stream
      (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
       Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
       Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
-      Max_Block_Bytes : Natural := Natural'Last; Max_Index_Bytes : Natural := Natural'Last) is
+      Max_Block_Bytes : Natural := Natural'Last; Max_Index_Bytes : Natural := Natural'Last;
+      Workers : Compression_Workers := 1;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) is
    begin
+      if XZ_Reservation (Interfaces.Unsigned_64 (Natural'Min (Max_Output_Bytes, Max_Block_Bytes)),
+                         Max_Index_Bytes, Workers) > Max_Memory_Bytes
+      then
+         Decoded_Size := 0;
+         Status := Insufficient_Memory;
+         return;
+      end if;
       XZ_Wide_Stream (Read, Consumer, Interfaces.Unsigned_64 (Max_Output_Bytes), Decoded_Size, Status,
-                      Interfaces.Unsigned_64 (Max_Block_Bytes), Max_Index_Bytes);
+                      Interfaces.Unsigned_64 (Max_Block_Bytes), Max_Index_Bytes,
+                      Workers => Workers, Cancel => Cancel);
    end XZ_Decompress_Stream;
 
    function XZ
@@ -7650,20 +7677,77 @@ package body Zlib is
 
    end Append_XZ_Footer;
 
-   function XZ_Indexed
-     (Input : Byte_Array; Offset : Interfaces.Unsigned_64; Length : Natural; Full : Boolean;
-      Workers : Compression_Workers; Max_Block_Bytes : Natural; Status : out Status_Code)
-      return Byte_Array is separate;
+   package XZ_Indexes is
+      subtype U64 is Interfaces.Unsigned_64;
+      procedure Close (Index : in out XZ_Seek_Index);
+      procedure Open
+        (Index : in out XZ_Seek_Index; Path : String; Budget : U64;
+         Cancel : access function return Boolean; Status : out Status_Code);
+      function Read
+        (Index : in out XZ_Seek_Index; Image : Byte_Array; Offset : U64; Length : Natural; Full : Boolean;
+         Workers : Compression_Workers; Max_Block_Bytes : Natural; Status : out Status_Code;
+         Cancel : access function return Boolean) return Byte_Array;
+      function From_Image
+        (Input : Byte_Array; Offset : U64; Length : Natural; Full : Boolean; Workers : Compression_Workers;
+         Max_Block_Bytes : Natural; Budget : U64; Cancel : access function return Boolean;
+         Status : out Status_Code) return Byte_Array;
+   end XZ_Indexes;
+   package body XZ_Indexes is separate;
+
+   overriding procedure Finalize (Index : in out XZ_Seek_Index) is
+   begin
+      XZ_Indexes.Close (Index);
+   end Finalize;
+
+   procedure XZ_Close_Index (Index : in out XZ_Seek_Index) renames XZ_Indexes.Close;
+
+   function XZ_Indexed_Size (Index : XZ_Seek_Index) return Interfaces.Unsigned_64 is (Index.Total);
+
+   procedure XZ_Open_Index
+     (Index : in out XZ_Seek_Index; Path : String; Status : out Status_Code;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) is
+   begin
+      XZ_Indexes.Open (Index, Path, Max_Memory_Bytes, Cancel, Status);
+   end XZ_Open_Index;
+
+   function XZ_Read_Indexed
+     (Index : in out XZ_Seek_Index; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Cancel : access function return Boolean := null) return Byte_Array is
+     (XZ_Indexes.Read (Index, [], Offset, Length, False, Workers, Max_Block_Bytes, Status, Cancel));
+
+   function XZ_Read_File_Range
+     (Path : String; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) return Byte_Array is
+      Index : XZ_Seek_Index;
+   begin
+      XZ_Open_Index (Index, Path, Status, Max_Memory_Bytes, Cancel);
+      if Status /= Ok then
+         return [];
+      end if;
+      return XZ_Read_Indexed (Index, Offset, Length, Status, Workers, Max_Block_Bytes, Cancel);
+   exception
+      when Storage_Error => Status := Insufficient_Memory; return [];
+   end XZ_Read_File_Range;
 
    function XZ
      (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
-      Workers : Compression_Workers) return Byte_Array is
-     (XZ_Indexed (Input, 0, Max_Output_Bytes, True, Workers, Max_Output_Bytes, Status));
+      Workers : Compression_Workers;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) return Byte_Array is
+     (XZ_Indexes.From_Image (Input, 0, Max_Output_Bytes, True, Workers, Max_Output_Bytes,
+                             Max_Memory_Bytes, Cancel, Status));
 
    function XZ_Read_Range
      (Input : Byte_Array; Offset : Interfaces.Unsigned_64; Length : Natural; Status : out Status_Code;
-      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024) return Byte_Array is
-     (XZ_Indexed (Input, Offset, Length, False, Workers, Max_Block_Bytes, Status));
+      Workers : Compression_Workers := 1; Max_Block_Bytes : Natural := 64 * 1_024 * 1_024;
+      Max_Memory_Bytes : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Cancel : access function return Boolean := null) return Byte_Array is
+     (XZ_Indexes.From_Image (Input, Offset, Length, False, Workers, Max_Block_Bytes,
+                             Max_Memory_Bytes, Cancel, Status));
 
    function XZ_LZMA2
      (Input : Byte_Array; Status : out Status_Code) return Byte_Array is
@@ -7787,7 +7871,8 @@ package body Zlib is
       Limits : Codec_Limits; Usage : out Codec_Usage; Status : out Status_Code;
       Workers : Compression_Workers := 1; Options : LZ4_Options := (others => <>);
       Brotli_Window : Brotli_Window_Log := 16; Cancel : access function return Boolean := null;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0) is separate;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536) is separate;
 
    procedure Compress_Stream
      (Format : Stream_Format;
@@ -7795,7 +7880,8 @@ package body Zlib is
       Write  : not null access procedure (Bytes : Byte_Array);
       Status : out Status_Code; Workers : Compression_Workers := 1;
       Options : LZ4_Options := (others => <>); Brotli_Window : Brotli_Window_Log := 16;
-      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0)
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0;
+      XZ_Settings : XZ_Options := (others => <>); XZ_Block_Bytes : XZ_Block_Size := 65_536)
    is
       --  Keep a bounded batch of index records. Spill only the records,
       --  never the payload, when the stream outgrows this batch.
@@ -7915,7 +8001,9 @@ package body Zlib is
       if Format /= LZ4_Frame and then (Preset'Length /= 0 or else Dictionary_ID /= 0) then
          Status := Unsupported_Preset_Dictionary;
       elsif Format = XZ_Stream then
-         Stream_Encoders.Encode (Format, Read, Write_XZ_Block'Access, Status, Workers, Options, Brotli_Window);
+         Stream_Encoders.Encode
+           (Format, Read, Write_XZ_Block'Access, Status, Workers, Options, Brotli_Window,
+            XZ_Settings => XZ_Settings, XZ_Block_Bytes => XZ_Block_Bytes);
          if Status = Ok then
             Finish_XZ;
          else

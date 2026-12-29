@@ -39,7 +39,7 @@ buffers and 4 KiB input and output slices wherever both were tested.
 The Inflate filter stayed within the idle watermark.
 
 The LZMA-alone writer used 4,844 task bytes for both repeating input
-sizes. Its 1 MiB case used 33,584 secondary bytes. The decoder used 15,692
+sizes. Its 1 MiB case used 33,584 secondary bytes. The decoder used 15,756
 task bytes and 1,058,832 secondary bytes for the same input.
 
 ## Memory ownership and limits
@@ -77,8 +77,8 @@ task bytes and 1,058,832 secondary bytes for the same input.
 
 ## Compiler survey
 
-The GNAT 15 release library produced 11,954 records including generated code
-and fuzz helpers. GCC classified 11,365 as static, 511 as dynamic with a
+The GNAT 15 release library produced 11,851 records including generated code
+and fuzz helpers. GCC classified 11,255 as static, 518 as dynamic with a
 bound and 78 as dynamic without a reported bound. The [individual frame
 review](DYNAMIC_FRAMES.md) covers all 52 from the preceding survey. See
 [heap usage](HEAP_USAGE.md) for allocation measurements and failure tests.
