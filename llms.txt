@@ -90,9 +90,9 @@ available, and encrypted wrong-password checks.
   `Zstd_Fast`. Set `Zstd_Options.Strategy` to override automatic selection.
 - Zstandard tools include `zstd_file`, `zlib_bench_zstd`,
   `fuzz_zstd_roundtrip` and `fuzz_zstd_mutation` under `tools/bin`.
-  Optional checks use `sh tools/check_zstd_interop.sh`, `sh tools/soak_zstd.sh`
-  and `perl tools/compare_zstd.pl`. Compare two streaming benchmark builds with
-  `perl tools/compare_zstd_streams.pl`. See docs/BENCHMARKS.md for cross-decoding,
+  Optional checks use `./tools/bin/zstd_interop`, `./tools/bin/soak_zstd`
+  and `./tools/bin/benchmark_driver zstd`. Compare two streaming benchmark builds with
+  `./tools/bin/benchmark_driver streams`. See docs/BENCHMARKS.md for cross-decoding,
   memory, worker counts and dictionary benchmarks. Set `ZLIB_ZSTD_PORTABLE=true`
   to test portable codec paths on Linux x86-64.
 - `Process_Stream` applies Codec_Limits and reports Codec_Usage for the four callback formats.
@@ -151,7 +151,7 @@ available, and encrypted wrong-password checks.
   `Archive_Limits` bounds ZIP and 7z directory extraction and typed file-list writes.
 - `Seven_Zip_Files` supports parallel independent folders, limits and cancellation.
 - `LZMA_Alone_Decompress_Stream` supports bounded history and output callbacks.
-- Run `sh tools/check_codec_interop.sh` for optional reference tool checks.
+- Run `./tools/bin/codec_interop` for optional reference tool checks.
 - tar_streams/ contains optional compressed TAR adapters for Tarlib.
 - `LZ4`: bounded one-shot native LZ4 frame decode;
   `LZ4_File_To_Consumer`: bounded file-to-callback facade
@@ -189,7 +189,7 @@ available, and encrypted wrong-password checks.
   directory. Only confined relative link targets are accepted.
   Typed ZIP_Files and Seven_Zip_Files can set Preserve_POSIX on Linux.
   Use Restore_POSIX_Attributes with a trusted catalogue after extraction.
-  Run sh tools/check_archive_attributes.sh after building tools on POSIX.
+  Run ./tools/bin/archive_attributes after building tools on POSIX.
 - 7z Swap2 and Swap4 support filtered writing, graph descriptors and extraction.
 - Empty ZIP and 7z archives return empty catalogues with `Ok`.
 - 7z Deflate64 selectors are `Seven_Zip_Codec_Deflate64` and `Seven_Zip_Graph_Deflate64`.
@@ -228,6 +228,9 @@ available, and encrypted wrong-password checks.
 
 ## Validation
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
 Use Alire GNAT 15 only. The manifests require `gnat_native = "^15"`, and the
 release guards fail unless `alr exec -- gnatls --version` reports GNATLS 15.x.
 Do not validate with plain system `gnat*`, `gnatprove`, or `gprbuild`.
@@ -245,9 +248,9 @@ alr exec -- gprbuild -P zlib.gpr
 ./tools/bin/check_all
 ```
 
-Build the release archive and SHA-256 file with `sh tools/package_release.sh`.
-Use `sh tools/check_release_package.sh` for the repeat build, package tests and consumer.
-Run `sh tools/check_reference_tools.sh` for the Linux reference comparisons.
+Build the release archive and SHA-256 file with `./tools/bin/release_driver package`.
+Use `./tools/bin/release_driver verify` for the repeat build, package tests and consumer.
+Run `./tools/bin/codec_interop --required` for the Linux reference comparisons.
 The optional compressed TAR crate has a separate check in `tar_streams/README.md`.
 
 If Ada tools are unavailable, report that and run static checks available in the

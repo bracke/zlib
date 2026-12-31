@@ -191,7 +191,7 @@ mutations draw from that corpus or newly generated frames. The corpus lasts
 one run and the seed reproduces the choices. This measures selected decoder
 branches and does not provide whole-program coverage.
 
-`sh tools/soak_zstd.sh` runs each Zstandard target with four fixed seeds
+`./tools/bin/soak_zstd` runs each Zstandard target with four fixed seeds
 and 12,500 iterations per seed for a total of 100,000 cases. An optional
 argument replaces the per-seed count. Linux CI uses 1,000 per seed on
 ordinary changes and runs the full campaign weekly. To replay a failure,

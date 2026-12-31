@@ -63,17 +63,18 @@ now use one byte per element, reducing their combined upper limit from
 
 ## Recover the inlined allocations
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
 Run the following separately from the [stack probe](STACK_USAGE.md).
-The script joins the call graph to the optimized code by compiler symbol.
+The driver joins the call graph to the optimized code by compiler symbol.
 It fails if a frame marked dynamic with zero objects has no matching
 allocation. Check the source expressions when the output changes.
 
 ```sh
-alr exec -- sh -c '
-  alr build --release -- --subdirs=stack_sites -j3 -cargs:Ada \
+alr build --release -- --subdirs=stack_sites -j3 -cargs:Ada \
     -fstack-usage -fcallgraph-info=su,da -fdump-tree-optimized-lineno
-'
-sh tools/stack_audit/sites.sh
+./tools/bin/audit_driver sites
 ```
 
 For the other frames, inspect the object lists with

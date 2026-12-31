@@ -27,4 +27,15 @@ cryptolib = "*"
 
 [[actions]]
 type = "test"
-command = ["sh", "tools/test_package.sh"]
+directory = "tests"
+command = ["alr", "--non-interactive", "update"]
+
+[[actions]]
+type = "test"
+directory = "tests"
+command = ["alr", "--non-interactive", "build"]
+
+[[actions]]
+type = "test"
+directory = "tests"
+command = ["./bin/tests"]

@@ -29,9 +29,11 @@ jobs:
       - name: Build source archive and SHA-256 checksum
         env:
           RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-        run: sh tools/package_release.sh
+        run: |
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr
+          ./tools/bin/release_driver package
       - name: Rebuild, compare and test the extracted package and consumer
-        run: sh tools/check_release_package.sh
+        run: ./tools/bin/release_driver verify
       - name: Record the validated revision and checksum
         run: |
           echo "Source commit $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

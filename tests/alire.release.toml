@@ -1,0 +1,12 @@
+name = "tests"
+description = "Packaged zlib test suite"
+version = "0.1.0"
+executables = ["tests"]
+[gpr-set-externals]
+ZLIB_STACK_CHECK = "true"
+[[depends-on]]
+gnat_native = "^15"
+aunit = "^26.0.0"
+zlib = "*"
+[[pins]]
+zlib = { path = ".." }

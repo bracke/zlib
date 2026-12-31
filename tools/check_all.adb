@@ -139,6 +139,7 @@ begin
    Require_Readme_Tool ("tools/fuzz/fuzz_xz.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_zstd_roundtrip.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_zstd_mutation.adb");
+   Require_Readme_Tool ("tools/soak_zstd.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_inflate.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_streaming_inflate.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_compress_roundtrip.adb");

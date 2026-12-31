@@ -125,30 +125,29 @@ refuse the first request of at least 32 KiB from a child thread. Four
 consumer failures raise Storage_Error on delivery after reading starts.
 All 18 returned Insufficient_Memory. Four slow consumers completed and four
 cancellations returned Cancelled. Every run finished with zero tracked
-live bytes. The script checks archive rollback and temporary file cleanup.
+live bytes. The driver checks archive rollback and temporary file cleanup.
 The [reservation inventory](CODEC_RESOURCES.md) describes the separate
 accounting rules. A measured peak cannot establish a safe reservation.
 
 ## Reproduce from the repository root
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
+Use a separate Linux checkout. The `resources` command builds the release
+probes and runs the failure checks in a temporary directory. The remaining
+commands save individual measurements for inspection.
+
 ```sh
-alr exec -- sh -c '
-  alr build --release -- --subdirs=stack_audit -j3 -cargs:Ada -fstack-usage -fcallgraph-info=su,da &&
-  grep -E "Build_Profile.*:=.*release" config/zlib_config.gpr &&
-  gprbuild -P tools/heap_audit/heap.gpr -p -j3 --subdirs=stack_audit -cargs:Ada -fstack-usage -fcallgraph-info=su,da
-'
-probe=$PWD/obj/heap_audit/stack_audit/check_failures
-work=$(mktemp -d)
-(cd "$work" && timeout 30 "$probe")
-rmdir "$work"
-sh tools/heap_audit/matrix.sh workers > /tmp/workers.csv 2> /tmp/tasks.log
-sh tools/heap_audit/run.sh 4096 sweep > /tmp/heap-small.csv
-sh tools/heap_audit/run.sh 65536 sample > /tmp/heap-medium.csv
-sh tools/heap_audit/run.sh 1048576 > /tmp/heap-large.csv
+./tools/bin/audit_driver resources
+./tools/bin/audit_driver matrix workers > /tmp/workers.csv 2> /tmp/tasks.log
+./tools/bin/audit_driver heap 4096 sweep > /tmp/heap-small.csv
+./tools/bin/audit_driver heap 65536 sample > /tmp/heap-medium.csv
+./tools/bin/audit_driver heap 1048576 > /tmp/heap-large.csv
 ```
 
 The sample mode tests three positions when an operation exceeds 100 calls.
-The script exits unsuccessfully for a missed injection, a live allocation,
+The driver exits unsuccessfully for a missed injection, a live allocation,
 an unexpected result, an arena allocation or a failed round trip. To replay
 one refusal, run e.g. `obj/heap_audit/stack_audit/measure_heap bzip2 encode 4096 6`.
 

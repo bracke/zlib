@@ -414,12 +414,15 @@ successfully when `7z` is not on `PATH`.
 
 ## Release readiness
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
 The release manifest declares the [MIT license](LICENSE). Before publication,
 run `tools/bin/check_all` from the repository root and confirm that it ends
 with `zlib release checklist passed`.
 
-Build a source distribution with `sh tools/package_release.sh` and verify it
-with `sh tools/check_release_package.sh`. The [packaging guide](docs/TESTING.md#release-source-archive)
+Build a source distribution with `./tools/bin/release_driver package` and verify it
+with `./tools/bin/release_driver verify`. The [packaging guide](docs/TESTING.md#release-source-archive)
 covers dependencies, checksums and workflow artifacts.
 
 ## Documentation
@@ -499,7 +502,7 @@ deterministic fuzz drivers which use the internal deterministic `Zlib.Fuzzing` h
 - `zlib_deflate_stored_file.adb`
 - `zlib_deflate_fixed_file.adb`
 - `zlib_deflate_dynamic_file.adb`
-- `codec_interop_check.adb` checks codec boundaries and supports `sh tools/check_codec_interop.sh`
+- `codec_interop_check.adb` checks codec boundaries and supports `./tools/bin/codec_interop`
 - `zlib_compress_file.adb`
 - `zlib_streaming_roundtrip.adb`
 - `gzip_file.adb`
@@ -515,9 +518,9 @@ deterministic fuzz drivers which use the internal deterministic `Zlib.Fuzzing` h
 - `zlib_bench_raw.adb` optional raw-default compression benchmark
 - `zstd_file.adb` Zstandard dictionary training, file compression, decoding and range reads
 - `zlib_bench_zstd.adb` verified Zstandard throughput and ratio benchmarks
-- `tools/check_zstd_interop.sh` differential CLI and independent seek-table checks
-- `tools/compare_zstd.pl` end-to-end comparison and regression thresholds
-- `tools/soak_zstd.sh` extended Zstandard fuzz campaign
+- `tools/bin/zstd_interop` differential CLI and independent seek-table checks
+- `tools/bin/benchmark_driver zstd` end-to-end comparison and regression thresholds
+- `tools/soak_zstd.adb` extended Zstandard fuzz campaign
 - `tools/fuzz/fuzz_xz.adb`
 - `tools/fuzz/fuzz_zstd_roundtrip.adb`
 - `tools/fuzz/fuzz_zstd_mutation.adb`

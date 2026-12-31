@@ -59,6 +59,9 @@ reading and writing, and other archive readers.
 
 ## Build and validation
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
 Use Alire GNAT 15. All manifests require `gnat_native = "^15"`.
 Run GNAT tools through `alr exec --` in the relevant crate. Plain system
 `gnat*`, `gnatprove` and `gprbuild` may select an older compiler.
@@ -94,7 +97,7 @@ set -e
 (cd tools && alr build)
 ./tools/bin/check_all
 (cd tests && alr build --release && ./bin/tests)
-sh tools/check_release_consumer.sh candidate
+./tools/bin/release_driver consumer candidate
 ```
 
 `check_all` already runs GNATprove, development tests, example builds,
@@ -102,18 +105,18 @@ smoke tests, fuzz checks and `check_zlib`. **Skip standalone `check_zlib`
 when running `check_all`.** The release-profile tests are a separate check.
 The candidate consumer uses the sibling CryptoLib checkout. To verify an
 index containing both releases without pins, run
-`sh tools/check_release_consumer.sh index`.
+`./tools/bin/release_driver consumer index`.
 
 For Linux release checks, install the reference tools and put HWZip on
 `PATH` as described in [CI](.github/workflows/ci.yml). With the tools built,
-run `sh tools/check_archive_attributes.sh` and
-`sh tools/check_reference_tools.sh`. Run `sh tools/check_resources.sh` in a
+run `./tools/bin/archive_attributes` and
+`./tools/bin/codec_interop --required`. Run `./tools/bin/audit_driver resources` in a
 separate Linux checkout to isolate the release probes from development builds.
 If a tool is unavailable, report the skipped checks and perform the available
 static checks. See [testing](docs/TESTING.md).
 
-Build the source distribution from a clean tree with `sh tools/package_release.sh`.
-Run `sh tools/check_release_package.sh` to verify reproducibility and test the
+Build the source distribution from a clean tree with `./tools/bin/release_driver package`.
+Run `./tools/bin/release_driver verify` to verify reproducibility and test the
 extracted archive. Update the source file selection when adding a new layout.
 See [release packaging](docs/TESTING.md#release-source-archive).
 
@@ -124,8 +127,8 @@ from the repository root. The interoperability check uses the stock `zstd`
 CLI. Retain failing seeds and add regression cases for fixes.
 
 ```sh
-sh tools/check_zstd_interop.sh
-sh tools/soak_zstd.sh 1000
+./tools/bin/zstd_interop
+./tools/bin/soak_zstd 1000
 ```
 
 For performance comparisons, build the tools and dependencies in release
@@ -133,7 +136,7 @@ mode. The tools manifest defaults dependencies to development builds.
 
 ```sh
 (cd tools && alr build --profiles='*=release' -- zstd_file.adb zlib_bench_zstd.adb)
-perl tools/compare_zstd.pl
+./tools/bin/benchmark_driver zstd
 ```
 
 Use [benchmarks](docs/BENCHMARKS.md) for streaming and decode comparisons.
@@ -183,3 +186,16 @@ Examples must use only the public root package for crate APIs, check
 `Status_Code` results and exit with a nonzero status on failure. Register
 each example in `examples/alire.toml`, `examples/examples.gpr`,
 `examples/README.md` and `README.md`.
+
+## Ada automation
+
+Use Ada 2022 for automation, including builds, tests, fixture generators,
+benchmarks, release checks and CI helpers. Do not create, generate, restore
+or run scripts. This includes temporary wrappers and inline interpreter
+commands. Use the existing compiled tools and pass arguments directly.
+If a tool is missing, implement it in Ada and document how to build and
+test it. Keep test inputs as data and use compiled helpers for executable
+fixtures.
+
+Run `alr test` from the repository root. Keep the build and test commands
+as separate Alire actions in `alire.toml`.

@@ -34,6 +34,7 @@ executables = [
    "fuzz_xz",
    "fuzz_zstd_roundtrip",
    "fuzz_zstd_mutation",
+   "soak_zstd",
    "smoke_test",
    "seven_zip_interop_check",
    "codec_interop_check",

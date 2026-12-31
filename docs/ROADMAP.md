@@ -41,7 +41,7 @@ the [resource inventory](CODEC_RESOURCES.md).
   cases excluded from the CI selection.
 
   ```sh
-  sh tools/check_reference_tools.sh
+  ./tools/bin/codec_interop --required
   ```
 
 - [x] Ensure the optional TAR job checks out the sibling dependencies in
@@ -121,8 +121,8 @@ features without an earlier baseline explicitly.
   ```sh
   set -e
   (cd tests && alr build --release && ./bin/tests)
-  sh tools/check_zstd_interop.sh
-  sh tools/soak_zstd.sh 1000
+  ./tools/bin/zstd_interop
+  ./tools/bin/soak_zstd 1000
   ```
 
 **Done when** a fresh consumer builds against the release manifest, the

@@ -90,7 +90,7 @@ export LC_ALL=C
 unset XZ_BASELINE
 cat src/*.adb | head -c 262144 > /tmp/xz-ada-sample
 for level in 1 2 3 4 5 6 7 8 9; do
-    XZ_BENCH_LEVEL=$level XZ_BENCH_RUNS=5 taskset -c 2 perl tools/compare_xz.pl /tmp/xz-ada-sample
+    XZ_BENCH_LEVEL=$level XZ_BENCH_RUNS=5 taskset -c 2 ./tools/bin/benchmark_driver xz /tmp/xz-ada-sample
 done
 ```
 
@@ -190,16 +190,16 @@ high-effort cases under the same conditions. The encoded sizes again matched.
 To repeat, save the baseline release `codec_interop_check` outside the build
 tree before building the new version. Paired mode uses the saved executable
 as the binary input and fails on any change to the compressed bytes.
-Pass file paths to select a custom corpus. The script concatenates them in
+Pass file paths to select a custom corpus. The driver concatenates them in
 argument order.
 
 ```sh
 (cd tools && alr build --profiles='*=release' -- codec_interop_check.adb)
 export XZ_BASELINE=/path/to/saved/codec_interop_check XZ_BENCH_RUNS=5
-taskset -c 2 perl tools/compare_xz.pl
+taskset -c 2 ./tools/bin/benchmark_driver xz
 cat src/*.adb | head -c 262144 > /tmp/xz-ada-sample
 for level in 7 8 9; do
-    XZ_BENCH_LEVEL=$level taskset -c 2 perl tools/compare_xz.pl /tmp/xz-ada-sample
+    XZ_BENCH_LEVEL=$level taskset -c 2 ./tools/bin/benchmark_driver xz /tmp/xz-ada-sample
 done
 unset XZ_BASELINE XZ_BENCH_RUNS
 ```
@@ -273,13 +273,16 @@ They do not measure scaling with worker count.
 
 ```sh
 (cd tools && alr build --profiles='*=release' -- codec_interop_check.adb zstd_file.adb)
-taskset -c 2 perl tools/compare_xz.pl
+taskset -c 2 ./tools/bin/benchmark_driver xz
 ```
 
 Pass file paths to concatenate a custom corpus of up to 256 MiB.
 Set `XZ_BENCH_RUNS` to a positive odd number to change the repetition count.
 
 ## Cross-codec matrix
+
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
 
 This earlier comparison predates the XZ encoder changes above.
 
@@ -331,9 +334,9 @@ project builds separately from the command-line tools.
 ```sh
 set -e
 (cd tools && alr build --profiles='*=release' && alr exec -- gprbuild -P heap_audit/heap.gpr -p)
-taskset -c 2,3 sh tools/heap_audit/matrix.sh bench "$PWD/obj/heap_audit/measure_workers" \
+taskset -c 2,3 ./tools/bin/audit_driver matrix bench "$PWD/obj/heap_audit/measure_workers" \
   > /tmp/codec-runs.csv 2> /tmp/codec-tasks.log
-perl tools/heap_audit/summarize.pl /tmp/codec-runs.csv > /tmp/codec-summary.csv
+./tools/bin/audit_driver summarize /tmp/codec-runs.csv > /tmp/codec-summary.csv
 ```
 
 For paired runs, set `BASE_PROBE` to an absolute path to the previous
@@ -806,18 +809,18 @@ one level, the chunk size and optionally the iterations per process.
 cp tools/bin/zlib_bench_zstd /tmp/previous-zstd-bench
 # After changing the encoder, rebuild with the same profile.
 (cd tools && alr build --profiles='*=release' -- -j8 zlib_bench_zstd.adb)
-ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 perl tools/compare_zstd_streams.pl \
+ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 ./tools/bin/benchmark_driver streams \
   /tmp/previous-zstd-bench tools/bin/zlib_bench_zstd /tmp/ada-corpus 10 4096 2
 ```
 
-The script alternates which build runs first. It defaults to five
+The driver alternates which build runs first. It defaults to five
 pairs, one verified round trip per model per process and a 128 KiB
 window. Use a positive odd number of pairs. Rates are medians across
 processes. The encode and decode ratios are medians of the new rate
 divided by the old rate **within each pair**. A ratio above 1 means
 the new build was faster. These ratios can differ from dividing the
 two reported medians. Frame sizes must stay stable within each build
-and model. The script reports both sizes so a change between builds
+and model. The driver reports both sizes so a change between builds
 is visible.
 
 When both executables support decode-only mode, use `--decode` and
@@ -827,7 +830,7 @@ size, two decode rates and their paired ratio. Its default workspace
 window is 8 MiB.
 
 ```sh
-ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 perl tools/compare_zstd_streams.pl --decode \
+ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 ./tools/bin/benchmark_driver streams --decode \
   /tmp/previous-zstd-bench tools/bin/zlib_bench_zstd /tmp/ada-corpus /tmp/ada-corpus.zst 4096 8
 ```
 
@@ -856,16 +859,16 @@ in release mode and run the comparison from the repository root.
 
 ```sh
 (cd tools && alr build --profiles='*=release' -- -j8 zstd_file.adb)
-perl tools/compare_zstd.pl
+./tools/bin/benchmark_driver zstd
 ```
 
-The script builds a corpus
+The driver builds a corpus
 from the Ada implementation files and checks restored bytes from both tools.
 Results include process startup, file I/O and shutdown. On success
 `zstd_file` exits after its file and worker scopes have completed. This
 avoids the fixed 10 ms tasking shutdown delay observed with GNAT 15
 on Linux. The library never exits the process. Each row uses the median
-of three runs by default. The script alternates which encoder runs first.
+of three runs by default. The driver alternates which encoder runs first.
 The native CLI defaults to a 1 MiB window. The library default is 128 KiB.
 Stock selects its own window by default. Set `ZSTD_WINDOW_LOG` to an integer
 from 17 through 23 to pass the same window log to both encoders. This
@@ -886,22 +889,22 @@ available, run both encoders on that core using the same snapshot.
 
 ```sh
 cat src/*.adb > /tmp/ada-corpus
-ZSTD_LEVELS=6,7,8,9,10 ZSTD_CROSS_DECODE=1 ZSTD_BENCH_RUNS=7 taskset -c 3 perl tools/compare_zstd.pl /tmp/ada-corpus
-ZSTD_WINDOW_LOG=22 ZSTD_LEVELS=10,12 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl /tmp/ada-corpus
-ZSTD_FAST_LEVELS=1 ZSTD_BENCH_RUNS=31 taskset -c 3 perl tools/compare_zstd.pl /tmp/ada-corpus
+ZSTD_LEVELS=6,7,8,9,10 ZSTD_CROSS_DECODE=1 ZSTD_BENCH_RUNS=7 taskset -c 3 ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
+ZSTD_WINDOW_LOG=22 ZSTD_LEVELS=10,12 ZSTD_CROSS_DECODE=1 ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
+ZSTD_FAST_LEVELS=1 ZSTD_BENCH_RUNS=31 taskset -c 3 ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
 ```
 
-Run `ZSTD_DECODE_FRAMES=16 perl tools/compare_zstd.pl` to spread process
+Run `ZSTD_DECODE_FRAMES=16 ./tools/bin/benchmark_driver zstd` to spread process
 startup time across 16 concatenated copies of each compressed frame.
-The default is one frame. The script checks the entire decoded output
+The default is one frame. The driver checks the entire decoded output
 and limits it to 256 MiB. Encoding throughput and compressed sizes always
 refer to a single copy of the corpus.
 
 Set `ZSTD_CROSS_DECODE=1` to add a `cross_decode_MiB_s` column. Each row
 then reports how fast that decoder reads the other encoder's frames at the
-same level. The script alternates decoder order on each compressed input.
+same level. The driver alternates decoder order on each compressed input.
 For a comparison on identical stock input, compare the reference
-row's `decode_MiB_s` with the Ada row's `cross_decode_MiB_s`. The script
+row's `decode_MiB_s` with the Ada row's `cross_decode_MiB_s`. The driver
 verifies both restored files against the original bytes outside the timed
 interval. The minimum decoding threshold applies to the Ada decoder's own
 frames.
@@ -914,7 +917,7 @@ example, to measure concurrent decoding of 16 frames, run
 
 ```sh
 ZSTD_LEVELS=6,7,8,9,10 ZSTD_DECODE_FRAMES=16 ZSTD_PARALLEL_DECODE=1 ZSTD_CROSS_DECODE=1 \
-  perl tools/compare_zstd.pl /tmp/ada-corpus
+  ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
 ```
 
 The parallel file decoder can buffer 2 MiB of compressed data and
@@ -1389,7 +1392,7 @@ worker and a 4 MiB window. Rates include file I/O and process startup.
 Stock decompressed each encoded file and the harness checked its bytes.
 
 Encoding rates are five-run medians in MiB/s. The log is the generated
-12,240,000-byte input from the interoperability script. The other inputs
+12,240,000-byte input from the interoperability driver. The other inputs
 are the same snapshots as above.
 
 | Input | Level | Previous MiB/s | Ada MiB/s | Stock MiB/s | Previous bytes | Ada bytes | Stock bytes |
@@ -3019,14 +3022,14 @@ The rates include process startup and file I/O and are in MiB/s.
 
 Run the following command twice with the two release builds of
 `zstd_file`. Use the same input versions for each comparison. The log
-is the 12,240,000-byte file generated by `tools/check_zstd_interop.sh`.
-The script rotates the three encoders over five runs per case at a
+is the 12,240,000-byte file generated by `tools/bin/zstd_interop`.
+The driver rotates the three encoders over five runs per case at a
 4 MiB window, checks stable frame lengths and verifies the first
 frame for each encoder against the input using the stock decoder.
 It writes CSV to standard output and summaries to standard error.
 
 ```sh
-taskset -c 8 perl tools/compare_zstd_panel.pl "$old" "$new" \
+taskset -c 8 ./tools/bin/benchmark_driver panel "$old" "$new" \
   log oui.txt LICENSES.chromium.html typescript.js validusage.json BidiTest.txt
 ```
 
@@ -3054,12 +3057,12 @@ when repeated phrases return. These are level 10 medians in MiB/s.
 #### Decoding stock frames
 
 Use two release builds of `zstd_file` to repeat the decoder comparison.
-The script reports medians in CSV and checks the first output from each
+The driver reports medians in CSV and checks the first output from each
 decoder byte for byte. It checks the output length on every run. For
 small inputs it limits the number of copies to 1,024.
 
 ```sh
-taskset -c 8 perl tools/compare_zstd_decode.pl "$old" "$new" \
+taskset -c 8 ./tools/bin/benchmark_driver decode "$old" "$new" \
   oui.txt log LICENSES.chromium.html typescript.js BidiTest.txt llvm
 ```
 
@@ -3183,7 +3186,7 @@ perl -e '
   my @records = map { pack "C*", map { int rand 256 } 1 .. 32 } 1 .. 2048;
   print $records[int rand @records] for 1 .. 262144;
 ' > catalog
-taskset -c 8 perl tools/compare_zstd_decode.pl "$old" "$new" \
+taskset -c 8 ./tools/bin/benchmark_driver decode "$old" "$new" \
   oui.txt log LICENSES.chromium.html typescript.js BidiTest.txt llvm catalog
 ```
 
@@ -3363,7 +3366,7 @@ Save each CSV under its level so the results stay distinguishable.
 
 ```sh
 for level in 6 7 8 9 10; do
-  ZSTD_FRAME_LEVEL=$level taskset -c 8 perl tools/compare_zstd_decode.pl \
+  ZSTD_FRAME_LEVEL=$level taskset -c 8 ./tools/bin/benchmark_driver decode \
     "$old" "$new" log BidiTest.txt llvm > "decode-$level.csv"
 done
 ```
@@ -3464,7 +3467,7 @@ a streaming speedup.
 | longcatalog | 557.75 | 836.50 | 1116.89 | 1734.85 | 808.91 | 1227.26 |
 
 The fixed six-file encoding comparison at levels 10–12 used
-`tools/compare_zstd_panel.pl` on CPU 8. The revised build beat stock
+`tools/bin/benchmark_driver panel` on CPU 8. The revised build beat stock
 in 17 of 18, 18 of 18 and 18 of 18 cases. Taking the median of
 the three five-run medians per case gave 18 of 18 for both Ada builds.
 The first run's only loss was TypeScript at level 10. Its three-run
@@ -4018,7 +4021,7 @@ rates. Each comparison uses its own medians and win count.
 
 ## Paired performance checks
 
-For the cross-codec matrix, run `perl tools/heap_audit/check_performance.pl paired.csv`
+For the cross-codec matrix, run `./tools/bin/audit_driver check-performance paired.csv`
 on the summary produced with both candidate and baseline probes. Use the same
 host and CPU affinity for both, with no competing builds. The check expects
 56 cases including four new LZMA rows. Each direction must retain at least

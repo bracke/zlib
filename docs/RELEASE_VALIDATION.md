@@ -71,7 +71,7 @@ scripts, with separate sibling checkouts for CryptoLib and Project Tools. Genera
 executables and local proof caches were excluded. Follow the [validation commands](TESTING.md)
 and [TAR setup](../tar_streams/README.md) to reproduce the checks.
 
-The [consumer check](../tools/check_release_consumer.sh) verified both LZMA writers using
+The [consumer check](../tools/bin/release_driver consumer) verified both LZMA writers using
 the [release manifest](../alire.release.toml) and the [public example](../examples/lzma_alone_roundtrip.adb).
 A path-based build used the public CryptoLib source at revision `b37c4c1`. A separate consumer
 installed the 0.1.0 and CryptoLib 0.1.0-dev source archives from a temporary Alire 1.4 index
@@ -103,7 +103,7 @@ the exact 64-bit output limit, the delivered count and the final status.
 The Linux checks used 7-Zip 23.01, Info-ZIP zip 3.0 and unzip 6.00, gzip 1.12, bzip2 1.0.8,
 XZ Utils 5.4.5, Zstandard 1.5.5, Brotli 1.1.0, LZ4 1.9.4 and bsdtar 3.7.2.
 
-- [Reference checks](../tools/check_reference_tools.sh) passed, including 228 selected bidirectional
+- [Reference checks](../tools/bin/codec_interop --required) passed, including 228 selected bidirectional
   7z checks with zero skips, both LZMA-alone directions, linked and independent LZ4 frames, Brotli
   and ZIP method 93. XZ Utils recovered both known-size and end-marker streams. Stock 7-Zip
   extracted both BCJ2 graphs built from plain input. HWZip 2.4 extracted all four Reduce factors,

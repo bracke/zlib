@@ -29,6 +29,7 @@ project Tools is
       "fuzz_xz.adb",
       "fuzz_zstd_roundtrip.adb",
       "fuzz_zstd_mutation.adb",
+      "soak_zstd.adb",
       "smoke_test.adb",
       "seven_zip_interop_check.adb",
       "codec_interop_check.adb",

@@ -1,0 +1,7 @@
+name = "consumer"
+version = "0.1.0"
+description = "Fresh release consumer"
+executables = ["lzma_alone_roundtrip"]
+[[depends-on]]
+gnat_native = "^15"
+zlib = "=0.1.0"

@@ -1,0 +1,11 @@
+project Drivers is
+   for Source_Dirs use (".");
+   for Main use ("audit_driver.adb", "release_driver.adb", "benchmark_driver.adb", "zstd_interop.adb",
+                 "archive_attributes.adb", "codec_interop.adb");
+   for Object_Dir use "../obj/drivers";
+   for Exec_Dir use "../bin";
+   for Create_Missing_Dirs use "True";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnatwa", "-gnatyM120", "-gnata", "-gnato");
+   end Compiler;
+end Drivers;

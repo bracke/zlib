@@ -16,7 +16,7 @@ files written here and read stock solid Deflate64 folders with and without AES.
 
 The archive regressions include prefixed ZIP32 and ZIP64 files, a 7z
 signature crossing a read boundary, multi-folder encoded headers, rejected
-stream count mismatches and invalid UTF-16LE. The interoperability script
+stream count mismatches and invalid UTF-16LE. The interoperability driver
 checks Japanese and supplementary characters in both directions with 7-Zip
 and extracts a 7z archive after a stub larger than 1 MiB.
 
@@ -31,7 +31,6 @@ an older compiler outside Alire.
 Build each crate to generate its Alire configuration, then run the aggregate checklist.
 
 ```sh
-set -e
 alr build
 alr exec -- gnatls --version
 (cd tests && alr build)
@@ -579,25 +578,25 @@ A release/completeness pass should verify that:
 
 ## Optional Zstandard interoperability check
 
-After building the tools, run `sh tools/check_zstd_interop.sh` from the
-repository root with the reference `zstd` CLI and Perl installed. The script prints
-a fresh temporary directory and leaves its files for inspection. The library
+After building the tools, run `./tools/bin/zstd_interop` from the
+repository root with the reference `zstd` CLI installed. The driver prints
+a fresh temporary directory and retains its files on failure. The library
 and normal test suite run independently of this optional executable.
 
-The script compares restored bytes in both directions. It covers negative
+The driver compares restored bytes in both directions. It covers negative
 and high levels, checksums disabled by the reference writer, raw and trained
 dictionaries, independent frames, single-frame parallel compression,
 fixed-memory encoding, exact block boundaries and mixed concatenated frames.
 It checks both orders of a narrow alphabet and random bytes within an
 odd-sized block at maximum acceleration. It also switches between custom
 and predefined sequence tables inside one frame. A stock level-19 log
-with an 8 MiB window exercises queued copies. The script compares both
+with an 8 MiB window exercises queued copies. The driver compares both
 decoders on late mutations and checks that rejected inputs leave no file.
 It also encodes the log at levels 10 and 12 with a 4 MiB window and uses
 the reference decoder to check the resulting distant matches.
 A stock frame larger than the circular history exercises matches
 around the 16-, 32- and 64-byte copy boundaries in both file decoders.
-The script also permutes 1,024 records after a block with identical
+The driver also permutes 1,024 records after a block with identical
 32-byte prefixes and different suffixes. AUnit limits the size added
 by the permuted block at levels 10–12 and verifies its decoded bytes. A separate eight-worker
 test checks output order across six frames of different sizes. A repeated prefix
@@ -614,7 +613,7 @@ run-length blocks, exact periods and interrupted periods. The
 [streaming benchmark](BENCHMARKS.md#zstandard) verifies each round trip
 across callbacks, prepared workspaces and filters.
 
-The script also needs Perl for the independent seek table check. It builds
+The driver independently checks seek tables. It builds
 a checksum-free table over stock frames, requests a decoded range crossing
 frame boundaries and checks parallel decoding. In the reverse direction it
 parses native entries, checks their sizes and hash words and decodes each
@@ -651,7 +650,7 @@ or byte order of the release executable before benchmarking it.
 
 ## Required Linux interoperability checks
 
-After building tools, run `sh tools/check_reference_tools.sh`. This checks
+After building tools, run `./tools/bin/codec_interop --required`. This checks
 for the CI reference binaries, verifies codec output including .lzma and
 runs the bidirectional 7z corpus. The separate [TAR job](../tar_streams/README.md)
 builds the optional adapter against Tarlib and Hostkit and runs all four wrappers.
@@ -659,10 +658,10 @@ Failures from native tools, reference commands or byte comparisons fail the job.
 
 ## Optional codec interoperability
 
-After building the tools, run `sh tools/check_codec_interop.sh` from the root.
-The script uses GNU coreutils, gzip, xz, bzip2 and 7z. It reports skipped checks for missing
+After building the tools, run `./tools/bin/codec_interop` from the root.
+The driver uses GNU coreutils, gzip, xz, bzip2 and 7z. It reports skipped checks for missing
 bsdtar, lz4 or brotli executables. Supply a file as an argument to change
-the input. The script checks the zlib header, DICTID and trailer independently
+the input. The driver checks the zlib header, DICTID and trailer independently
 using awk. A stored prefix supplies dictionary history to gzip for an independent
 check of the raw Deflate blocks. A two-worker XZ test checks the number of blocks and streams with
 `xz --robot --list`. Both a native two-block image and a stock SHA-256
@@ -680,14 +679,14 @@ overlaps, block diagnostics, raw resets, index spilling and repair.
 Additional cases exercise fragmented worker batches, explicit padding,
 raw steps, short remote reads, borrowed tables, LRU prefetch, sidecar
 validation, multiple block errors and strict staged repair.
-The external script checks an extreme profile with a 96 KiB dictionary. See [XZ errors](ERRORS.md#xz-decoding-and-indexed-reads).
+The external driver checks an extreme profile with a 96 KiB dictionary. See [XZ errors](ERRORS.md#xz-decoding-and-indexed-reads).
 The program checks XZ filters in both directions with zero and nonzero branch offsets, decodes
 LZMA-alone with a 4 KiB dictionary and compares extracted bytes for each
 supported ZIP method. Stock 7-Zip supplies Stored, Deflate, Deflate64, BZip2,
 LZMA with an end marker and PPMd8. When available, the zstd CLI supplies
 independent frames for methods 93 and 20. The `--zip-count` check verifies
 automatic ZIP64 selection at 65,534, 65,535 and 65,536 entries. 7-Zip
-also tests the resulting 65,536-entry archive. The script tests two BZip2
+also tests the resulting 65,536-entry archive. The driver tests two BZip2
 blocks in one stream and compares two files from a stock solid 7z folder
 for Copy, LZMA, LZMA2, PPMd, BZip2, Deflate and Deflate64, both with and without AES.
 Additional solid LZMA2 cases apply x86 BCJ and Delta. Four-input BCJ2
@@ -710,29 +709,30 @@ header cleanup, sparse 7z checksums, external folder and name streams,
 a Copy stage following BCJ2 and explicit unverified RAR delivery. The RAR
 test verifies that opting in still enforces a stored CRC.
 
-After building tools, run `sh tools/check_archive_attributes.sh` on Linux,
+After building tools, run `./tools/bin/archive_attributes` on Linux,
 macOS or FreeBSD with Info-ZIP installed. Linux also needs `7z`, `acl` and
-`attr` and a filesystem supporting ACLs and user attributes. The script
+`attr` and a filesystem supporting ACLs and user attributes. The driver
 checks link order, link timestamps, parent replacement during extraction
 and Linux hard links, read-only files, ACLs and binary xattrs.
 The native 7z writer creates a three-link chain for both file and in-memory
-extraction. The script repeats the test with `7zz` when available, falling
+extraction. The driver repeats the test with `7zz` when available, falling
 back to `7z` outside macOS. Some macOS p7zip builds follow the links despite
 `-snl`, which leaves regular files in the test archive.
 
-Run `./tools/check_archive_attributes.ps1` from PowerShell on Windows with link
+Build with `alr exec -- gprbuild -P tools/drivers/drivers.gpr windows_attributes.adb`.
+Run `./tools/bin/windows_attributes.exe` from PowerShell on Windows with link
 creation enabled. It tests native links and rejects junction traversal.
 
-The interop script uses 7-Zip and Info-ZIP to check executable permissions,
+The interop driver uses 7-Zip and Info-ZIP to check executable permissions,
 timestamps and relative symlinks, including dangling links, escaping targets
 and existing links in output paths. It checks byte-segmented ZIP, native split ZIP output,
 a nine-coder 7z chain and a 4,100-entry multipart 7z. The 65,536-entry ZIP
 listing exercises repeated catalogue window refills. With `zip` and `zipnote`,
-the script extracts a ZIP with over 4 MB of central records under a 3 MB
+the driver extracts a ZIP with over 4 MB of central records under a 3 MB
 memory budget. Info-ZIP rejoins the 100-disk version for a byte comparison.
 7-Zip 23.01 rejected this layout from both Info-ZIP and Zlib in local testing.
 With HWZip on PATH,
-the script checks Shrink, Reduce and Implode in both directions, including
+the driver checks Shrink, Reduce and Implode in both directions, including
 all four native Reduce factors. Set `LARGE_RAR=1` with UnRAR 7 or newer
 to check a 5 GiB dictionary and a match more than 4 GiB back. Allow about
 8 GiB of RAM for dictionary growth. The decoded output is checked in chunks.
@@ -743,7 +743,7 @@ Set `LEGACY_ZIP_FIXTURES_DIR` to a directory containing `SHRUNK.ZIP`,
 `imploding-4Kdict-2trees.zip`, `imploding-8Kdict-3trees.zip` and
 `lorem-ipsum-implode.zip` from the
 [Commons Compress fixtures](https://github.com/apache/commons-compress/tree/master/src/test/resources).
-The script compares both ZIP extraction paths with Info-ZIP `unzip`.
+The driver compares both ZIP extraction paths with Info-ZIP `unzip`.
 
 Set `VOLUME_FIXTURES_DIR` to a directory with the five
 [libmspack multi_basic_pt cabinets](https://github.com/kyz/libmspack/tree/master/libmspack/test/test_files/cabd)
@@ -752,11 +752,11 @@ Include all parts of `test_rar_multivolume_single_file`,
 `test_rar_multivolume_multiple_files`, `test_read_format_rar5_multiarchive`
 and `test_read_format_rar5_multiarchive_solid`, plus
 `test_read_format_rar5_hardlink.rar` and `test_read_format_rar5_symlink.rar`.
-The script compares the files with UnRAR and checks the cabinet contents.
+The driver compares the files with UnRAR and checks the cabinet contents.
 
 Set `RAR_FIXTURES_DIR` to a directory of decoded
 [libarchive test archives](https://github.com/libarchive/libarchive/tree/master/libarchive/test)
-and install UnRAR to compare the RAR filter and encrypted samples. The script
+and install UnRAR to compare the RAR filter and encrypted samples. The driver
 uses `test_read_format_rar_filter.rar` and the RAR4 and RAR5 variants of
 `encrypted`, `encrypted_filenames`, `solid_encrypted` and
 `solid_encrypted_filenames`. It also checks that a wrong password delivers
@@ -767,7 +767,7 @@ injects Storage_Error during delivery.
 
 Run `./tools/bin/fuzz_xz 1000 76` to compare serial and indexed decoding,
 including concatenated streams, mutations, exact ranges and truncation.
-The aggregate checker runs 64 iterations. The reference script checks
+The aggregate checker runs 64 iterations. The reference driver checks
 native levels 1, 3, 7, 8 and 9 with the stock XZ decoder. It also checks
 a tuned binary-tree stream with a 32 MiB dictionary and exchanges raw LZMA2
 with XZ Utils in both directions. XZ regressions cover trusted local and remote reloads,
@@ -801,32 +801,36 @@ A separate scale check used one million zero bytes compressed by
 40,000,096-byte version 4 sidecar and reopened it under a 2,000,000-byte
 index budget. The last four decoded bytes matched before and after reopening.
 
-Run `XZ_MATRIX=1 sh tools/check_codec_interop.sh` to test every ordered sequence
+Run `XZ_MATRIX=1 ./tools/bin/codec_interop` to test every ordered sequence
 of zero to three prefilters, including repetitions, followed by LZMA2.
-The script tests each order with all four checks in both directions. It uses
-default filter properties for this sweep. With RISC-V support the sweep covers
-820 orders. If `xz` lacks `--riscv`, the script reports the skip and tests
-585 orders. The native tests still exercise RISC-V.
+The driver tests each order with all four checks in both directions. It uses
+default filter properties for this sweep. The sweep covers 585 orders.
 
 See also [TAR integration](../tar_streams/README.md).
 
 ## Release source archive
+
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
 
 Start in a clean source checkout on Linux with GNU tar, GNU coreutils, gzip
 and the GNAT 15 Alire toolchain. The verification step uses the sibling
 `../cryptolib` checkout. It needs AUnit from the configured Alire index.
 
 ```sh
-sh tools/package_release.sh
+./tools/bin/release_driver package
 (cd obj/packages && sha256sum -c SHA256SUMS)
-sh tools/check_release_package.sh
+./tools/bin/release_driver verify
 ```
 
-Both scripts take an optional output directory. The default `obj/packages`
+Both drivers take an optional output directory. The default `obj/packages`
 is separate from earlier validation snapshots. The builder reads the stable
 version from `alire.release.toml`, installs it as the pin-free root `alire.toml`
 and writes `zlib-<version>.tar.gz` and `SHA256SUMS`. It includes sources,
 examples, tests, fixtures, tools, adapters and guides from the working tree.
+The archive uses `tests/alire.release.toml` as its test manifest. Its only
+path pin points to the packaged library. The release test actions run Alire
+update, build and the test executable directly from the tests directory.
 Use a clean checkout because matching untracked source files are included.
 The builder normalizes entry order, timestamps, modes and ownership and
 omits the original name and timestamp from the gzip header.
@@ -845,9 +849,9 @@ Creating a GitHub release and submitting to Alire remain manual steps.
 
 ## Release consumer and regression checks
 
-Run `sh tools/check_release_consumer.sh candidate` from the root to build
+Run `./tools/bin/release_driver consumer candidate` from the root to build
 a fresh example with the release manifest and the local CryptoLib checkout.
-Run the same script with `dependency` to resolve CryptoLib via Alire before
+Run the same driver with `dependency` to resolve CryptoLib via Alire before
 publication, then `index` to fetch both releases by version after publication.
 An incomplete dependency solution fails the check.
 
@@ -857,11 +861,11 @@ It pins only the package under test and resolves AUnit and CryptoLib from
 the configured index. Development builds retain the local CryptoLib pin.
 
 Linux CI builds HWZip 2.4 from the checksum-pinned upstream source with
-`sh tools/build_hwzip.sh "$destination"`. Put that directory on PATH
-for `sh tools/check_reference_tools.sh`. The legacy ZIP check verifies
+`./tools/bin/release_driver hwzip "$destination"`. Put that directory on PATH
+for `./tools/bin/codec_interop --required`. The legacy ZIP check verifies
 the method number before decoding each reference archive.
 
-In a separate Linux GNAT 15 checkout, `sh tools/check_resources.sh`
+In a separate Linux GNAT 15 checkout, `./tools/bin/audit_driver resources`
 checks all 82 stack cases, the 4 KiB heap sweep and all 52 worker cases.
 The failure probe also checks staged file cleanup for ZIP and 7z writers
 after each injected allocation failure.

@@ -100,18 +100,19 @@ variable storage. Callers and callees may be active at the same time.
 
 ## Reproduce from the repository root
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
 Use a fresh audit object directory for a new survey to avoid stale compiler reports.
-The nested build selects release inside the Alire GNAT 15 environment.
+Confirm that the profile check prints `release` before building the probe.
 
 ```sh
-alr exec -- sh -c '
-  alr build --release -- --subdirs=stack_audit -j3 -cargs:Ada -fstack-usage -fcallgraph-info=su,da &&
-  grep -E "Build_Profile.*:=.*release" config/zlib_config.gpr &&
-  gprbuild -P tools/stack_audit/audit.gpr -p -j3 --subdirs=stack_audit -cargs:Ada -fstack-usage -fcallgraph-info=su,da
-'
-sh tools/stack_audit/frames.sh > /tmp/frames.tsv
-sh tools/stack_audit/run.sh > /tmp/stack.csv 2> /tmp/stack.log
-sh tools/stack_audit/check.sh /tmp/stack.csv
+alr build --release -- --subdirs=stack_audit -j3 -cargs:Ada -fstack-usage -fcallgraph-info=su,da
+grep -E "Build_Profile.*:=.*release" config/zlib_config.gpr
+alr exec -- gprbuild -P tools/stack_audit/audit.gpr -p -j3 --subdirs=stack_audit -cargs:Ada -fstack-usage -fcallgraph-info=su,da
+./tools/bin/audit_driver frames > /tmp/frames.tsv
+./tools/bin/audit_driver stack > /tmp/stack.csv 2> /tmp/stack.log
+./tools/bin/audit_driver check-stack /tmp/stack.csv
 obj/audit/stack_audit/measure_stack zstd_into 1048576 3 six_bit
 ```
 
