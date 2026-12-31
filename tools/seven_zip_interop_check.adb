@@ -963,7 +963,7 @@ begin
    Ensure_Clean_Directory (Work_Root);
 
    declare
-      Include_RISCV : constant Boolean := Ada.Environment_Variables.Value ("ZLIB_CHECK_RISCV", "1") /= "0";
+      Include_RISCV : constant Boolean := Ada.Environment_Variables.Value ("ZLIB_CHECK_RISCV", "0") /= "0";
       RISCV_Supported : constant Boolean := Include_RISCV and then Seven_Zip_Supports_RISCV;
    begin
       if Include_RISCV and then not RISCV_Supported then

@@ -15,7 +15,7 @@ procedure Codec_Interop_Check is
    package IO renames Ada.Streams.Stream_IO;
    Status : Status_Code;
 
-   Include_RISCV : constant Boolean := Ada.Environment_Variables.Value ("ZLIB_CHECK_RISCV", "1") /= "0";
+   Include_RISCV : constant Boolean := Ada.Environment_Variables.Value ("ZLIB_CHECK_RISCV", "0") /= "0";
 
    procedure Check is
    begin

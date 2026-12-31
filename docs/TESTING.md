@@ -512,16 +512,16 @@ input/output chunk sizes, repeat counts, and optional `--expect-size` validation
 
 `tools/bin/seven_zip_interop_check` is an optional interoperability lane. When
 `7z` is on `PATH`, it creates a deterministic payload corpus, verifies native
-Copy, Deflate, Deflate64, BZip2, LZMA, LZMA2, PPMd, BCJ+LZMA, Delta+LZMA, and, when stock
-support is present, RISCV+LZMA archives with stock `7z`. It verifies matching
+Copy, Deflate, Deflate64, BZip2, LZMA, LZMA2, PPMd, BCJ+LZMA and Delta+LZMA
+archives with stock `7z`. It verifies matching
 stock-created archives with the native extractor, and also covers file-list
 archives with directory entries, BCJ2, solid LZMA/LZMA2/PPMd archives,
 AES-encrypted payloads, encrypted headers, and multi-volume archives both
 directions. The encrypted cases also verify listing and wrong-password
 rejection. It fails on any byte mismatch. When `7z` is missing, it prints a
-skip message and exits successfully. When `7z` predates the RISC-V method, it
-skips only the RISC-V stock cases. The final line reports executed check count
-and skip count so optional coverage is visible in logs. It is built by
+skip message and exits successfully. RISC-V is not a supported platform:
+RISCV+LZMA archives are checked only with `ZLIB_CHECK_RISCV=1` and a `7z`
+that knows the method. The final line reports executed check count and skip count so optional coverage is visible in logs. It is built by
 `tools/tools.gpr` but is not part of the mandatory pure-Ada release checklist.
 
 ## Deterministic fuzz smoke tests

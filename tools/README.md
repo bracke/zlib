@@ -29,8 +29,9 @@ for the archive contents, local verification and workflow triggers.
 ## Codec interoperability
 
 Run `./tools/bin/codec_interop --required` to require the Linux CI tool set
-and run the 7z corpus in both directions. The CI selection sets
-`ZLIB_CHECK_RISCV=0`. Use the separate [worker probes](../docs/HEAP_USAGE.md#worker-batches)
+and run the 7z corpus in both directions. RISC-V is not a supported
+platform, so its filter is left out; `ZLIB_CHECK_RISCV=1` includes it. Use the
+separate [worker probes](../docs/HEAP_USAGE.md#worker-batches)
 and [codec matrix](../docs/BENCHMARKS.md#cross-codec-matrix) for release measurements.
 
 Run `./tools/bin/codec_interop` after building the tools. It calls
