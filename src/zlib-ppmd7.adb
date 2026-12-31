@@ -78,8 +78,11 @@ package body Zlib.PPMd7 is
    end record;
 
    --  7z range decoder.
-   type Range_Dec is record
+   type Range_Dec
+     (Source : access procedure (Data : out Byte_Array; Count : out Natural) := null) is limited record
       Code      : U32 := 0;
+      Low       : U32 := 0;
+      RAR       : Boolean := False;
       Rng       : U32 := 0;
       In_Buf    : Byte_Array_Access;  --  not owned; aliases input
       In_Pos    : Natural := 0;       --  next byte index in In_Buf
@@ -88,7 +91,8 @@ package body Zlib.PPMd7 is
    end record;
 
    --  7z range encoder. Output bytes accumulate in Out_Buf (grown on demand).
-   type Range_Enc is record
+   type Range_Enc
+     (Sink : access procedure (Data : Byte_Array) := null) is limited record
       Low        : U64 := 0;
       Rng        : U32 := 16#FFFF_FFFF#;
       Cache      : Byte := 0;
@@ -1075,6 +1079,10 @@ package body Zlib.PPMd7 is
 
    function Read_Byte (RD : in out Range_Dec) return U32 is
    begin
+      if RD.In_Pos = RD.In_Last and then RD.Source /= null then
+         RD.Source (RD.In_Buf.all, RD.In_Last);
+         RD.In_Pos := 0;
+      end if;
       if RD.In_Pos < RD.In_Last then
          declare
             B : constant Byte := RD.In_Buf (RD.In_Pos);
@@ -1092,7 +1100,7 @@ package body Zlib.PPMd7 is
    begin
       RD.Code := 0;
       RD.Rng := 16#FFFF_FFFF#;
-      if Read_Byte (RD) /= 0 then
+      if not RD.RAR and then Read_Byte (RD) /= 0 then
          return False;
       end if;
       for I in 1 .. 4 loop
@@ -1107,7 +1115,24 @@ package body Zlib.PPMd7 is
 
    procedure Range_Normalize (RD : in out Range_Dec) is
    begin
-      if RD.Rng < Top_Value then
+      if RD.RAR then
+         loop
+            if (RD.Low xor (RD.Low + RD.Rng)) >= Top_Value then
+               exit when RD.Rng >= 16#8000#;
+               RD.Rng := (-RD.Low) and 16#7FFF#;
+            end if;
+            if RD.Rng = 0 then
+               raise Constraint_Error;
+            end if;
+            declare
+               B : constant U32 := Read_Byte (RD);
+            begin
+               RD.Code := Shift_Left (RD.Code, 8) or B;
+            end;
+            RD.Low := Shift_Left (RD.Low, 8);
+            RD.Rng := Shift_Left (RD.Rng, 8);
+         end loop;
+      elsif RD.Rng < Top_Value then
          declare
             B : constant U32 := Read_Byte (RD);
          begin
@@ -1128,12 +1153,16 @@ package body Zlib.PPMd7 is
    function Get_Threshold (RD : in out Range_Dec; Total : U32) return U32 is
    begin
       RD.Rng := RD.Rng / Total;
-      return RD.Code / RD.Rng;
+      return (RD.Code - RD.Low) / RD.Rng;
    end Get_Threshold;
 
    procedure Range_Decode (RD : in out Range_Dec; Start, Size : U32) is
    begin
-      RD.Code := RD.Code - Start * RD.Rng;
+      if RD.RAR then
+         RD.Low := RD.Low + Start * RD.Rng;
+      else
+         RD.Code := RD.Code - Start * RD.Rng;
+      end if;
       RD.Rng := RD.Rng * Size;
       Range_Normalize (RD);
    end Range_Decode;
@@ -1142,7 +1171,14 @@ package body Zlib.PPMd7 is
       New_Bound : constant U32 := Shift_Right (RD.Rng, 14) * Size0;
       Sym       : U32;
    begin
-      if RD.Code < New_Bound then
+      if RD.RAR then
+         if Get_Threshold (RD, Bin_Scale) < Size0 then
+            Range_Decode (RD, 0, Size0);
+            return 0;
+         end if;
+         Range_Decode (RD, Size0, Bin_Scale - Size0);
+         return 1;
+      elsif RD.Code < New_Bound then
          Sym := 0;
          RD.Rng := New_Bound;
       else
@@ -1319,7 +1355,10 @@ package body Zlib.PPMd7 is
 
    procedure Append_Byte (RE : in out Range_Enc; B : Byte) is
    begin
-      if RE.Out_Len >= RE.Out_Buf'Length then
+      if RE.Out_Len = RE.Out_Buf'Length and then RE.Sink /= null then
+         RE.Sink (RE.Out_Buf.all);
+         RE.Out_Len := 0;
+      elsif RE.Out_Len >= RE.Out_Buf'Length then
          declare
             New_Buf : constant Byte_Array_Access :=
               new Byte_Array'(0 .. RE.Out_Buf'Length * 2 - 1 => 0);
@@ -1544,6 +1583,178 @@ package body Zlib.PPMd7 is
    ----------------------------------------------------------------------
    --  Top-level entry points.
    ----------------------------------------------------------------------
+
+   overriding procedure Finalize (State : in out RAR_Model) is
+      procedure Free_Model is new Ada.Unchecked_Deallocation (CPpmd7, Model_Access);
+   begin
+      if State.Data /= null then
+         Free_Pool (State.Data.Base);
+         Free_Model (State.Data);
+      end if;
+   end Finalize;
+
+   procedure Decode_RAR
+     (State : in out RAR_Model;
+      Get : not null access function return Natural;
+      Put : not null access procedure (B : Byte);
+      Copy : not null access procedure (Distance, Length : Positive);
+      Filter : not null access procedure (Read : not null access function return Natural);
+      End_File : out Boolean; Status : out Status_Code; Memory_Limit : Natural)
+   is
+
+      procedure Read (Data : out Byte_Array; Count : out Natural) is
+      begin
+         Data (Data'First) := Byte (Get.all);
+         Count := 1;
+      end Read;
+      RD : Range_Dec (Read'Access);
+      Flags : constant Natural := Get.all mod 128;
+      Order : Natural := Flags mod 32 + 1;
+      Memory, Escape, Value, Distance : Natural;
+      function Next return Natural is
+         N : constant Integer := Decode_Symbol (State.Data.all, RD);
+      begin
+         if N not in 0 .. 255 then
+            raise Constraint_Error;
+         end if;
+         return N;
+      end Next;
+      procedure Release is
+      begin
+         Free_Pool (RD.In_Buf);
+      end Release;
+   begin
+      End_File := False;
+      Status := Unsupported_Method;
+      if Flags / 32 mod 2 /= 0 then
+         if Order = 1 then
+            return;
+         end if;
+         Memory := (Get.all + 1) * 1_048_576;
+         if Memory > Memory_Limit then
+            Status := Insufficient_Memory;
+            return;
+         end if;
+         if Order > 16 then
+            Order := 16 + 3 * (Order - 16);
+         end if;
+         Finalize (State);
+         State.Data := new CPpmd7;
+         Setup_Pool (State.Data.all, U32 (Memory));
+      elsif State.Data = null then
+         Status := Invalid_Block_Type;
+         return;
+      end if;
+      Escape := (if Flags >= 64 then Get.all else 2);
+      if Flags >= 64 then
+         State.Data.Init_Esc := Escape;
+      end if;
+      if Flags / 32 mod 2 /= 0 then
+         Init (State.Data.all, Order);
+      end if;
+      RD.RAR := True;
+      RD.In_Buf := new Byte_Array (0 .. 0);
+      if not Range_Init (RD) then
+         raise Constraint_Error;
+      end if;
+      loop
+         Value := Next;
+         if Value /= Escape then
+            Put (Byte (Value));
+         else
+            Value := Next;
+            case Value is
+               when 0 | 2 =>
+                  End_File := Value = 2;
+                  Status := Ok;
+                  exit;
+               when 3 => Filter (Next'Access);
+               when 4 =>
+                  Distance := 0;
+                  for I in 1 .. 3 loop
+                     Distance := Distance * 256 + Next;
+                  end loop;
+                  Copy (Distance + 2, Next + 32);
+               when 5 => Copy (1, Next + 4);
+               when others => Put (Byte (Escape));
+            end case;
+         end if;
+      end loop;
+      Release;
+   exception
+      when Constraint_Error =>
+         Release;
+         Status := Invalid_Block_Type;
+      when others =>
+         Release;
+         raise;
+   end Decode_RAR;
+
+   procedure Stream
+     (Read : not null access procedure (Data : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Data : Byte_Array);
+      Encoding : Boolean; Size : Interfaces.Unsigned_64; Order : Positive; Mem_Size : Interfaces.Unsigned_32;
+      Status : out Status_Code)
+   is
+      P : CPpmd7;
+      RD : Range_Dec (Read);
+      RE : Range_Enc (Write);
+      Input, Output : Byte_Array_Access;
+      N : Natural := 0;
+      Sym : Integer;
+      procedure Release is
+      begin
+         Free_Pool (P.Base);
+         Free_Pool (Input);
+         Free_Pool (Output);
+      end Release;
+   begin
+      Status := Invalid_Block_Type;
+      Setup_Pool (P, Mem_Size);
+      Init (P, Order);
+      Input := new Byte_Array (0 .. 32_767);
+      Output := new Byte_Array (0 .. 32_767);
+      if Encoding then
+         RE.Out_Buf := Output;
+         loop
+            Read (Input.all, N);
+            exit when N = 0;
+            for I in 0 .. N - 1 loop
+               Encode_Symbol (P, RE, Input (I));
+            end loop;
+         end loop;
+         Enc_Flush (RE);
+         Write (Output (0 .. RE.Out_Len - 1));
+      else
+         RD.In_Buf := Input;
+         if not Range_Init (RD) then
+            Release;
+            return;
+         end if;
+         for I in 1 .. Size loop
+            Sym := Decode_Symbol (P, RD);
+            if Sym < 0 or else RD.Overrun then
+               Release;
+               return;
+            end if;
+            Output (N) := Byte (Sym);
+            N := N + 1;
+            if N = Output'Length or else Interfaces.Unsigned_64'Pos (I) = Interfaces.Unsigned_64'Pos (Size) then
+               Write (Output (0 .. N - 1));
+               N := 0;
+            end if;
+         end loop;
+      end if;
+      Release;
+      Status := Ok;
+   exception
+      when Storage_Error =>
+         Release;
+         Status := Insufficient_Memory;
+      when others =>
+         Release;
+         raise;
+   end Stream;
 
    function Compress
      (Data     : Byte_Array;

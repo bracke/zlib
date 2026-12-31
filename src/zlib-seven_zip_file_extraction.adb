@@ -1,3 +1,5 @@
+with Zlib.Archive_Paths;
+with Zlib.Archive_Metadata;
 with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Strings.Unbounded;
@@ -98,11 +100,15 @@ package body Zlib.Seven_Zip_File_Extraction is
                return;
             end if;
 
+            if Native_Files.Is_Link (Output_Path) then
+               Status := Output_File_Error;
+               return;
+            end if;
             if Is_Directory then
                begin
-                  Zlib.Native_Files.Create_Path
+                  Zlib.Native_Files.Create_Extraction_Path
                     (Zlib.Native_Files.Containing_Directory (Output_Path));
-                  Zlib.Native_Files.Create_Path (Output_Path);
+                  Zlib.Native_Files.Create_Extraction_Path (Output_Path);
                exception
                   --  A memory limit is not a data, method or file error.
                   when Storage_Error =>
@@ -119,7 +125,7 @@ package body Zlib.Seven_Zip_File_Extraction is
             end if;
 
             begin
-               Zlib.Native_Files.Create_Path
+               Zlib.Native_Files.Create_Extraction_Path
                  (Zlib.Native_Files.Containing_Directory (Output_Path));
             exception
                --  A memory limit is not a data, method or file error.
@@ -131,6 +137,13 @@ package body Zlib.Seven_Zip_File_Extraction is
                   return;
             end;
 
+            if Archive_Metadata.Is_Link (Archive_Metadata.Seven (Metadata)) then
+               Archive_Metadata.Write_Link (Output_Path, "", Payload, Status);
+               if Status = Ok then
+                  Seven_Zip_Properties.Apply_Metadata (Output_Path, Metadata);
+               end if;
+               return;
+            end if;
             Write_File (Output_Path, Payload, Write_Status);
             if Write_Status /= Ok then
                Status := Write_Status;
@@ -222,7 +235,9 @@ package body Zlib.Seven_Zip_File_Extraction is
             Files : File_Storage.Holder;
             Payloads : Payload_Vector_Array renames Files.Data.Payloads;
             Is_Directory : Boolean_Array renames Files.Data.Is_Directory;
+            Pending : Archive_Metadata.Directories.Map;
             Entry_Metadata : Metadata_Array renames Files.Data.Metadata;
+            Seen : Archive_Paths.Registry;
          begin
             for Offset in 0 .. Entry_Names'Length - 1 loop
                declare
@@ -238,6 +253,10 @@ package body Zlib.Seven_Zip_File_Extraction is
                      return;
                   end if;
 
+                  if not Archive_Paths.Register (Seen, Entry_Name, Directory_Entry) then
+                     Status := Unsupported_Method;
+                     return;
+                  end if;
                   Is_Directory (Offset + 1) := Directory_Entry;
                   Entry_Metadata (Offset + 1) := Metadata;
                   for B of Payload loop
@@ -247,7 +266,7 @@ package body Zlib.Seven_Zip_File_Extraction is
             end loop;
 
             begin
-               Zlib.Native_Files.Create_Path (Output_Dir);
+               Zlib.Native_Files.Create_Extraction_Path (Output_Dir);
             exception
                --  A memory limit is not a data, method or file error.
                when Storage_Error =>
@@ -306,10 +325,15 @@ package body Zlib.Seven_Zip_File_Extraction is
                     Zlib.Seven_Zip_Paths.Output_Path (Output_Dir, Entry_Name);
                   Payload : constant Byte_Array :=
                     To_Byte_Array (Payloads (Offset + 1));
+                  Fields : constant US.Unbounded_String := Archive_Metadata.Seven (Entry_Metadata (Offset + 1));
                begin
+                  if not Archive_Metadata.Safe_Path (Output_Dir, Entry_Name) then
+                     Status := Unsupported_Method;
+                     return;
+                  end if;
                   if Is_Directory (Offset + 1) then
                      begin
-                        Zlib.Native_Files.Create_Path (Output_Path);
+                        Zlib.Native_Files.Create_Extraction_Path (Output_Path);
                      exception
                         --  A memory limit is not a data, method or file error.
                         when Storage_Error =>
@@ -319,11 +343,10 @@ package body Zlib.Seven_Zip_File_Extraction is
                            Status := Output_File_Error;
                            return;
                      end;
-                     Zlib.Seven_Zip_Properties.Apply_Metadata
-                       (Output_Path, Entry_Metadata (Offset + 1));
+                     Pending.Include (Entry_Name, Fields);
                   else
                      begin
-                        Zlib.Native_Files.Create_Path
+                        Zlib.Native_Files.Create_Extraction_Path
                           (Zlib.Native_Files.Containing_Directory (Output_Path));
                      exception
                         --  A memory limit is not a data, method or file error.
@@ -335,7 +358,11 @@ package body Zlib.Seven_Zip_File_Extraction is
                            return;
                      end;
 
-                     Write_File (Output_Path, Payload, Write_Status);
+                     if Archive_Metadata.Is_Link (Fields) then
+                        Archive_Metadata.Write_Link (Output_Path, Entry_Name, Payload, Write_Status);
+                     else
+                        Write_File (Output_Path, Payload, Write_Status);
+                     end if;
                      if Write_Status /= Ok then
                         Status := Write_Status;
                         return;
@@ -346,6 +373,7 @@ package body Zlib.Seven_Zip_File_Extraction is
                   end if;
                end;
             end loop;
+            Archive_Metadata.Finish (Output_Dir, Pending);
          end;
 
          Status := Ok;

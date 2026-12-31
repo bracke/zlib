@@ -4,8 +4,8 @@ Development version 0.1.0-dev.
 
 `Zlib` is a standalone Ada/Alire crate for zlib-wrapped Deflate,
 implicit multi-member gzip inflate, gzip output, explicit raw Deflate inflate/output,
-native Zstandard compression and decompression, bounded LZ4, Brotli and legacy LZMA-alone decoding,
-native stored-file 7z archive output/extraction,
+native Zstandard, LZ4, Brotli, XZ and BZip2 compression and decompression, LZMA-alone encoding and decoding,
+ZIP and 7z archive writing and extraction,
 and wrapper-strict deterministic compression. It is not Git-specific, not
 HttpClient-specific, and has no dependency on `version`, `HttpClient`, system
 `zlib`, generated Python fixtures, or C runtime compression libraries.
@@ -19,6 +19,10 @@ with Zlib;
 Public child packages are not part of the consumer contract. Consumers should
 use only the declarations in `src/zlib.ads` unless they are deliberately
 working on the crate internals.
+
+`Seven_Zip_Compress_Graph` builds a connected non-encrypted 7z folder from plain bytes,
+including BCJ2 branches. `Seven_Zip_Method_Graph` accepts prepacked streams.
+`LZMA_Alone_Compress_Stream` writes unknown-size .lzma streams with an end marker.
 
 ## Quickstart
 
@@ -73,6 +77,7 @@ LZ4_Back : constant Zlib.Byte_Array :=
 Brotli_Back : constant Zlib.Byte_Array :=
   Zlib.Brotli (Brotli_Stream, Status, Max_Output_Bytes => 64 * 1024 * 1024);
 
+LZMA_Stream : constant Zlib.Byte_Array := Zlib.LZMA_Alone_Compress (Plain, Status);
 LZMA_Back : constant Zlib.Byte_Array :=
   Zlib.LZMA_Alone (LZMA_Stream, Status, Max_Output_Bytes => 64 * 1024 * 1024);
 ```
@@ -119,7 +124,8 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - convenience wrapper-discriminating inflate through `Inflate_Auto`
 - decoded-size-bounded one-shot inflate through `Inflate_Limited`
 - LZ4 block-size and history checks and single-stream Brotli decoding
-- ZIP and 7z directory extraction with all member paths checked before writing
+- ZIP directory extraction checks the member count against the central directory before writing files
+- ZIP and 7z directory extraction rejects unsafe paths, duplicate destinations and files used as parents
 - one-shot zlib stored-block output through `Deflate_Stored`
 - one-shot zlib fixed-Huffman output through `Deflate_Fixed`
 - one-shot zlib dynamic-Huffman output through `Deflate_Dynamic`
@@ -128,9 +134,32 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
 - deterministic multi-member gzip output through `GZip_Members` and
   `GZip_File_Members`
 - one-shot raw Deflate output through `Deflate_Raw` with `Compression_Mode`
-- ZIP output through `ZIP`, `ZIP_File`, and `ZIP_Files` for Stored and Deflate
-  entries, including explicit ZIP64 metadata and directory members from
-  `ZIP_Files`
+- ZIP output through `ZIP`, `ZIP_File` and `ZIP_Files` with Stored, Deflate,
+  BZip2, LZMA, Zstandard and PPMd8 methods. The explicit method overloads
+  accept a password for WinZip AES-256 output. File lists support mixed methods,
+  parallel preparation, ZIP64 metadata and directory entries.
+- [Callback codecs](docs/API.md#callback-codecs) for LZ4, Brotli, BZip2, LZMA-alone and XZ
+- `Process_Stream` with 64-bit cumulative transfer limits, workspace reservations and cancellation
+- Ordered parallel raw Deflate, BZip2, XZ and independent LZ4 blocks, ZIP members and non-solid 7z folders
+- XZ levels 1–9, reusable models and match tables, block statistics and 4 KiB to 1 GiB dictionaries and up to 512 MiB per encoder block
+- [XZ profiles](docs/API.md#profiles-and-parsing) for speed, ratio, full-chunk parsing and adaptive block sizes
+- [Resumable XZ buffers](docs/API.md#resumable-buffers) for XZ and raw LZMA2, explicit stream boundaries and padding
+- [Batched XZ ranges](docs/API.md#reading-multiple-ranges), remote reads, prefetch, FIFO or LRU caching and persistent indexes
+- Prepared XZ worker pools with caller-owned scratch for allocation-free filtered and concatenated streams
+- Parallel compression within a single XZ block, measured filter selection and throughput targets
+- Paged disk indexes, remote incremental XZ checkpoints, concurrent range reads and verified temporary output
+- Parallel raw LZMA2 encoding and decoding, adaptive batch widths and mid-block parallel XZ checkpoints
+- Caller-buffer verification, adaptive read-ahead, truncated block recovery and JSON decoder statistics
+- XZ checkpoints, provisional dictionary-bounded output, raw LZMA2 presets and per-block tuning and statistics
+- Shared XZ cache reads, background prefetch and trusted reopening of immutable local and remote sources
+- Parallel XZ diagnostics, layout-preserving index rebuilds and unchecked recovery at dictionary resets
+- XZ multi-error verification, recovery reports, compressed block copying and strict file repair
+- [XZ tuning](docs/API.md#encoder-tuning), adaptive match search, automatic filters and optional block sizes
+- [Push sessions](docs/API.md#push-sessions), shared indexes, raw LZMA2 and [memory planning](docs/API.md#memory-planning) for caller-owned buffers
+- [XZ stream and block metadata, verification and file recovery](docs/API.md#inspection-and-recovery) for individually verified blocks
+- [Parallel XZ decoding and indexed reads](docs/API.md#xz-encoding-and-indexed-reads) for arrays and open files
+- XZ branch filters, including RISC-V, accept aligned 32-bit start offsets through `XZ_Filter.Start_Offset`.
+- [Optional Tarlib adapters](tar_streams/README.md) for compressed TAR streams
 - native [Zstandard](docs/API.md#zstandard-streaming) byte arrays, callback
   streams, resumable filters and 64-bit file helpers. Supports compression
   levels −131072 through 22, fast and double-fast match search, lazy search
@@ -142,10 +171,33 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
   background jobs, caller-owned compression scratch and decode history, dictionary tuning and
   seekable files with optional cached indexes and full frame verification.
   Verified index opening budgets the cached entries and decoder together.
-- in-process BZip2, ZIP-LZMA, and Zstandard member-payload compression
-  and extraction for ZIP methods 12, 14, and 93, plus extraction of legacy
-  Zstandard entries (20)
-- native stored, Deflate, BZip2, LZMA, LZMA2, and PPMd `.7z`
+- in-process BZip2, ZIP-LZMA, Zstandard and PPMd8 member-payload compression
+  and extraction for ZIP methods 12, 14, 93 and 98, plus reading and writing legacy
+  Zstandard entries (20), Shrink (1), Reduce (2–5), Implode (6), Deflate64 (9),
+  XZ (95) and reading cut-off PPMd8
+- LZ4 dictionaries by ID, full-window Brotli matching and streamed XZ indexes
+- split ZIP creation with `Split_ZIP_File` for ordered and reordered catalogues,
+  preserved ZIP prefixes and ZIP64 extensions, windowed ZIP catalogue reads,
+  7z header CRC validation, external metadata, sparse CRCs and connected BCJ2 merges,
+  `List_Seven_Zip_Volumes` and `Extract_Seven_Zip_Volumes_To_File` for multipart 7z,
+  numbered volume discovery and CAB discovery by set ID,
+  encrypted ZIP streaming and temporary disk quotas for ZIP and 7z writers and readers
+- block-by-block extraction from single and split Store, MSZIP, Quantum and LZX cabinets
+- stored and compressed RAR 4/5 extraction, encrypted headers and payloads,
+  explicit opt-in for encrypted entries lacking both a verifier and a CRC,
+  RAR5 compression versions 0 and 1, ordered volumes, stacked standard filters, RAR5 redirections and solid history
+- ZIP and 7z file writers and extractors preserve modification times and Unix
+  permissions where available and support confined relative symbolic link chains
+- Linux `ZIP_Files` and `Seven_Zip_Files` can store ownership, ACLs, user xattrs
+  and hard-link groups with `Preserve_POSIX`. Use [Restore_POSIX_Attributes](docs/API.md#trusted-linux-metadata)
+  only with trusted archives
+- 7z Swap2 and Swap4 filters for reading and writing byte-swapped data
+- Empty ZIP and 7z archives list and extract successfully with zero members
+- UTF-8 7z passwords for encrypted headers and file data
+- UTF-8 7z member names, multi-folder encoded headers, and direct listing
+  and extraction of prefixed ZIP, ZIP64 and 7z archives
+- bounded 7z BCJ2 extraction with independently compressed or encrypted inputs
+- native stored, Deflate, Deflate64, BZip2, LZMA, LZMA2, and PPMd `.7z`
   output/extraction, including general PPMd7 encode/decode, stock-7z
   non-solid multi-block streams with LZMA encoded headers, stock-7z no-stream
   empty-file entries, and stock-7z BCJ+PPMd filter chains,
@@ -153,14 +205,14 @@ alr exec -- gnatdoc -P docs/public_docs.gpr --style gnat --generate public --bac
   skipped during supported native extraction, covered
   solid-substream, BCJ2 graph layouts with Copy or supported main pre-coders,
   and bounded linear filter-chain extraction layouts made from supported
-  single-input coders and supported branch/Delta filters, including standard
+  single-input coders and supported branch, Delta, Swap2 or Swap4 filters, including standard
   zero-based, reverse-linear, and reordered
   zero-based linear bind pairs,
   through `Seven_Zip_Stored`, `Seven_Zip_Deflate`, `Seven_Zip_BZip2`,
   `Seven_Zip_LZMA`, `Seven_Zip_LZMA2`, `Seven_Zip_Filtered`,
   `Seven_Zip_Method_Graph`, the matching file helpers,
   `Seven_Zip_Stored_Files`, `Seven_Zip_Deflate_Files`,
-  `Seven_Zip_BZip2_Files`, `Seven_Zip_LZMA_Files`,
+  `Seven_Zip_Files` (parallel non-solid), `Seven_Zip_BZip2_Files`, `Seven_Zip_LZMA_Files`,
   `Seven_Zip_LZMA2_Files`, `Seven_Zip_PPMd_Files`, and `Extract_Seven_Zip`;
   broader unsupported 7z methods fail closed
 - file helpers for one-shot inflate and all one-shot compression modes
@@ -206,8 +258,8 @@ They self-verify generated archives and do not call a local `7z` executable.
 Empty PPMd output uses a range-initialized empty stream.
 `Seven_Zip_Filtered` writes a native single-entry non-encrypted compressed
 filtered `.7z` archive such as BCJ+LZMA, BCJ+LZMA2, or Delta+Deflate. It
-applies one supported 7z branch/Delta filter, compresses the filtered bytes
-with Deflate, BZip2, LZMA, LZMA2, or PPMd, and emits the two-coder folder and
+applies one supported 7z branch, Delta, Swap2 or Swap4 filter, compresses the filtered bytes
+with Deflate, Deflate64, BZip2, LZMA, LZMA2, or PPMd, and emits the two-coder folder and
 bind pair in process. RISC-V uses the compact 7z 24.x method ID and handles
 32-bit JAL branches; stock RISC-V interop validation is part of
 `tools/bin/seven_zip_interop_check` when the available `7z` supports it.
@@ -231,7 +283,7 @@ the same file-list shape with independently packed deterministic PPMd entries
 using the same verified candidate selection. File-list writers preserve supported
 per-entry source metadata for files and directories.
 `Extract_Seven_Zip_Stored` and its file helpers verify and extract one named
-entry from those Copy-coder, Deflate, BZip2, LZMA, or LZMA2 layouts, plus the
+entry from those Copy-coder, Deflate, Deflate64, BZip2, LZMA, or LZMA2 layouts, plus the
 native PPMd extraction subset for empty streams with or without range headers,
 repeated-symbol, simple root-symbol, periodic-prefix, stock-7z non-solid multi-block streams with LZMA encoded
 headers, stock-7z no-stream empty-file entries, stock-7z BCJ+PPMd filter
@@ -250,7 +302,7 @@ state-reset, and state-continuing chunks for supported lc/lp/pb properties in
 the single-folder layout. Supported extraction also accepts covered solid
 substreams, BCJ2 graph layouts with Copy or supported main pre-coders, and
 bounded linear filter-chain layouts made from supported single-input coders and
-supported branch/Delta filters, including standard zero-based, reverse-linear,
+supported branch, Delta, Swap2 or Swap4 filters, including standard zero-based, reverse-linear,
 reordered zero-based, and legacy one-based linear bind pairs. File and
 file-list extraction helpers create needed parent
 directories and restore supported per-entry directories, modification times,
@@ -338,11 +390,9 @@ alr exec -- gnatls --version
 alr exec -- gprbuild -P zlib.gpr
 alr exec -- gnatprove -P zlib.gpr --level=4
 alr test
-cd tests && alr exec -- gprbuild -P tests.gpr
-cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-cd tools && alr build
-cd check_zlib && alr build && ./bin/check_zlib && cd ..
+(cd tests && alr exec -- gprbuild -P tests.gpr && ./bin/tests)
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
 ./tools/bin/seven_zip_interop_check
 tools/bin/check_all
@@ -364,11 +414,16 @@ successfully when `7z` is not on `PATH`.
 
 ## Release readiness
 
-The crate metadata currently declares `licenses = "MIT OR Apache-2.0 WITH LLVM-exception"`.
-The repository `LICENSE` file contains the MIT license text, the full Apache
-License 2.0 text, and the LLVM exception text matching that expression. Before
-publishing a package, run `tools/bin/check_all` from the repository root and
-ensure `check_zlib` passes and the run ends with `zlib release checklist passed`.
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
+The release manifest declares the [MIT license](LICENSE). Before publication,
+run `tools/bin/check_all` from the repository root and confirm that it ends
+with `zlib release checklist passed`.
+
+Build a source distribution with `./tools/bin/release_driver package` and verify it
+with `./tools/bin/release_driver verify`. The [packaging guide](docs/TESTING.md#release-source-archive)
+covers dependencies, checksums and workflow artifacts.
 
 ## Documentation
 
@@ -393,6 +448,8 @@ ensure `check_zlib` passes and the run ends with `zlib release checklist passed`
 - `docs/MAINTENANCE.md` — long-term maintenance rules
 - `docs/CONSTRAINTS.md` — explicit scope constraints
 - `docs/ROADMAP.md` — controlled maintenance path and future work
+- [Codec and archive resources](docs/CODEC_RESOURCES.md) covers buffering, limits and cancellation.
+- [Compression and archive implementation plan](docs/CODEC_PLAN.md) — priorities, dependencies and acceptance tests
 - `docs/SEVEN_ZIP_PLAN.md` — ordered implementation plan toward full 7z encode/decode
 - `docs/SPARK.md` — SPARK-enabled units and GNATprove release command
 
@@ -400,6 +457,8 @@ ensure `check_zlib` passes and the run ends with `zlib release checklist passed`
 
 Examples under `examples/` compile against the public root package only. Checked examples include `examples/quickstart.adb`, `examples/streaming_deflate_zlib.adb`, `examples/streaming_deflate_raw.adb`, `examples/gzip_with_metadata.adb`, and `examples/dictionary_roundtrip.adb`. The standalone mains are:
 
+- `examples/lzma_alone_roundtrip.adb`
+- `examples/codec_writers.adb`
 - `checksums.adb`
 - `compress_with_level.adb`
 - `deflate_file_streaming.adb`
@@ -443,6 +502,7 @@ deterministic fuzz drivers which use the internal deterministic `Zlib.Fuzzing` h
 - `zlib_deflate_stored_file.adb`
 - `zlib_deflate_fixed_file.adb`
 - `zlib_deflate_dynamic_file.adb`
+- `codec_interop_check.adb` checks codec boundaries and supports `./tools/bin/codec_interop`
 - `zlib_compress_file.adb`
 - `zlib_streaming_roundtrip.adb`
 - `gzip_file.adb`
@@ -458,9 +518,10 @@ deterministic fuzz drivers which use the internal deterministic `Zlib.Fuzzing` h
 - `zlib_bench_raw.adb` optional raw-default compression benchmark
 - `zstd_file.adb` Zstandard dictionary training, file compression, decoding and range reads
 - `zlib_bench_zstd.adb` verified Zstandard throughput and ratio benchmarks
-- `tools/check_zstd_interop.sh` differential CLI and independent seek-table checks
-- `tools/compare_zstd.pl` end-to-end comparison and regression thresholds
-- `tools/soak_zstd.sh` extended Zstandard fuzz campaign
+- `tools/bin/zstd_interop` differential CLI and independent seek-table checks
+- `tools/bin/benchmark_driver zstd` end-to-end comparison and regression thresholds
+- `tools/soak_zstd.adb` extended Zstandard fuzz campaign
+- `tools/fuzz/fuzz_xz.adb`
 - `tools/fuzz/fuzz_zstd_roundtrip.adb`
 - `tools/fuzz/fuzz_zstd_mutation.adb`
 - `zlib_bench_matrix.adb` optional compact compression benchmark matrix
@@ -602,13 +663,11 @@ See:
 Useful validation commands:
 
 ```sh
-alr exec -- gprbuild -P examples/examples.gpr
-cd tools && alr build
-cd check_zlib && alr build && ./bin/check_zlib && cd ..
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
-
 
 ## Raw Deflate compression
 
@@ -630,7 +689,6 @@ Examples and tools for raw output are included in `examples/streaming_deflate_ra
 `tools/raw_deflate_file.adb`, `tools/raw_roundtrip.adb`, and
 `tools/raw_vs_zlib_vs_gzip.adb`.
 
-
 ## Raw Deflate release hardening
 
 Raw Deflate compression is release-hardened by `zlib_raw_release_tests`,
@@ -643,7 +701,6 @@ concatenated members unless `GZip_Mode => Single_Member` is requested. Concrete
 `Inflate_With_Header` headers remain wrapper-strict. `Auto` remains deterministic and block-local. Native `.7z`
 creation and extraction cover the supported pure-Ada method set without calling
 a local `7z` executable.
-
 
 ## Streaming compression flush modes
 

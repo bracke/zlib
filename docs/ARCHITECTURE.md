@@ -15,6 +15,13 @@ The root package `Zlib` owns the public API:
 - `Status_Code`, `Status_Image`, `Compression_Mode`, and `Header_Type`;
 - streaming `Filter_Type` lifecycle and data movement operations.
 
+## Archive reading
+
+The [7z reader](SEVEN_ZIP_PLAN.md#shared-reader-architecture) shares stream
+layout and coder parsing between listing and extraction. Only extraction
+needs to dispatch payload codecs. The standalone LZMA writer uses the
+bounded ZIP LZMA encoder with its ZIP header disabled.
+
 ## One-shot path
 
 The one-shot path is now a compatibility wrapper over the streaming inflate
@@ -158,6 +165,7 @@ Zlib.Seven_Zip_BCJ2_Writing       BCJ2 writer orchestration
 Zlib.Seven_Zip_Encrypted_Writing  encrypted payload writer orchestration
 Zlib.Seven_Zip_Filtered_Writing   filter+codec writer orchestration
 Zlib.Seven_Zip_Header_Encryption  encrypted-header writer orchestration
+Zlib.Seven_Zip_Streams            shared layout, coder and checksum parsing
 Zlib.Seven_Zip_Header_Reading     encoded-header read recovery and normalization
 Zlib.Seven_Zip_Folder_Decoding    read-side folder graph, decode policy, and slicing helpers
 Zlib.Seven_Zip_File_Extraction    filesystem extraction staging and metadata
@@ -166,19 +174,22 @@ Zlib.Archive_Listing              ZIP/7z listing dispatch
 Zlib.Archive_Directory_Extraction ZIP/7z directory extraction dispatch
 ```
 
-`src/zlib.adb` remains the public wrapper body and still owns root-only codec
-callbacks and the largest native 7z read-side folder decode loops. Passwords
-are now threaded through internal read/list/extract callbacks as explicit decode context instead of root-global state.
-Encoded-header recovery is shared by native extraction and listing through
-`Zlib.Seven_Zip_Header_Reading`; root-body callbacks supply codecs that still
-depend on root Deflate/LZMA entry points.
+The root body coordinates entry extraction. `Zlib.Seven_Zip_Streams`
+resolves substream sizes and inherited digests for the requested entry.
+The subunit `zlib-decode_header_payload.adb` dispatches header codecs.
+Passwords travel through the internal read, list and extract callbacks
+as explicit decode context instead of root-global state.
+Encoded-header recovery uses `Zlib.Seven_Zip_Header_Reading`.
+ZIP and 7z share the Deflate64 decoder and method 9 encoder. The 7z
+password and filename paths share UTF-8 to UTF-16LE conversion. Only
+filenames include a terminal zero.
 Native folder graph analysis, bind-pair mapping, linear coder-chain execution,
 BCJ2 graph decode, PPMd fallback policy, folder payload validation, and solid
 substream slicing now flow through `Zlib.Seven_Zip_Folder_Decoding`; root-body
 callbacks supply Deflate, BZip2, LZMA, and LZMA2 codecs that still depend on
 root entry points. FilesInfo target-entry walking now flows through
-`Zlib.Seven_Zip_Properties`; the remaining read-side orchestration in the root
-body is section ordering, StreamsInfo parsing, and codec callback dispatch.
+`Zlib.Seven_Zip_Properties`. The shared StreamsInfo parser checks the order
+of PackInfo and UnpackInfo before either path reads the coder graph.
 
 ## File system access
 

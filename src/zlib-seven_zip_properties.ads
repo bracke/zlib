@@ -16,6 +16,11 @@ package Zlib.Seven_Zip_Properties is
       Metadata    : Seven_Zip_Entry_Metadata := No_Seven_Zip_Entry_Metadata;
    end record;
 
+   function UTF16LE (Text : String; Terminated : Boolean) return Byte_Array;
+   --  Encode UTF-8 as UTF-16LE. Only filenames include the terminal zero.
+   function Read_Name (Data : Byte_Array; Pos : in out Natural; Last : Natural) return String;
+   --  Consume one terminated name and reject malformed UTF-16.
+
    function Bit_Is_Set
      (Data  : Byte_Array;
       First : Natural;
@@ -34,6 +39,11 @@ package Zlib.Seven_Zip_Properties is
       Pos  : Natural) return Interfaces.Unsigned_32
      with SPARK_Mode => On;
    --  Return a little-endian UInt32, or zero if Pos is out of range.
+
+   function Read_Metadata
+     (Data : Byte_Array; First, Count, File_Count : Natural; Is_Time : Boolean;
+      Items : in out Entry_Metadata_Array) return Boolean;
+   --  Read the defined bitmap and the packed values once per property.
 
    function Read_File_Time_Property
      (Data       : Byte_Array;

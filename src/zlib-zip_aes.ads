@@ -1,19 +1,31 @@
 --  Support level: private internal implementation.
 --
---  WinZip AES ("AE-1"/"AE-2") decryption for encrypted ZIP members
---  (compression method 99, extra-field header id 0x9901). Read-only: this
---  reproduces the scheme WinZip and Info-ZIP write, so a stock AES-encrypted
---  ZIP can be opened; it never writes one. The cryptographic primitives --
---  PBKDF2-HMAC-SHA1, HMAC-SHA1, and the AES-CTR keystream -- come from the
---  cryptolib crate; this package adapts them to the zlib crate's Byte_Array
---  interface and the WinZip-AES wire format, and fails closed on any doubt.
---
---  Ported from the archive application's validated ZIP-AES reader, which was
---  checked against stock WinZip/Info-ZIP output.
+--  WinZip AES payloads. Write AE-2 with AES-256 and read AE-1 and AE-2.
 
 with Interfaces;
 
 private package Zlib.Zip_AES is
+
+   type ZIP_Crypto_State is record
+      Key0 : Interfaces.Unsigned_32 := 16#1234_5678#;
+      Key1 : Interfaces.Unsigned_32 := 16#2345_6789#;
+      Key2 : Interfaces.Unsigned_32 := 16#3456_7890#;
+   end record;
+
+   function ZIP_Initialized_Crypto (Password : String) return ZIP_Crypto_State;
+   procedure ZIP_Decrypt_In_Place (State : in out ZIP_Crypto_State; Bytes : in out Byte_Array);
+
+   --  Emit only to a private spool. Its contents are usable only on Ok.
+   procedure Decrypt_Stream
+     (Password : String; Strength : Natural; Length : Interfaces.Unsigned_64;
+      Read : not null access procedure (Data : out Byte_Array);
+      Emit : not null access procedure (Data : Byte_Array); Status : out Status_Code);
+
+   Encryption_Error : exception;
+   procedure Encrypt
+     (Password : String;
+      Produce : not null access procedure (Write : not null access procedure (Data : Byte_Array));
+      Emit : not null access procedure (Data : Byte_Array));
 
    --  A parsed WinZip-AES extra field (header id 0x9901). Present is True when
    --  a 0x9901 record was found for the entry, regardless of whether it was

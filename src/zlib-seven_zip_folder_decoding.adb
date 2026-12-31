@@ -1,3 +1,4 @@
+with Zlib.Heap_Objects;
 with Zlib.Heap_Bytes;
 with Ada.Streams;
 with CryptoLib.Checksums;
@@ -41,34 +42,119 @@ package body Zlib.Seven_Zip_Folder_Decoding is
       Standard_Linear_Binds : Boolean := True;
       Generic_Binds        : Boolean := True;
       Legacy_Generic_Binds : Boolean := True;
-      Next_Coder           : Coder_Link_Array := [others => 0];
-      Legacy_Next_Coder    : Coder_Link_Array := [others => 0];
-      Input_Bound          : array (1 .. Max_Folder_Coders) of Boolean :=
-        [others => False];
-      Output_Bound         : array (1 .. Max_Folder_Coders) of Boolean :=
-        [others => False];
-      Legacy_Input_Bound   : array (1 .. Max_Folder_Coders) of Boolean :=
-        [others => False];
-      Legacy_Output_Bound  : array (1 .. Max_Folder_Coders) of Boolean :=
-        [others => False];
+      type Flags is array (1 .. Coder_Count) of Boolean;
+      type Scratch is record
+         Next, Legacy : Coder_Link_Array (1 .. Coder_Count) := [others => 0];
+         In_Use, Out_Use, Old_In, Old_Out, Seen : Flags := [others => False];
+      end record;
+      package Storage is new Heap_Objects (Scratch);
+      Temp : Storage.Holder;
+      Next_Coder : Coder_Link_Array renames Temp.Data.Next;
+      Legacy_Next_Coder : Coder_Link_Array renames Temp.Data.Legacy;
+      Input_Bound : Flags renames Temp.Data.In_Use;
+      Output_Bound : Flags renames Temp.Data.Out_Use;
+      Legacy_Input_Bound : Flags renames Temp.Data.Old_In;
+      Legacy_Output_Bound : Flags renames Temp.Data.Old_Out;
       Value                : Interfaces.Unsigned_64 := 0;
+      Ports : Natural := 0;
+      Merge : Natural := 0;
    begin
-      Info := (others => <>);
+      Info.Packed_Coder := 1;
+      Info.Terminal_Coder := 1;
+      Info.Pack_Count := 1;
+      Info.Reverse_Chain := False;
+      Info.Pack_Indices_Read := False;
+      Info.Inputs := [others => 0];
+      Info.Next_Coder := [others => 0];
 
-      if Coder_Count > Max_Folder_Coders
-        or else Methods'Length < Coder_Count
-      then
+      if Coder_Count /= Info.Count or else Methods'Length < Coder_Count then
          return False;
       end if;
 
-      if Methods (Methods'First) = Seven_Zip_BCJ2_Method then
-         Info.Pack_Count := 4;
-         Info.Terminal_Coder := 1;
-         return True;
+      --  Bind pairs use flat input port numbers. Record the first port of
+      --  each coder before consuming bindings in arbitrary order.
+      for I in 1 .. Coder_Count loop
+         Temp.Data.Next (I) := Ports + 1;
+         if Methods (Methods'First + I - 1) = Seven_Zip_BCJ2_Method then
+            Merge := I;
+            Ports := Ports + 4;
+         else
+            Ports := Ports + 1;
+         end if;
+      end loop;
+      if Ports > Info.Ports then
+         return False;
+      end if;
+      if Merge /= 0 then
+         Info.Pack_Count := Ports - Coder_Count + 1;
+         Info.Packed_Coder := Merge;
+         Info.Pack_Indices_Read := True;
+         for I in 1 .. Coder_Count - 1 loop
+            declare
+               Dest, Source : Interfaces.Unsigned_64;
+            begin
+               if not Read_Number (Archive_Image, Pos, Header_Last, Dest)
+                 or else not Read_Number (Archive_Image, Pos, Header_Last, Source)
+                 or else Dest >= Interfaces.Unsigned_64 (Ports)
+                 or else Source >= Interfaces.Unsigned_64 (Coder_Count)
+                 or else Info.Inputs (Natural (Dest) + 1) /= 0
+                 or else Output_Bound (Natural (Source) + 1)
+               then
+                  return False;
+               end if;
+               Info.Inputs (Natural (Dest) + 1) := Natural (Source) + 1;
+               Output_Bound (Natural (Source) + 1) := True;
+            end;
+         end loop;
+         for I in 1 .. Info.Pack_Count loop
+            if not Read_Number (Archive_Image, Pos, Header_Last, Value)
+              or else Value >= Interfaces.Unsigned_64 (Ports)
+              or else Info.Inputs (Natural (Value) + 1) /= 0
+            then
+               return False;
+            end if;
+            Info.Inputs (Natural (Value) + 1) := -I;
+         end loop;
+         --  With a single consumer per output, a disconnected cycle is
+         --  the only way a coder can be unreachable from the sink.
+         declare
+            Stack : Coder_Link_Array renames Temp.Data.Legacy;
+            Top : Natural := 1;
+            Seen : Natural := 0;
+         begin
+            for I in 1 .. Coder_Count loop
+               if not Output_Bound (I) then
+                  Info.Terminal_Coder := I;
+               end if;
+            end loop;
+            Stack (1) := Info.Terminal_Coder;
+            while Top /= 0 loop
+               declare
+                  J : constant Positive := Stack (Top);
+                  First : constant Positive := Temp.Data.Next (J);
+                  Last : constant Positive := (if J = Coder_Count then Ports else Temp.Data.Next (J + 1) - 1);
+               begin
+                  Top := Top - 1;
+                  if Temp.Data.Seen (J) then
+                     return False;
+                  end if;
+                  Temp.Data.Seen (J) := True;
+                  Seen := Seen + 1;
+                  for K in First .. Last loop
+                     if Info.Inputs (K) > 0 then
+                        Top := Top + 1;
+                        Stack (Top) := Info.Inputs (K);
+                     end if;
+                  end loop;
+               end;
+            end loop;
+            return Seen = Coder_Count;
+         end;
       elsif Coder_Count = 1 then
          Info.Terminal_Coder := 1;
          return True;
       end if;
+      Temp.Data.Next := [others => 0];
 
       for Bind_Index in 1 .. Coder_Count - 1 loop
          declare
@@ -140,37 +226,7 @@ package body Zlib.Seven_Zip_Folder_Decoding is
          end;
       end loop;
 
-      if Reverse_Binds
-        and then Coder_Count = 5
-        and then Methods (Methods'First + Coder_Count - 1) = Seven_Zip_BCJ2_Method
-      then
-         for Coder_Index in 1 .. Coder_Count - 1 loop
-            if not Is_BCJ2_Main_Chain_Coder (Methods (Methods'First + Coder_Index - 1)) then
-               return False;
-            end if;
-         end loop;
-
-         Info.Packed_Coder := Coder_Count;
-         Info.Terminal_Coder := Coder_Count;
-         Info.Pack_Count := 4;
-         Info.Pack_Indices_Read := True;
-         Generic_Binds := False;
-         Legacy_Generic_Binds := False;
-
-         for Relative_Index in 0 .. 3 loop
-            if not Read_Number (Archive_Image, Pos, Header_Last, Value) then
-               return False;
-            end if;
-
-            if (Relative_Index = 0 and then Value /= 0)
-              or else
-                (Relative_Index > 0
-                 and then Value /= Interfaces.Unsigned_64 (Coder_Count + Relative_Index - 1))
-            then
-               return False;
-            end if;
-         end loop;
-      elsif Reverse_Binds or else Forward_Binds or else Standard_Linear_Binds then
+      if Reverse_Binds or else Forward_Binds or else Standard_Linear_Binds then
          if not Generic_Binds then
             if Reverse_Binds then
                Info.Packed_Coder := Coder_Count;
@@ -197,8 +253,7 @@ package body Zlib.Seven_Zip_Folder_Decoding is
          declare
             Packed_Coder   : Natural := 0;
             Terminal_Coder : Natural := 0;
-            Visited        : array (1 .. Max_Folder_Coders) of Boolean :=
-              [others => False];
+            Visited : Flags renames Temp.Data.Seen;
             Current        : Natural := 0;
             Visited_Count  : Natural := 0;
          begin
@@ -284,45 +339,23 @@ package body Zlib.Seven_Zip_Folder_Decoding is
    is
       Empty : constant Byte_Array (1 .. 0) := [others => 0];
 
-      function Run
-        (Coder_Index : Natural;
-         Data        : Byte_Array) return Byte_Array
-      is
-         Coder        : Folder_Coder_Info;
+      use type Heap_Bytes.Byte_Array_Access;
+      Current : Heap_Bytes.Holder;
+      Index : Natural := First_Coder;
+
+      function Decode (Data : Byte_Array) return Byte_Array is
+         Coder : Folder_Coder_Info renames Coders (Index);
          Decode_Status : Status_Code := Ok;
-
-         function Continue
-           (Decoded : Byte_Array) return Byte_Array
-         is
-         begin
-            if Decode_Status /= Ok then
-               Status := Decode_Status;
-               return Empty;
-            end if;
-
-            return Run (Next_Coder (Coder_Index), Decoded);
-         end Continue;
       begin
-         if Coder_Index = 0 then
-            Status := Ok;
-            return Data;
-         end if;
-
-         if Coder_Index not in Coders'Range then
-            Status := Unsupported_Method;
-            return Empty;
-         end if;
-
-         Coder := Coders (Coder_Index);
-
          case Coder.Method is
             when Seven_Zip_Copy =>
-               return Run (Next_Coder (Coder_Index), Data);
+               return Data;
 
+            when Swap_Method =>
+               return Seven_Zip_Filters.Swapped (Data, Word_Size (Coder.Method));
             when Seven_Zip_Delta_Method =>
-               return Continue
-                 (Zlib.Seven_Zip_Filters.Delta_Decode_Checked
-                    (Data, Coder.Delta_Distance, Decode_Status));
+               return Zlib.Seven_Zip_Filters.Delta_Decode_Checked
+                 (Data, Coder.Delta_Distance, Status);
 
             when Seven_Zip_AES_Method =>
                if Password'Length = 0 or else Data'Length mod 16 /= 0 then
@@ -341,44 +374,37 @@ package body Zlib.Seven_Zip_Folder_Decoding is
                      IV (J) := Coder.AES_IV (J);
                   end loop;
 
-                  return Run
-                    (Next_Coder (Coder_Index),
-                     Zlib.Seven_Zip_AES.Decrypt_CBC
-                       (Zlib.Seven_Zip_AES.Derive_Key
-                          (Password, Salt, Coder.AES_Cycles),
-                        IV, Data));
+                  return Zlib.Seven_Zip_AES.Decrypt_CBC
+                    (Zlib.Seven_Zip_AES.Derive_Key (Password, Salt, Coder.AES_Cycles), IV, Data);
                end;
 
             when Seven_Zip_BCJ_X86_Method =>
-               return Continue
-                 (Zlib.Seven_Zip_Filters.X86_BCJ_Decode
-                    (Data, Decode_Status));
+               return Zlib.Seven_Zip_Filters.X86_BCJ_Decode (Data, Status);
 
             when Seven_Zip_PPMd_Method =>
                declare
                   Decoded : constant Byte_Array :=
                     Zlib.PPMd7.Decompress
-                      (Data, Coder.Expected_Size, Coder.PPMd_Order,
+                      (Data, Natural (Coder.Expected_Size), Coder.PPMd_Order,
                        Coder.PPMd_Memory, Decode_Status);
                begin
                   if Decode_Status = Ok
                     and then Decoded'Length = Coder.Expected_Size
                   then
-                     return Run (Next_Coder (Coder_Index), Decoded);
+                     return Decoded;
                   end if;
 
-                  Status := Decode_Status;
+                  Status := (if Decode_Status = Ok then Invalid_Header else Decode_Status);
                   return Empty;
                end;
 
-            when Seven_Zip_Deflate_Method
+            when Seven_Zip_Deflate_Method | Seven_Zip_Deflate64_Method
                | Seven_Zip_BZip2_Method
                | Seven_Zip_LZMA_Method
                | Seven_Zip_LZMA2_Method =>
-               return Continue
-                 (Decode_Core
-                    (Data, Coder.Method, Coder.LZMA_Props,
-                     Coder.Expected_Size, Decode_Status));
+               return Decode_Core
+                 (Data, Coder.Method, Coder.LZMA_Props,
+                  Natural (Coder.Expected_Size), Status);
 
             when Seven_Zip_BCJ2_Method =>
                Status := Unsupported_Method;
@@ -386,136 +412,52 @@ package body Zlib.Seven_Zip_Folder_Decoding is
 
             when others =>
                if Is_Branch_Converter (Coder.Method) then
-                  return Run
-                    (Next_Coder (Coder_Index),
-                     Zlib.Seven_Zip_Filters.Branch_Convert
-                       (Branch_Arch_Of (Coder.Method), Data,
-                        Encoding => False));
+                  return Zlib.Seven_Zip_Filters.Branch_Convert
+                    (Branch_Arch_Of (Coder.Method), Data, Encoding => False);
                end if;
 
                Status := Unsupported_Method;
                return Empty;
          end case;
-      end Run;
+      end Decode;
    begin
       Status := Ok;
-      return Run (First_Coder, Input);
-   end Decode_Coder_Chain;
-
-   function Decode_BCJ2_Graph
-     (Main_Input : Byte_Array;
-      Call_Input : Byte_Array;
-      Jump_Input : Byte_Array;
-      Range_Input : Byte_Array;
-      Coders      : Folder_Coder_Array;
-      Output_Size : Natural;
-      Decode_Core : not null access function
-        (Input         : Byte_Array;
-         Method        : Zlib.Seven_Zip_Methods.Seven_Zip_Coder_Method;
-         LZMA_Props    : Byte_Array;
-         Expected_Size : Natural;
-         Status        : out Status_Code) return Byte_Array;
-      Status      : out Status_Code) return Byte_Array
-   is
-      Empty : constant Byte_Array (1 .. 0) := [others => 0];
-
-      function Run_Main_Chain
-        (Coder_Index : Natural;
-         Data        : Byte_Array) return Byte_Array
-      is
-         Coder         : Folder_Coder_Info;
-         Decode_Status : Status_Code := Ok;
-
-         function Continue_Decoded
-           (Decoded : Byte_Array) return Byte_Array
-         is
-         begin
-            if Decode_Status /= Ok then
-               Status := Decode_Status;
-               return Empty;
-            end if;
-
-            if Decoded'Length /= Coder.Expected_Size then
-               Status := Invalid_Block_Type;
-               return Empty;
-            end if;
-
-            return Run_Main_Chain (Coder_Index + 1, Decoded);
-         end Continue_Decoded;
-      begin
-         if Coder_Index > Coders'Last then
+      for Step in Coders'Range loop
+         exit when Index = 0;
+         if Index not in Coders'Range then
             Status := Unsupported_Method;
             return Empty;
          end if;
-
-         Coder := Coders (Coder_Index);
-
-         if Coder.Method = Seven_Zip_BCJ2_Method then
-            return Zlib.Seven_Zip_Filters.BCJ2_Decode
-              (Data, Call_Input, Jump_Input, Range_Input, Output_Size,
-               Status);
-         end if;
-
-         if Coder_Index = Coders'Last then
-            Status := Unsupported_Method;
-            return Empty;
-         end if;
-
-         case Coder.Method is
-            when Seven_Zip_Copy =>
-               return Run_Main_Chain (Coder_Index + 1, Data);
-
-            when Seven_Zip_Delta_Method =>
-               return Continue_Decoded
-                 (Zlib.Seven_Zip_Filters.Delta_Decode_Checked
-                    (Data, Coder.Delta_Distance, Decode_Status));
-
-            when Seven_Zip_BCJ_X86_Method =>
-               return Continue_Decoded
-                 (Zlib.Seven_Zip_Filters.X86_BCJ_Decode
-                    (Data, Decode_Status));
-
-            when Seven_Zip_PPMd_Method =>
+         if Coders (Index).Method /= Seven_Zip_Copy then
+            --  Keep only the current result. The previous array is released
+            --  when the next stage takes ownership, even on an early exit.
+            declare
+               Next : Heap_Bytes.Holder;
+            begin
+               if Current.Data = null then
+                  Next.Data := new Byte_Array'(Decode (Input));
+               else
+                  Next.Data := new Byte_Array'(Decode (Current.Data.all));
+               end if;
+               if Status /= Ok then
+                  return Empty;
+               end if;
                declare
-                  Decoded : constant Byte_Array :=
-                    Zlib.PPMd7.Decompress
-                      (Data, Coder.Expected_Size, Coder.PPMd_Order,
-                       Coder.PPMd_Memory, Decode_Status);
+                  Old : constant Heap_Bytes.Byte_Array_Access := Current.Data;
                begin
-                  return Continue_Decoded (Decoded);
+                  Current.Data := Next.Data;
+                  Next.Data := Old;
                end;
-
-            when Seven_Zip_Deflate_Method
-               | Seven_Zip_BZip2_Method
-               | Seven_Zip_LZMA_Method
-               | Seven_Zip_LZMA2_Method =>
-               return Continue_Decoded
-                 (Decode_Core
-                    (Data, Coder.Method, Coder.LZMA_Props,
-                     Coder.Expected_Size, Decode_Status));
-
-            when others =>
-               if Is_Branch_Converter (Coder.Method) then
-                  return Continue_Decoded
-                    (Zlib.Seven_Zip_Filters.Branch_Convert
-                       (Branch_Arch_Of (Coder.Method), Data,
-                        Encoding => False));
-               end if;
-
-               Status := Unsupported_Method;
-               return Empty;
-         end case;
-      end Run_Main_Chain;
-   begin
-      Status := Ok;
-
-      if Coders'Length = 0 then
-         Status := Unsupported_Method;
+            end;
+         end if;
+         Index := Next_Coder (Index);
+      end loop;
+      if Index /= 0 then
+         Status := Invalid_Header;
          return Empty;
       end if;
-
-      return Run_Main_Chain (Coders'First, Main_Input);
-   end Decode_BCJ2_Graph;
+      return (if Current.Data = null then Input else Current.Data.all);
+   end Decode_Coder_Chain;
 
    function Validate_And_Slice_Substream
      (Plain                 : Byte_Array;

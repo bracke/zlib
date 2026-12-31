@@ -53,4 +53,26 @@ package body Zlib.BZip2_Bit_Writer is
       return Vector_Image (W.Data);
    end To_Array;
 
+   procedure Append (W : in out Writer; Source : Writer) is
+   begin
+      if W.Bit_Index = 0 then
+         W.Data.Append_Vector (Source.Data);
+      else
+         for B of Source.Data loop
+            W.Data.Append (W.Current or B / 2 ** W.Bit_Index);
+            W.Current := B * 2 ** (8 - W.Bit_Index);
+         end loop;
+      end if;
+      for I in 1 .. Source.Bit_Index loop
+         Write_Bit (W, (Source.Current and 2 ** (8 - I)) /= 0);
+      end loop;
+   end Append;
+
+   procedure Drain (W : in out Writer; Write : not null access procedure (Data : Byte_Array)) is
+   begin
+      if not W.Data.Is_Empty then
+         Write (To_Array (W));
+         W.Data.Clear;
+      end if;
+   end Drain;
 end Zlib.BZip2_Bit_Writer;

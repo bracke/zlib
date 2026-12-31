@@ -7,6 +7,344 @@ Compression and inflate tools report the last run, aggregate throughput, and
 repeat-aware minimum, maximum, and average byte counts so local before/after
 comparisons can separate deterministic output size from timing variance.
 
+## XZ encoder and indexed decoder
+
+`XZ_Optimize` times trial encodes on up to 64 KiB. Record the sample,
+throughput target, workspace budget and selected chain when comparing runs.
+Include Exhaustive, Trial_Interval and Trial_Budget when timing a push
+session with Target_Rate. Report wall time including trial encodes. The
+feedback loop measures worker time separately. For single-block scaling
+vary Workers and distinguish the first call from workspace reuse. Linux ARM64
+uses NEON match comparison and checks hardware CRC32 availability at runtime.
+Set `ZLIB_ZSTD_PORTABLE=true` when building a scalar comparison.
+
+The XZ encoder tracks four repeat distances and carries dictionary history
+across LZMA2 chunks. Levels 7–9 use a bounded price-based parser. The default
+keeps 64 KiB of history and uses level 3. The 7z writer retains its own parser.
+
+### XZ range decoding, match comparison and checksums
+
+On Linux x86-64 the build selects a match comparison at runtime from the
+baseline, AVX2 and AVX-512 variants. CRC32 and CRC64 use carryless
+multiplication on processors with PCLMULQDQ for inputs of at least 128 bytes.
+Other builds use the portable code. The comparison below also includes the
+specialized LZMA2 range decoder. It measures the combined effect.
+
+The baseline was the local release build immediately before these changes.
+Both builds used GNAT 15.2 on Linux x86-64. The paired file benchmark on CPU 2
+used level 3, a 64 KiB dictionary, one worker and five alternating runs per
+build. Values are median MiB/s including process startup and I/O. Both decoders
+read identical streams. All three encoded files were byte-identical.
+The inputs match the Ada, guides and tool files in the paired copying
+benchmark below. Use its commands with the saved baseline and these same files.
+
+| Input | Plain bytes | XZ bytes | Earlier encode | Current encode | Earlier decode | Current decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Ada | 2,345,936 | 450,136 | 10.721 | 12.397 | 17.602 | 19.968 |
+| Guides | 643,188 | 223,652 | 6.210 | 7.346 | 9.512 | 10.489 |
+| Tool | 10,292,608 | 3,687,508 | 5.822 | 6.736 | 10.909 | 12.737 |
+
+Encoding was faster in 3 of 3 cases and decoding in 3 of 3. The host was
+busy. An earlier five-run pass also favored the new code in 3 of 3 cases
+in each direction, but executable decoding measured 9.478 and 9.615 MiB/s.
+Treat the size of the speedup as noisy.
+
+For a separate size comparison, the binary-tree mode on the first 256 KiB
+of the Ada input changed level 7 from 46,712 to 46,700 bytes. Levels 8 and
+9 stayed at 46,092 and 45,768 bytes. Stock XZ decoded all three outputs.
+These are single encodes for size only.
+
+### XZ levels against XZ Utils
+
+GNAT 15.2 release on Linux x86-64, CPU 2. Each row compares the same
+numeric level on the first 256 KiB of the concatenated Ada bodies. The
+native encoder uses a 64 KiB dictionary, hash chains and CRC32. XZ Utils
+5.4.5 uses its stock single-thread preset. The two encoders have different
+search settings and dictionary sizes. Ratios are encoded bytes divided by
+input bytes. Throughput is plain MiB/s, the median of five processes per
+direction with alternating order, startup and file I/O included. Each
+decoder reads its own encoder's file. The first run also cross-decodes
+each file and checks the result.
+
+| Level | Ada bytes | xz bytes | Ada ratio | xz ratio | Ada encode | xz encode | Ada decode | xz decode |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 73,048 | 49,824 | 27.87% | 19.01% | 21.543 | 15.443 | 24.547 | 44.646 |
+| 2 | 61,372 | 47,828 | 23.41% | 18.24% | 20.856 | 12.116 | 25.671 | 50.554 |
+| 3 | 57,508 | 46,976 | 21.94% | 17.92% | 18.637 | 4.537 | 20.845 | 20.945 |
+| 4 | 53,028 | 46,084 | 20.23% | 17.58% | 5.852 | 1.733 | 10.237 | 15.106 |
+| 5 | 51,396 | 43,072 | 19.61% | 16.43% | 5.277 | 1.105 | 10.036 | 14.988 |
+| 6 | 50,220 | 42,204 | 19.16% | 16.10% | 4.701 | 0.960 | 10.904 | 19.225 |
+| 7 | 50,132 | 42,204 | 19.12% | 16.10% | 0.502 | 0.836 | 10.038 | 19.056 |
+| 8 | 48,732 | 42,204 | 18.59% | 16.10% | 0.443 | 0.853 | 10.894 | 15.311 |
+| 9 | 47,968 | 42,204 | 18.30% | 16.10% | 0.334 | 0.858 | 10.507 | 17.462 |
+
+Ada encoded faster in 6 of 9 cases, decoded faster in 0 of 9 and produced
+a smaller file in 0 of 9. These short runs were noisy on a busy host.
+Use larger representative files to choose a level for an application.
+The x86-64 release binary used 128-bit vector XOR for long match comparisons
+and for mixing CRC32 and CRC64 before slicing by 16.
+
+```sh
+(cd tools && alr build --profiles='*=release' -- codec_interop_check.adb)
+export LC_ALL=C
+unset XZ_BASELINE
+cat src/*.adb | head -c 262144 > /tmp/xz-ada-sample
+for level in 1 2 3 4 5 6 7 8 9; do
+    XZ_BENCH_LEVEL=$level XZ_BENCH_RUNS=5 taskset -c 2 ./tools/bin/benchmark_driver xz /tmp/xz-ada-sample
+done
+```
+
+### Full-chunk parsing
+
+One size-only run of the GNAT 15.2 release tool on the same 256 KiB Ada
+sample produced 47,968 bytes with `--xz-encode`, 45,768 with `--xz-tree`
+and 45,712 with `--xz-extreme`. Each command used level 9 and one worker.
+The first two used a 64 KiB dictionary and CRC32. Extreme used a 96 KiB
+dictionary, adaptive properties, CRC64 and both optional header sizes.
+These results compare the combined settings. XZ Utils 5.4.5 decoded all
+three to the original bytes. No timings were recorded.
+
+### Pricing shorter matches
+
+After retaining multiple match candidates, binary-tree output shrank in
+3 of 3 cases compared with the earlier tree sizes below. Against the default
+chain it produced smaller files in 3 of 3 and encoded faster in 1 of 3.
+The same 256 KiB Ada sample, 64 KiB dictionary, CRC32 and GNAT 15.2 release
+build were used throughout. Each row gives the median and range from five
+alternating single-worker file runs on CPU 2. Timings on this busy host
+overlapped. Stock XZ decoded each file and its output matched the input.
+Decoding was untimed.
+
+| Level | Tree bytes | Chain encode MiB/s | Tree encode MiB/s |
+|---|---:|---:|---:|
+| 7 | 46,712 | 0.458 (0.351–0.532) | 0.336 (0.282–0.338) |
+| 8 | 46,092 | 0.382 (0.311–0.405) | 0.323 (0.236–0.347) |
+| 9 | 45,768 | 0.302 (0.293–0.524) | 0.336 (0.315–0.516) |
+
+### Binary-tree search and extended lookahead
+
+On the first 256 KiB of the Ada input described below, tree search reduced
+size in 3 of 3 cases. Encoding was faster in 1 of 3. Use the same release
+`codec_interop_check` executable with `--xz-encode` for hash chains and
+`--xz-tree` for binary trees, followed by input path, fresh output path
+and level. Both used a 64 KiB dictionary, default contexts and CRC32.
+XZ Utils verified each output. No decode timings were taken for this pair.
+
+| Level | Chain bytes | Tree bytes | Chain encode MiB/s | Tree encode MiB/s |
+|---|---:|---:|---:|---:|
+| 7 | 50,132 | 47,280 | 0.501 | 0.352 |
+| 8 | 48,732 | 46,704 | 0.398 | 0.371 |
+| 9 | 47,968 | 46,432 | 0.328 | 0.364 |
+
+These are medians of five alternating single-worker processes on CPU 2,
+GNAT 15.2 release, Linux x86-64, including file I/O. Host performance
+varied considerably. Level 9 tree rates ranged from 0.249 to 0.393 MiB/s,
+overlapping the 0.295 to 0.334 MiB/s range for hash chains.
+
+After adding tuning and the fixed coding buffer, a second level 3 check
+against `7c5679f` using the same inputs and five-run method below preserved
+all three compressed images. Encoding was faster in 3 of 3 cases and
+indexed decoding in 3 of 3. The host was noisy, especially for executable
+decoding, where the new build ranged from 12.38 to 31.76 MiB/s.
+
+| Input | Old encode | New encode | Old decode | New decode |
+|---|---:|---:|---:|---:|
+| Ada | 10.33 | 12.96 | 15.67 | 19.71 |
+| Guides | 6.45 | 7.28 | 9.37 | 11.50 |
+| Tool | 6.01 | 6.79 | 22.07 | 27.89 |
+
+### Paired throughput after reducing XZ copying and repeated work
+
+The encoder appends compressed chunks directly to the output, inlines the
+hash and reuses match prices within each level 7–9 lookahead. The decoder
+reads chunk payloads in slices and masks position bits. Both paths use
+byte tables for the CRC32 and CRC64 block checks.
+
+The baseline used the codec sources in `7c5679f`. Both Linux x86-64 GNAT
+15.2 release builds ran on CPU 2 in alternating order. Each rate is the
+median of five single-worker processes in MiB/s, including startup and file
+I/O. Level 3 used a 64 KiB dictionary. Both indexed decoders read the same
+baseline streams. Every timed encode matched the baseline byte for byte
+and XZ Utils decoded each stream. Inputs were concatenated Ada bodies,
+Markdown guides and the baseline release executable.
+
+| Input | Plain bytes | XZ bytes | Old encode | New encode | Old decode | New decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Ada | 2,345,936 | 450,136 | 23.82 | 34.30 | 33.91 | 46.47 |
+| Guides | 643,188 | 223,652 | 16.79 | 22.13 | 21.32 | 25.91 |
+| Tool | 10,292,608 | 3,687,508 | 16.51 | 21.25 | 23.78 | 29.68 |
+
+Encoding was faster in 3 of 3 cases and decoding in 3 of 3. Short file
+runs vary with system load. For example, the new guide encoding rate
+ranged from 20.06 to 23.79 MiB/s. Compare rates within this run.
+
+On the first 256 KiB of the same Ada input, encoding was faster in 3 of 3
+high-effort cases under the same conditions. The encoded sizes again matched.
+
+| Level | XZ bytes | Old encode | New encode |
+|---|---:|---:|---:|
+| 7 | 50,132 | 0.96 | 1.53 |
+| 8 | 48,732 | 0.74 | 1.22 |
+| 9 | 47,968 | 0.56 | 0.95 |
+
+To repeat, save the baseline release `codec_interop_check` outside the build
+tree before building the new version. Paired mode uses the saved executable
+as the binary input and fails on any change to the compressed bytes.
+Pass file paths to select a custom corpus. The driver concatenates them in
+argument order.
+
+```sh
+(cd tools && alr build --profiles='*=release' -- codec_interop_check.adb)
+export XZ_BASELINE=/path/to/saved/codec_interop_check XZ_BENCH_RUNS=5
+taskset -c 2 ./tools/bin/benchmark_driver xz
+cat src/*.adb | head -c 262144 > /tmp/xz-ada-sample
+for level in 7 8 9; do
+    XZ_BENCH_LEVEL=$level taskset -c 2 ./tools/bin/benchmark_driver xz /tmp/xz-ada-sample
+done
+unset XZ_BASELINE XZ_BENCH_RUNS
+```
+
+### Dictionary continuity and decoder changes
+
+Compared with `88946c4`, the level 3 writer reduced all three test files.
+The Linux x86-64 GNAT 15 release executables ran on CPU 2 in alternating
+order. Each figure is the median of three single-worker processes including
+file I/O. Both decoders read identical baseline streams. Stock XZ verified
+each new stream. The inputs were concatenated Ada bodies (2,344,969 bytes),
+Markdown guides (632,959 bytes) and the old release tool (10,311,512 bytes).
+
+| Input | Old bytes | New bytes | Old encode MiB/s | New encode MiB/s | Old decode MiB/s | New decode MiB/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Ada | 478,124 | 449,808 | 7.44 | 7.20 | 10.35 | 9.68 |
+| Guides | 229,760 | 218,980 | 4.72 | 4.08 | 4.97 | 4.87 |
+| Tool | 3,919,348 | 3,682,320 | 4.97 | 4.47 | 6.78 | 7.33 |
+
+Encoding was faster in 0 of 3 cases and decoding in 1 of 3. Concurrent
+builds made timings noisy. An earlier pass had faster decoding in 2 of 3.
+On the same Ada input levels 7 and 9 produced 385,076 and 367,124 bytes.
+
+### Earlier paired XZ measurements through 88946c4
+
+Linux x86-64, Ryzen 7 7840U, GNAT 15.2 release builds, CPU 2, three timed
+processes per input and revision. The first revision alternated by run.
+Each `measure_workers` invocation used one worker, `Process_Stream` with
+64 KiB blocks, 131,085 plain bytes and a byte-for-byte round trip.
+The baseline is the encoder in `9df120d`. Values are medians in MiB/s.
+The host also ran validation jobs. Small decode differences can be noise.
+
+| Input | Old bytes | New bytes | Old encode | New encode | Old decode | New decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Binary counters | 21,780 | 11,496 | 0.217 | 28.614 | 20.495 | 21.625 |
+| Pseudorandom bytes | 131,288 | 131,192 | 0.798 | 11.061 | 83.418 | 86.864 |
+| Repeated byte | 1,172 | 272 | 0.078 | 66.815 | 90.054 | 101.895 |
+| Repeated sentence | 2,896 | 396 | 0.089 | 67.362 | 84.551 | 109.445 |
+
+Encoding was faster in 4 of 4 cases. Decoding the new streams was faster
+in 4 of 4 cases in this run. The sequential decoder is unchanged.
+To repeat an individual observation after [building the probes](HEAP_USAGE.md),
+run `taskset -c 2 obj/heap_audit/stack_audit/measure_workers xz_stream text 1 131085 time`.
+The other corpus names are `binary_v1`, `random` and `repeated`.
+
+### File comparison
+
+The [file results](xz_comparison.csv) cover the concatenated Ada bodies
+in `src`, the Markdown files in `docs` at measurement time and the release
+`codec_interop_check` executable. These inputs change with the checkout
+and build. The Linux release run used CPU 2, three repetitions, one worker
+and level 3 for each encoder. Levels are specific to each implementation.
+Ada XZ used a 64 KiB dictionary and a single indexed block. XZ Utils 5.4.5
+used its preset 3 dictionary. Both Ada Zstandard and the Zstandard 1.5.5 CLI
+used level 3. Timings include startup and file I/O. Every output was checked
+against the original bytes and cross-decoded by the other implementation.
+
+| Ada source, 2,344,988 bytes | Encoded bytes | Encode MiB/s | Decode MiB/s |
+|---|---:|---:|---:|
+| Ada XZ | 449,804 | 7.492 | 12.785 |
+| XZ Utils | 345,944 | 3.181 | 42.223 |
+| Ada Zstandard | 431,219 | 27.425 | 118.115 |
+| Zstandard CLI | 428,118 | 37.130 | 88.943 |
+
+Ada XZ encoded faster than stock XZ in 3 of 3 cases and decoded faster in
+0 of 3. Stock XZ produced smaller files in all three. Ada Zstandard was
+faster than Ada XZ in 3 of 3 cases for encoding and 3 of 3 for decoding.
+Ada XZ produced a smaller file than Ada Zstandard only for the executable.
+The measurements include background load and the codecs use different APIs.
+They do not measure scaling with worker count.
+
+```sh
+(cd tools && alr build --profiles='*=release' -- codec_interop_check.adb zstd_file.adb)
+taskset -c 2 ./tools/bin/benchmark_driver xz
+```
+
+Pass file paths to concatenate a custom corpus of up to 256 MiB.
+Set `XZ_BENCH_RUNS` to a positive odd number to change the repetition count.
+
+## Cross-codec matrix
+
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
+This earlier comparison predates the XZ encoder changes above.
+
+The [56 measurements](codec_benchmarks.csv) cover 131,085 bytes per case,
+three timed processes and a separate instrumented encode per case.
+Throughput is plain MiB/s. The CSV gives minimum, median and maximum by
+direction, encoded bytes, encoded/input ratio and peak live GNAT heap
+bytes during encoding. It also gives baseline medians for the 52 cases
+available before the standalone writer. All runs decode and compare every
+byte. Timers include the API call, transfer into preallocated output and
+task creation by the codec. They exclude fixture generation, the comparison
+and the probe's outer task creation. GNAT allocation hooks remain linked
+during timing with tracking disabled.
+
+Linux x86-64, Ryzen 7 7840U, GNAT 15.2, release dependencies and tools
+with the probe compiled at `-O3`. Both versions used CPUs 2 and 3.
+The runner alternated the first version for each pair. The candidate had
+higher median encode throughput in 26 of 52 cases and higher median decode
+throughput in 27 of 52. This host was busy with builds and proofs. Timing
+spread was substantial, especially for short calls. These counts establish
+a baseline and do not support a speedup claim.
+
+The four inputs are a repeated English sentence, a repeated byte, the high
+byte of a deterministic 32-bit linear congruential generator seeded with 1,
+and `BINARY_V1`, little-endian 32-bit counters starting at zero truncated
+to the requested size. See [the generator](../tools/heap_audit/measure_workers.adb).
+Wrapped zlib and gzip use one-shot Auto. Raw Deflate uses Auto with
+32 KiB jobs. Independent LZ4, Brotli (window log 16), BZip2 and XZ use
+`Process_Stream` with 64 KiB encoder blocks. Zstandard uses level 3 and
+a 64 KiB parallel frame size. LZMA-alone uses the known-size array writer.
+Two-worker rows apply to independent compression jobs. Only Zstandard
+also requests parallel decoding.
+
+| BINARY_V1, one worker | Encoded bytes | Encode MiB/s | Decode MiB/s | Peak encode heap |
+| --- | ---: | ---: | ---: | ---: |
+| zlib | 45,371 | 2.810 | 51.127 | 2,135,504 |
+| gzip | 45,383 | 4.072 | 19.425 | 2,135,504 |
+| Raw Deflate | 45,463 | 3.626 | 15.287 | 2,316,304 |
+| Zstandard | 80,569 | 83.773 | 163.644 | 2,888,224 |
+| LZ4 | 131,120 | 50.394 | 72.579 | 327,696 |
+| Brotli | 131,095 | 22.089 | 135.412 | 740,416 |
+| XZ | 21,780 | 0.103 | 13.623 | 2,083,196 |
+| BZip2 | 10,047 | 3.644 | 12.392 | 1,683,176 |
+| LZMA-alone | 10,442 | 20.051 | 12.714 | 258,388 |
+
+Run from the root on Linux. Adjust CPU affinity for the host. The audit
+project builds separately from the command-line tools.
+
+```sh
+set -e
+(cd tools && alr build --profiles='*=release' && alr exec -- gprbuild -P heap_audit/heap.gpr -p)
+taskset -c 2,3 ./tools/bin/audit_driver matrix bench "$PWD/obj/heap_audit/measure_workers" \
+  > /tmp/codec-runs.csv 2> /tmp/codec-tasks.log
+./tools/bin/audit_driver summarize /tmp/codec-runs.csv > /tmp/codec-summary.csv
+```
+
+For paired runs, set `BASE_PROBE` to an absolute path to the previous
+probe and `BASE_CSV` to an absolute output path. Supply that CSV as the
+second argument to the summarizer. This mode omits LZMA-alone on the
+older build. The separate [worker matrix](HEAP_USAGE.md#worker-batches)
+also covers ZIP and 7z file jobs.
+
 ## Match-search baseline
 
 Levels 4 through 7 use conservative lazy LZ77 matching, and levels 8 and 9 use
@@ -73,7 +411,7 @@ alr build
 alr exec -- gprbuild -P zlib.gpr
 cd tests && alr exec -- gprbuild -P tests.gpr
 cd tests && ./bin/tests
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ./tools/bin/smoke_test
 tools/bin/check_all
 ```
@@ -471,18 +809,18 @@ one level, the chunk size and optionally the iterations per process.
 cp tools/bin/zlib_bench_zstd /tmp/previous-zstd-bench
 # After changing the encoder, rebuild with the same profile.
 (cd tools && alr build --profiles='*=release' -- -j8 zlib_bench_zstd.adb)
-ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 perl tools/compare_zstd_streams.pl \
+ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 ./tools/bin/benchmark_driver streams \
   /tmp/previous-zstd-bench tools/bin/zlib_bench_zstd /tmp/ada-corpus 10 4096 2
 ```
 
-The script alternates which build runs first. It defaults to five
+The driver alternates which build runs first. It defaults to five
 pairs, one verified round trip per model per process and a 128 KiB
 window. Use a positive odd number of pairs. Rates are medians across
 processes. The encode and decode ratios are medians of the new rate
 divided by the old rate **within each pair**. A ratio above 1 means
 the new build was faster. These ratios can differ from dividing the
 two reported medians. Frame sizes must stay stable within each build
-and model. The script reports both sizes so a change between builds
+and model. The driver reports both sizes so a change between builds
 is visible.
 
 When both executables support decode-only mode, use `--decode` and
@@ -492,7 +830,7 @@ size, two decode rates and their paired ratio. Its default workspace
 window is 8 MiB.
 
 ```sh
-ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 perl tools/compare_zstd_streams.pl --decode \
+ZSTD_WINDOW_LOG=22 ZSTD_BENCH_RUNS=5 ./tools/bin/benchmark_driver streams --decode \
   /tmp/previous-zstd-bench tools/bin/zlib_bench_zstd /tmp/ada-corpus /tmp/ada-corpus.zst 4096 8
 ```
 
@@ -521,16 +859,16 @@ in release mode and run the comparison from the repository root.
 
 ```sh
 (cd tools && alr build --profiles='*=release' -- -j8 zstd_file.adb)
-perl tools/compare_zstd.pl
+./tools/bin/benchmark_driver zstd
 ```
 
-The script builds a corpus
+The driver builds a corpus
 from the Ada implementation files and checks restored bytes from both tools.
 Results include process startup, file I/O and shutdown. On success
 `zstd_file` exits after its file and worker scopes have completed. This
 avoids the fixed 10 ms tasking shutdown delay observed with GNAT 15
 on Linux. The library never exits the process. Each row uses the median
-of three runs by default. The script alternates which encoder runs first.
+of three runs by default. The driver alternates which encoder runs first.
 The native CLI defaults to a 1 MiB window. The library default is 128 KiB.
 Stock selects its own window by default. Set `ZSTD_WINDOW_LOG` to an integer
 from 17 through 23 to pass the same window log to both encoders. This
@@ -551,22 +889,22 @@ available, run both encoders on that core using the same snapshot.
 
 ```sh
 cat src/*.adb > /tmp/ada-corpus
-ZSTD_LEVELS=6,7,8,9,10 ZSTD_CROSS_DECODE=1 ZSTD_BENCH_RUNS=7 taskset -c 3 perl tools/compare_zstd.pl /tmp/ada-corpus
-ZSTD_WINDOW_LOG=22 ZSTD_LEVELS=10,12 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl /tmp/ada-corpus
-ZSTD_FAST_LEVELS=1 ZSTD_BENCH_RUNS=31 taskset -c 3 perl tools/compare_zstd.pl /tmp/ada-corpus
+ZSTD_LEVELS=6,7,8,9,10 ZSTD_CROSS_DECODE=1 ZSTD_BENCH_RUNS=7 taskset -c 3 ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
+ZSTD_WINDOW_LOG=22 ZSTD_LEVELS=10,12 ZSTD_CROSS_DECODE=1 ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
+ZSTD_FAST_LEVELS=1 ZSTD_BENCH_RUNS=31 taskset -c 3 ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
 ```
 
-Run `ZSTD_DECODE_FRAMES=16 perl tools/compare_zstd.pl` to spread process
+Run `ZSTD_DECODE_FRAMES=16 ./tools/bin/benchmark_driver zstd` to spread process
 startup time across 16 concatenated copies of each compressed frame.
-The default is one frame. The script checks the entire decoded output
+The default is one frame. The driver checks the entire decoded output
 and limits it to 256 MiB. Encoding throughput and compressed sizes always
 refer to a single copy of the corpus.
 
 Set `ZSTD_CROSS_DECODE=1` to add a `cross_decode_MiB_s` column. Each row
 then reports how fast that decoder reads the other encoder's frames at the
-same level. The script alternates decoder order on each compressed input.
+same level. The driver alternates decoder order on each compressed input.
 For a comparison on identical stock input, compare the reference
-row's `decode_MiB_s` with the Ada row's `cross_decode_MiB_s`. The script
+row's `decode_MiB_s` with the Ada row's `cross_decode_MiB_s`. The driver
 verifies both restored files against the original bytes outside the timed
 interval. The minimum decoding threshold applies to the Ada decoder's own
 frames.
@@ -579,7 +917,7 @@ example, to measure concurrent decoding of 16 frames, run
 
 ```sh
 ZSTD_LEVELS=6,7,8,9,10 ZSTD_DECODE_FRAMES=16 ZSTD_PARALLEL_DECODE=1 ZSTD_CROSS_DECODE=1 \
-  perl tools/compare_zstd.pl /tmp/ada-corpus
+  ./tools/bin/benchmark_driver zstd /tmp/ada-corpus
 ```
 
 The parallel file decoder can buffer 2 MiB of compressed data and
@@ -1054,7 +1392,7 @@ worker and a 4 MiB window. Rates include file I/O and process startup.
 Stock decompressed each encoded file and the harness checked its bytes.
 
 Encoding rates are five-run medians in MiB/s. The log is the generated
-12,240,000-byte input from the interoperability script. The other inputs
+12,240,000-byte input from the interoperability driver. The other inputs
 are the same snapshots as above.
 
 | Input | Level | Previous MiB/s | Ada MiB/s | Stock MiB/s | Previous bytes | Ada bytes | Stock bytes |
@@ -2684,14 +3022,14 @@ The rates include process startup and file I/O and are in MiB/s.
 
 Run the following command twice with the two release builds of
 `zstd_file`. Use the same input versions for each comparison. The log
-is the 12,240,000-byte file generated by `tools/check_zstd_interop.sh`.
-The script rotates the three encoders over five runs per case at a
+is the 12,240,000-byte file generated by `tools/bin/zstd_interop`.
+The driver rotates the three encoders over five runs per case at a
 4 MiB window, checks stable frame lengths and verifies the first
 frame for each encoder against the input using the stock decoder.
 It writes CSV to standard output and summaries to standard error.
 
 ```sh
-taskset -c 8 perl tools/compare_zstd_panel.pl "$old" "$new" \
+taskset -c 8 ./tools/bin/benchmark_driver panel "$old" "$new" \
   log oui.txt LICENSES.chromium.html typescript.js validusage.json BidiTest.txt
 ```
 
@@ -2719,12 +3057,12 @@ when repeated phrases return. These are level 10 medians in MiB/s.
 #### Decoding stock frames
 
 Use two release builds of `zstd_file` to repeat the decoder comparison.
-The script reports medians in CSV and checks the first output from each
+The driver reports medians in CSV and checks the first output from each
 decoder byte for byte. It checks the output length on every run. For
 small inputs it limits the number of copies to 1,024.
 
 ```sh
-taskset -c 8 perl tools/compare_zstd_decode.pl "$old" "$new" \
+taskset -c 8 ./tools/bin/benchmark_driver decode "$old" "$new" \
   oui.txt log LICENSES.chromium.html typescript.js BidiTest.txt llvm
 ```
 
@@ -2848,7 +3186,7 @@ perl -e '
   my @records = map { pack "C*", map { int rand 256 } 1 .. 32 } 1 .. 2048;
   print $records[int rand @records] for 1 .. 262144;
 ' > catalog
-taskset -c 8 perl tools/compare_zstd_decode.pl "$old" "$new" \
+taskset -c 8 ./tools/bin/benchmark_driver decode "$old" "$new" \
   oui.txt log LICENSES.chromium.html typescript.js BidiTest.txt llvm catalog
 ```
 
@@ -3028,7 +3366,7 @@ Save each CSV under its level so the results stay distinguishable.
 
 ```sh
 for level in 6 7 8 9 10; do
-  ZSTD_FRAME_LEVEL=$level taskset -c 8 perl tools/compare_zstd_decode.pl \
+  ZSTD_FRAME_LEVEL=$level taskset -c 8 ./tools/bin/benchmark_driver decode \
     "$old" "$new" log BidiTest.txt llvm > "decode-$level.csv"
 done
 ```
@@ -3129,7 +3467,7 @@ a streaming speedup.
 | longcatalog | 557.75 | 836.50 | 1116.89 | 1734.85 | 808.91 | 1227.26 |
 
 The fixed six-file encoding comparison at levels 10–12 used
-`tools/compare_zstd_panel.pl` on CPU 8. The revised build beat stock
+`tools/bin/benchmark_driver panel` on CPU 8. The revised build beat stock
 in 17 of 18, 18 of 18 and 18 of 18 cases. Taking the median of
 the three five-run medians per case gave 18 of 18 for both Ada builds.
 The first run's only loss was TypeScript at level 10. Its three-run
@@ -3680,3 +4018,51 @@ rates. Each comparison uses its own medians and win count.
 | log | 131072 | 1150.9 / 1062.6 | +8.3% | 1117.2 / 1061.9 | +5.2% | 1147.2 / 1069.0 | +7.3% |
 | BidiTest.txt | 131072 | 1440.1 / 1336.0 | +7.8% | 1476.8 / 1340.0 | +10.2% | 1413.7 / 1344.7 | +5.1% |
 | llvm | 131072 | 1548.3 / 1523.9 | +1.6% | 1557.9 / 1514.4 | +2.9% | 1572.8 / 1508.7 | +4.2% |
+
+## Paired performance checks
+
+For the cross-codec matrix, run `./tools/bin/audit_driver check-performance paired.csv`
+on the summary produced with both candidate and baseline probes. Use the same
+host and CPU affinity for both, with no competing builds. The check expects
+56 cases including four new LZMA rows. Each direction must retain at least
+85% of baseline throughput by median across the 52 paired ratios. A case
+with at most 10% spread (maximum divided by minimum at most 1.10) must
+retain at least 70%. Recheck failures on a quiet host. Hosted CI gates
+resources separately because timing varies across runners.
+
+### Candidate review after c114624
+
+The [review matrix](codec_review.csv) compares the fixes with `c114624` on a
+Ryzen 7 7840U running Linux x86-64 with GNAT 15.2. Both probes used the release
+library and dependencies built with the stack audit flags, the heap audit project
+at `-O3` and CPU affinity 2 and 3. The corpus, codec settings and worker counts
+follow the [cross-codec matrix](#cross-codec-matrix). Each case used 131,085 bytes,
+one heap audit and three timing runs per version. The runner alternated versions.
+Its standard 52-case comparison excludes the four standalone LZMA rows, which
+were measured only for the candidate.
+
+All 56 candidate cases passed byte comparison. Median candidate throughput was higher
+in 32 of 52 encoding cases and 29 of 52 decoding cases. Median paired throughput
+ratios were 1.009 for encoding and 1.015 for decoding. The performance checks
+passed. The host was only 63% idle during measurement, so the small differences
+are inconclusive.
+
+### Follow-up measurements after XZ worker changes
+
+All three repeats used the same compiler, build profiles, corpus, modes, CPU affinity
+(2 and 3) and three timing repetitions as the cross-codec matrix above.
+Each began after a five-second sampling interval with at least 80% host
+idle time. Background work resumed during the first two runs. The idle column gives
+the share of aggregate CPU ticks spent idle over the measurement interval.
+The final two columns give median candidate/baseline throughput ratios.
+
+| Run | Host idle | Faster encode | Faster decode | Encode ratio | Decode ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [First](codec_repeat_1.csv) | 34% | 24/52 | 38/52 | 0.993 | 1.082 |
+| [Second](codec_repeat_2.csv) | 28% | 30/52 | 26/52 | 1.035 | 0.999 |
+| [Quiet host](codec_repeat_idle.csv) | 85% | 23/52 | 30/52 | 0.991 | 1.018 |
+
+All 56 cases per run passed the byte comparison and all three summaries
+passed the regression thresholds. The final run started at 95% idle after
+the other release jobs finished. Its median ratios are close to parity.
+The variability across runs prevents a reliable speedup claim.

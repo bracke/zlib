@@ -249,11 +249,46 @@ package body Zlib_Streaming_Dictionary_Tests is
       end;
    end Test_Set_Dictionary_Rejected_For_GZip_And_Raw;
 
+   procedure Test_History_Flush (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Plain : Zlib.Byte_Array (1 .. 256);
+
+      function Second_Block_Size (Boundary : Flush_Mode) return Natural is
+         Filter : Compression_Filter_Type;
+         Buffer : Ada.Streams.Stream_Element_Array (1 .. 1024);
+         Image : Zlib.Byte_Array (1 .. 2048);
+         Last, Taken : Ada.Streams.Stream_Element_Offset;
+         Count, Before : Natural := 0;
+         Status : Status_Code;
+      begin
+         Deflate_Init (Filter, Header => Zlib_Header, Mode => Fixed);
+         Deflate_Set_Dictionary (Filter, Plain);
+         Compress (Filter, To_Stream (Plain), Taken, Buffer, Last, Boundary);
+         Assert (Taken = Plain'Length, "first block consumed");
+         Append (Buffer, Last, Image, Count);
+         Before := Count;
+         Compress (Filter, To_Stream (Plain), Taken, Buffer, Last, Finish);
+         Assert (Taken = Plain'Length and then Compress_Stream_End (Filter), "second block consumed");
+         Append (Buffer, Last, Image, Count);
+         Compress_Close (Filter);
+         Assert_Same (Inflate_With_Dictionary (Image (1 .. Count), Plain, Status), Plain & Plain, "flush history");
+         Assert (Status = Ok, "dictionary flush status");
+         return Count - Before;
+      end Second_Block_Size;
+   begin
+      for I in Plain'Range loop
+         Plain (I) := Byte (I - 1);
+      end loop;
+      Assert (Second_Block_Size (Sync_Flush) < 20, "sync retains dictionary matches");
+      Assert (Second_Block_Size (Full_Flush) >= Plain'Length, "full flush removes dictionary matches");
+   end Test_History_Flush;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
       use AUnit.Test_Cases.Registration;
    begin
+      Register_Routine (T, Test_History_Flush'Access, "dictionary history across sync and full flush");
       Register_Routine (T, Test_Streaming_Compression_Roundtrip'Access, "streaming dictionary compression roundtrip");
       Register_Routine (T, Test_Set_Dictionary_Before_Init_Raises'Access, "inflate dictionary before init raises");
       Register_Routine (T, Test_Set_Dictionary_After_Data_Raises'Access, "deflate dictionary after data raises");

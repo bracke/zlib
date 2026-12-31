@@ -2,11 +2,54 @@
 
 These command-line tools use only the public `Zlib` root package.
 
+Run `./tools/bin/benchmark_driver xz` from the repository root with release builds
+of `codec_interop_check` and `zstd_file`. The driver benchmarks both native
+codecs and the stock commands and verifies cross-decoding. Set
+`XZ_BASELINE` to a saved release `codec_interop_check` to compare two XZ
+builds and require identical compressed bytes. Paired mode accepts
+`XZ_BENCH_LEVEL` from 1 through 9 and defaults to 3. See the
+[measurement procedure](../docs/BENCHMARKS.md#xz-encoder-and-indexed-decoder).
+
 Build:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ```
+
+## Source distribution
+
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
+From the repository root run `./tools/bin/release_driver package` followed by
+`./tools/bin/release_driver verify`. Both accept an optional directory
+instead of `obj/packages`. See [release packaging](../docs/TESTING.md#release-source-archive)
+for the archive contents, local verification and workflow triggers.
+
+## Codec interoperability
+
+Run `./tools/bin/codec_interop --required` to require the Linux CI tool set
+and run the 7z corpus in both directions. The CI selection sets
+`ZLIB_CHECK_RISCV=0`. Use the separate [worker probes](../docs/HEAP_USAGE.md#worker-batches)
+and [codec matrix](../docs/BENCHMARKS.md#cross-codec-matrix) for release measurements.
+
+Run `./tools/bin/codec_interop` after building the tools. It calls
+`codec_interop_check` for deterministic LZ4 and Brotli boundary inputs
+(seed 0x49A383C1), native archive round trips and independent decoding.
+It also checks XZ headers, filter properties, index and footer errors.
+The no-argument tool run injects consumer failures and checks backpressure
+and cancellation after worker batches. The shell checks include stock ZIP
+and 7z writers, solid filters and native writer output read by 7-Zip.
+The ZIP tests use `zipnote` for large central records and HWZip for
+legacy methods when available. Set `LARGE_ARCHIVES=1` for 7z offsets above
+2 GiB and `LARGE_RAR=1` for a 5 GiB dictionary with UnRAR 7 or newer.
+Allow about 8 GiB of RAM for the latter.
+Set `XZ_MATRIX=1` for the full XZ filter order and integrity check sweep.
+The driver also verifies full-chunk parsing with a 96 KiB dictionary,
+adaptive context settings, both block sizes and CRC64. Reproduce the writer
+with `tools/bin/codec_interop_check --xz-extreme input output.xz 9`.
+See [testing](../docs/TESTING.md#optional-codec-interoperability) for the
+external programs and skipped cases.
 
 ## Zstandard
 
@@ -22,19 +65,19 @@ alr exec -- gprbuild -P tools/tools.gpr
 ./tools/bin/zstd_file workspace input.bin buffer.zst
 ./tools/bin/zstd_file arena input.bin arena.zst
 ./tools/bin/zstd_file level input.bin fast.zst -3
-sh tools/check_zstd_interop.sh  # optional, requires zstd and Perl
-perl tools/compare_zstd.pl
-ZSTD_WINDOW_LOG=22 ZSTD_LEVELS=10,12 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl
-ZSTD_LEVELS=6,7,8,9,10 ZSTD_BENCH_RUNS=7 perl tools/compare_zstd.pl
-ZSTD_LEVELS=-256,0,11,16,22 ZSTD_BENCH_RSS=1 perl tools/compare_zstd.pl  # Linux with GNU time
-ZSTD_DECODE_FRAMES=16 ZSTD_DECODE_WORKERS=4 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl
-ZSTD_DECODE_FRAMES=16 perl tools/compare_zstd.pl  # time concatenated decoding
-ZSTD_DECODE_FRAMES=16 ZSTD_PARALLEL_DECODE=1 perl tools/compare_zstd.pl  # three Ada workers
-ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl   # also decode the other encoder's frames
-sh tools/soak_zstd.sh 12500
+./tools/bin/zstd_interop  # optional, requires zstd
+./tools/bin/benchmark_driver zstd
+ZSTD_WINDOW_LOG=22 ZSTD_LEVELS=10,12 ZSTD_CROSS_DECODE=1 ./tools/bin/benchmark_driver zstd
+ZSTD_LEVELS=6,7,8,9,10 ZSTD_BENCH_RUNS=7 ./tools/bin/benchmark_driver zstd
+ZSTD_LEVELS=-256,0,11,16,22 ZSTD_BENCH_RSS=1 ./tools/bin/benchmark_driver zstd  # Linux with GNU time
+ZSTD_DECODE_FRAMES=16 ZSTD_DECODE_WORKERS=4 ZSTD_CROSS_DECODE=1 ./tools/bin/benchmark_driver zstd
+ZSTD_DECODE_FRAMES=16 ./tools/bin/benchmark_driver zstd  # time concatenated decoding
+ZSTD_DECODE_FRAMES=16 ZSTD_PARALLEL_DECODE=1 ./tools/bin/benchmark_driver zstd  # three Ada workers
+ZSTD_CROSS_DECODE=1 ./tools/bin/benchmark_driver zstd   # also decode the other encoder's frames
+./tools/bin/soak_zstd 12500
 ./tools/bin/zlib_bench_zstd 1048576 3
 ./tools/bin/zlib_bench_zstd 1048576 3 4096 src/zlib.adb all
-ZSTD_WINDOW_LOG=22 perl tools/compare_zstd_streams.pl \
+ZSTD_WINDOW_LOG=22 ./tools/bin/benchmark_driver streams \
   /tmp/previous-zstd-bench tools/bin/zlib_bench_zstd src/zlib.adb 10 4096
 ./tools/bin/zlib_bench_zstd 4096 3 31 - 6 src/zlib.ads sync  # train once and flush filter after each chunk
 ```
@@ -43,12 +86,12 @@ Choose new output paths. The optional dictionary argument works with
 `encode`, `decode`, `seekable` and `single`. The two-worker encoder writes
 independent frames by default. The `parallel` decoder uses three workers.
 The `workers` command takes a worker count from 1 through 16 and uses
-the same dictionary-free input as the comparison script.
+the same dictionary-free input as the comparison driver.
 The `range` command takes a zero-based offset and length in decoded bytes.
 Use `single` to compress blocks with shared input history
 in a single frame, or `seekable` to append an index. The `level` command uses
 one worker and defaults to a 1 MiB window. Append a window log from 17
-through 26 after the level to change it. The comparison script accepts
+through 26 after the level to change it. The comparison driver accepts
 `ZSTD_WINDOW_LOG=17` through `23` to set both encoders within the decoder’s
 8 MiB limit. The `workspace` command loads the full input
 and allocates the destination before compression. Training selects up to
@@ -100,7 +143,7 @@ average byte counts, which are intended for local before/after comparisons.
 Build all tools with:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ```
 
 Compression benchmarks:
@@ -170,7 +213,7 @@ or use `zlib_inflate_file --header=raw` for the general explicit-wrapper path.
 Build and smoke-test with:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ./tools/bin/smoke_test
 ```
 
@@ -201,6 +244,7 @@ are built by `tools/tools.gpr` and accept optional positional arguments:
 
 Available drivers:
 
+- `fuzz_xz`
 - `fuzz_zstd_roundtrip`
 - `fuzz_zstd_mutation`
 - `fuzz_inflate`
@@ -226,6 +270,7 @@ Fuzz driver coverage:
 
 | Driver | Purpose |
 | --- | --- |
+| `fuzz_xz` | XZ levels, dictionaries, indexed ranges, mutations and truncation |
 | `fuzz_zstd_roundtrip` | Zstandard level and incremental decode round trips |
 | `fuzz_zstd_mutation` | coverage-guided mutation of Zstandard frames and seek tables |
 | `fuzz_inflate` | arbitrary complete zlib/gzip/raw inflate inputs |

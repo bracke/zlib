@@ -8,7 +8,19 @@ package body Zlib.LZMA_Range_Decoders is
       Status : in out Status_Code) return Interfaces.Unsigned_32
    is
    begin
-      if D.Pos >= Stream'Length then
+      if D.Source /= null then
+         declare
+            B : Byte;
+            Success : Boolean;
+         begin
+            D.Source (B, Success);
+            if not Success then
+               Status := Unexpected_End_Of_Input;
+               return 0;
+            end if;
+            return Interfaces.Unsigned_32 (B);
+         end;
+      elsif D.Pos >= Stream'Length then
          Status := Unexpected_End_Of_Input;
          return 0;
       end if;
@@ -66,12 +78,16 @@ package body Zlib.LZMA_Range_Decoders is
 
       if D.Range_Code < Zlib.LZMA_Core.Top_Value then
          D.Range_Code := Interfaces.Shift_Left (D.Range_Code, 8);
-         declare
-            Next_Byte : constant Interfaces.Unsigned_32 :=
-              Read_Stream_Byte (D, Stream, Status);
-         begin
-            D.Code := Interfaces.Shift_Left (D.Code, 8) or Next_Byte;
-         end;
+         if D.Source = null and then D.Pos < Stream'Length then
+            D.Code := Interfaces.Shift_Left (D.Code, 8) or Interfaces.Unsigned_32 (Stream (Stream'First + D.Pos));
+            D.Pos := D.Pos + 1;
+         else
+            declare
+               Next : constant Interfaces.Unsigned_32 := Read_Stream_Byte (D, Stream, Status);
+            begin
+               D.Code := Interfaces.Shift_Left (D.Code, 8) or Next;
+            end;
+         end if;
       end if;
 
       return Bit;
@@ -94,7 +110,8 @@ package body Zlib.LZMA_Range_Decoders is
          exit when Status /= Ok;
       end loop;
 
-      return Node - 2 ** Bits;
+      --  A truncated path has no leaf index. Preserve the input error.
+      return (if Status = Ok then Node - 2 ** Bits else 0);
    end Decode_Bit_Tree;
 
    function Decode_Reverse_Bit_Tree

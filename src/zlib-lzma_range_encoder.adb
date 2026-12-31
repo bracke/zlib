@@ -10,8 +10,14 @@ package body Zlib.LZMA_Range_Encoder is
       if E.Low < 16#FF00_0000# or else Low_Hi /= 0 then
          Temp := E.Cache;
          loop
-            Zlib.Bit_Writer.Write_Byte_Aligned
-              (E.Writer, Byte ((Temp + Low_Hi) and 16#FF#));
+            if E.Buffer = null then
+               Zlib.Bit_Writer.Write_Byte_Aligned (E.Writer, Byte ((Temp + Low_Hi) and 16#FF#));
+            else
+               E.Used := E.Used + 1;
+               if E.Used <= E.Buffer'Length then
+                  E.Buffer (E.Used) := Byte ((Temp + Low_Hi) and 16#FF#);
+               end if;
+            end if;
             E.Cache_Size := E.Cache_Size - 1;
             exit when E.Cache_Size = 0;
             Temp := 16#FF#;
@@ -69,7 +75,8 @@ package body Zlib.LZMA_Range_Encoder is
    begin
       for Bit_Index in reverse 0 .. Bits - 1 loop
          declare
-            Bit : constant Natural := (Symbol / (2 ** Bit_Index)) mod 2;
+            Bit : constant Natural :=
+              Natural (Interfaces.Shift_Right (Interfaces.Unsigned_32 (Symbol), Bit_Index) and 1);
          begin
             Encode_Bit (E, Probs (Offset + Node), Bit);
             Node := Node * 2 + Bit;
@@ -88,7 +95,8 @@ package body Zlib.LZMA_Range_Encoder is
    begin
       for Bit_Index in 0 .. Bits - 1 loop
          declare
-            Bit : constant Natural := (Symbol / (2 ** Bit_Index)) mod 2;
+            Bit : constant Natural :=
+              Natural (Interfaces.Shift_Right (Interfaces.Unsigned_32 (Symbol), Bit_Index) and 1);
          begin
             Encode_Bit (E, Probs (Natural (Offset + Node)), Bit);
             Node := Node * 2 + Bit;
@@ -108,7 +116,8 @@ package body Zlib.LZMA_Range_Encoder is
 
       for Bit_Index in reverse 0 .. Bits - 1 loop
          declare
-            Bit : constant Natural := (Value / (2 ** Bit_Index)) mod 2;
+            Bit : constant Natural :=
+              Natural (Interfaces.Shift_Right (Interfaces.Unsigned_32 (Value), Bit_Index) and 1);
          begin
             E.Range_Code := Interfaces.Shift_Right (E.Range_Code, 1);
             if Bit /= 0 then

@@ -1,3 +1,5 @@
+with Zlib.Seven_Zip_External;
+with Zlib.Seven_Zip_Digests;
 with Zlib.Heap_Bytes;
 with Ada.Streams;
 with CryptoLib.Checksums;
@@ -137,20 +139,32 @@ package body Zlib.Seven_Zip_Header_Reading is
    function Packed_Slice
      (Archive_Image : Byte_Array;
       Fetch_Packed  : access function
-        (First : Natural; Last : Natural) return Byte_Array;
-      First         : Natural;
-      Last          : Natural) return Byte_Array
+        (First, Last : Interfaces.Unsigned_64) return Byte_Array;
+      First, Last   : Interfaces.Unsigned_64) return Byte_Array
    is
       Empty : constant Byte_Array (1 .. 0) := [others => 0];
    begin
       if Last < First then
          return Empty;
       elsif Fetch_Packed = null then
-         return Archive_Image (First .. Last);
+         return Archive_Image (Natural (First) .. Natural (Last));
       else
          return Fetch_Packed (First, Last);
       end if;
    end Packed_Slice;
+
+   procedure Read_Check
+     (Data : Byte_Array; P : in out Natural; Last : Natural; Check : out Seven_Zip_Digests.Digest)
+   is
+      Values : Seven_Zip_Digests.Checks.Vector;
+   begin
+      Check := (others => <>);
+      if P <= Last and then Data (P) = 16#0A# then
+         P := P + 1;
+         Seven_Zip_Digests.Read (Data (Data'First .. Last), P, 1, Values);
+         Check := Values.Element (1);
+      end if;
+   end Read_Check;
 
    function Decode_AES_Header
      (Archive_Image : Byte_Array;
@@ -166,8 +180,8 @@ package body Zlib.Seven_Zip_Header_Reading is
          PPMd_Memory    : Interfaces.Unsigned_32;
          Status         : out Status_Code) return Byte_Array;
       Fetch_Packed  : access function
-        (First : Natural; Last : Natural) return Byte_Array;
-      Pack_Pos_Out  : out Natural;
+        (First, Last : Interfaces.Unsigned_64) return Byte_Array;
+      Pack_Pos_Out  : out Interfaces.Unsigned_64;
       Status        : out Status_Code) return Byte_Array
    is
       P         : Natural := Info.Header_First;
@@ -184,6 +198,7 @@ package body Zlib.Seven_Zip_Header_Reading is
       IV        : Byte_Array (1 .. 16) := [others => 0];
       LZMA_P    : LZMA_Props := [others => 0];
       Num_Coders : Natural := 0;
+      Pack_CRC, Unpack_CRC : Seven_Zip_Digests.Digest;
    begin
       Pack_Pos_Out := 0;
       Status := Unsupported_Method;
@@ -205,15 +220,7 @@ package body Zlib.Seven_Zip_Header_Reading is
          return Empty;
       end if;
 
-      if P <= Info.Header_Last and then Archive_Image (P) = 16#0A# then
-         P := P + 1;
-         if not Expect_Byte (Archive_Image, P, Info.Header_Last, 1)
-           or else not Has_Bytes (P, Info.Header_Last, 4)
-         then
-            return Empty;
-         end if;
-         P := P + 4;
-      end if;
+      Read_Check (Archive_Image, P, Info.Header_Last, Pack_CRC);
 
       if not Expect_Byte (Archive_Image, P, Info.Header_Last, 0)
         or else not Expect_Byte (Archive_Image, P, Info.Header_Last, 16#07#)
@@ -282,15 +289,7 @@ package body Zlib.Seven_Zip_Header_Reading is
          Hdr_Size := HC_Size;
       end if;
 
-      if P <= Info.Header_Last and then Archive_Image (P) = 16#0A# then
-         P := P + 1;
-         if not Expect_Byte (Archive_Image, P, Info.Header_Last, 1)
-           or else not Has_Bytes (P, Info.Header_Last, 4)
-         then
-            return Empty;
-         end if;
-         P := P + 4;
-      end if;
+      Read_Check (Archive_Image, P, Info.Header_Last, Unpack_CRC);
 
       if not Expect_Byte (Archive_Image, P, Info.Header_Last, 0)
         or else not Expect_Byte (Archive_Image, P, Info.Header_Last, 0)
@@ -298,10 +297,9 @@ package body Zlib.Seven_Zip_Header_Reading is
          return Empty;
       end if;
 
-      if Pack_Pos > Interfaces.Unsigned_64 (Natural'Last)
-        or else Pack_Size > Interfaces.Unsigned_64 (Natural'Last)
-        or else Pack_Pos > Interfaces.Unsigned_64 (Info.Payload_Count)
-        or else Pack_Size > Interfaces.Unsigned_64 (Info.Payload_Count) - Pack_Pos
+      if Pack_Size > Interfaces.Unsigned_64 (Natural'Last)
+        or else Pack_Pos > Info.Payload_Count
+        or else Pack_Size > Info.Payload_Count - Pack_Pos
         or else Natural (Pack_Size) mod 16 /= 0
         or else Natural (Pack_Size) = 0
       then
@@ -317,18 +315,22 @@ package body Zlib.Seven_Zip_Header_Reading is
          return Empty;
       end if;
 
-      Pack_Pos_Out := Natural (Pack_Pos);
+      Pack_Pos_Out := Pack_Pos;
       declare
-         Enc_First : constant Natural := Info.Payload_First + Natural (Pack_Pos);
+         Enc_First : constant Interfaces.Unsigned_64 := Interfaces.Unsigned_64 (Info.Payload_First) + Pack_Pos;
          Enc       : constant Byte_Array :=
            Packed_Slice
              (Archive_Image, Fetch_Packed, Enc_First,
-              Enc_First + Natural (Pack_Size) - 1);
+              Enc_First + Pack_Size - 1);
          Key       : constant Byte_Array :=
            Zlib.Seven_Zip_AES.Derive_Key (Password, Salt (1 .. Salt_Len), Cycles);
          Dec       : constant Byte_Array := Zlib.Seven_Zip_AES.Decrypt_CBC (Key, IV, Enc);
          Local     : Status_Code := Ok;
       begin
+         if Pack_CRC.Defined and then Compute_CRC32 (Enc) /= Pack_CRC.Value then
+            Status := Invalid_Checksum;
+            return Empty;
+         end if;
          if Natural (HC_Size) > Dec'Length then
             return Empty;
          end if;
@@ -348,7 +350,9 @@ package body Zlib.Seven_Zip_Header_Reading is
             if Local = Insufficient_Memory then
                Status := Local;
                return Empty;
-            elsif Local /= Ok then
+            elsif Local /= Ok or else Plain'Length /= Hdr_Size
+              or else (Unpack_CRC.Defined and then Compute_CRC32 (Plain) /= Unpack_CRC.Value)
+            then
                --  The header decrypted under this password into something
                --  that is not a header. With no MAC in the format that means
                --  the password, as far as anything here can tell.
@@ -382,8 +386,8 @@ package body Zlib.Seven_Zip_Header_Reading is
          PPMd_Memory    : Interfaces.Unsigned_32;
          Status         : out Status_Code) return Byte_Array;
       Fetch_Packed  : access function
-        (First : Natural; Last : Natural) return Byte_Array;
-      Pack_Pos_Out  : out Natural;
+        (First, Last : Interfaces.Unsigned_64) return Byte_Array;
+      Pack_Pos_Out  : out Interfaces.Unsigned_64;
       Status        : out Status_Code) return Byte_Array
    is
       use Zlib.Seven_Zip_Methods;
@@ -393,8 +397,7 @@ package body Zlib.Seven_Zip_Header_Reading is
       B             : Byte := 0;
       Pack_Pos      : Interfaces.Unsigned_64 := 0;
       Pack_Size     : Interfaces.Unsigned_64 := 0;
-      Pack_CRC      : Interfaces.Unsigned_32 := 0;
-      Pack_CRC_OK   : Boolean := False;
+      Pack_CRC, Unpack_CRC : Seven_Zip_Digests.Digest;
       Method        : Seven_Zip_Coder_Method := Seven_Zip_Copy;
       Delta_Distance : Positive := 1;
       PPMd_Order    : Natural := 0;
@@ -404,8 +407,6 @@ package body Zlib.Seven_Zip_Header_Reading is
           (Zlib.LZMA_Properties.Default_Dict_Properties
              (Zlib.LZMA_Properties.Default_Props));
       Unpack_Size   : Interfaces.Unsigned_64 := 0;
-      Unpack_CRC    : Interfaces.Unsigned_32 := 0;
-      Unpack_CRC_OK : Boolean := False;
    begin
       Pack_Pos_Out := 0;
       Status := Unsupported_Method;
@@ -427,17 +428,7 @@ package body Zlib.Seven_Zip_Header_Reading is
          return Empty;
       end if;
 
-      if P <= Info.Header_Last and then Archive_Image (P) = 16#0A# then
-         P := P + 1;
-         if not Expect_Byte (Archive_Image, P, Info.Header_Last, 1)
-           or else not Has_Bytes (P, Info.Header_Last, 4)
-         then
-            return Empty;
-         end if;
-         Pack_CRC := U32_At (Archive_Image, P);
-         Pack_CRC_OK := True;
-         P := P + 4;
-      end if;
+      Read_Check (Archive_Image, P, Info.Header_Last, Pack_CRC);
 
       if not Expect_Byte (Archive_Image, P, Info.Header_Last, 0)
         or else not Expect_Byte (Archive_Image, P, Info.Header_Last, 16#07#)
@@ -465,10 +456,10 @@ package body Zlib.Seven_Zip_Header_Reading is
          end if;
 
          if B = 16#01# then
-            if not Expect_Byte (Archive_Image, P, Info.Header_Last, 16#08#) then
+            if not Read_Byte (Archive_Image, P, Info.Header_Last, B) or else B not in 8 .. 9 then
                return Empty;
             end if;
-            Method := Seven_Zip_Deflate_Method;
+            Method := (if B = 8 then Seven_Zip_Deflate_Method else Seven_Zip_Deflate64_Method);
          elsif B = 16#02# then
             if not Expect_Byte (Archive_Image, P, Info.Header_Last, 16#02#) then
                return Empty;
@@ -553,17 +544,7 @@ package body Zlib.Seven_Zip_Header_Reading is
          return Empty;
       end if;
 
-      if P <= Info.Header_Last and then Archive_Image (P) = 16#0A# then
-         P := P + 1;
-         if not Expect_Byte (Archive_Image, P, Info.Header_Last, 1)
-           or else not Has_Bytes (P, Info.Header_Last, 4)
-         then
-            return Empty;
-         end if;
-         Unpack_CRC := U32_At (Archive_Image, P);
-         Unpack_CRC_OK := True;
-         P := P + 4;
-      end if;
+      Read_Check (Archive_Image, P, Info.Header_Last, Unpack_CRC);
 
       if not Expect_Byte (Archive_Image, P, Info.Header_Last, 0)
         or else not Expect_Byte (Archive_Image, P, Info.Header_Last, 0)
@@ -572,21 +553,20 @@ package body Zlib.Seven_Zip_Header_Reading is
       end if;
 
       if P /= Info.Header_Last + 1
-        or else Pack_Pos > Interfaces.Unsigned_64 (Natural'Last)
         or else Pack_Size > Interfaces.Unsigned_64 (Natural'Last)
         or else Unpack_Size > Interfaces.Unsigned_64 (Natural'Last)
-        or else Pack_Pos > Interfaces.Unsigned_64 (Info.Payload_Count)
-        or else Pack_Size > Interfaces.Unsigned_64 (Info.Payload_Count) - Pack_Pos
+        or else Pack_Pos > Info.Payload_Count
+        or else Pack_Size > Info.Payload_Count - Pack_Pos
       then
          return Empty;
       end if;
 
-      Pack_Pos_Out := Natural (Pack_Pos);
+      Pack_Pos_Out := Pack_Pos;
       declare
-         Enc_First : constant Natural := Info.Payload_First + Natural (Pack_Pos);
+         Enc_First : constant Interfaces.Unsigned_64 := Interfaces.Unsigned_64 (Info.Payload_First) + Pack_Pos;
          Enc_Size  : constant Natural := Natural (Pack_Size);
-         Enc_Last  : constant Natural :=
-           (if Enc_Size = 0 then Enc_First - 1 else Enc_First + Enc_Size - 1);
+         Enc_Last  : constant Interfaces.Unsigned_64 :=
+           (if Enc_Size = 0 then Enc_First - 1 else Enc_First + Interfaces.Unsigned_64 (Enc_Size) - 1);
          Encoded   : constant Byte_Array :=
            Packed_Slice (Archive_Image, Fetch_Packed, Enc_First, Enc_Last);
          Local     : Status_Code := Ok;
@@ -595,7 +575,7 @@ package body Zlib.Seven_Zip_Header_Reading is
              (Encoded, Method, LZMA_P, Natural (Unpack_Size), Delta_Distance,
               PPMd_Order, PPMd_Memory, Local);
       begin
-         if Pack_CRC_OK and then Compute_CRC32 (Encoded) /= Pack_CRC then
+         if Pack_CRC.Defined and then Compute_CRC32 (Encoded) /= Pack_CRC.Value then
             Status := Invalid_Checksum;
             return Empty;
          end if;
@@ -606,7 +586,7 @@ package body Zlib.Seven_Zip_Header_Reading is
          end if;
 
          if Decoded'Length /= Natural (Unpack_Size)
-           or else (Unpack_CRC_OK and then Compute_CRC32 (Decoded) /= Unpack_CRC)
+           or else (Unpack_CRC.Defined and then Compute_CRC32 (Decoded) /= Unpack_CRC.Value)
          then
             Status := Invalid_Checksum;
             return Empty;
@@ -639,41 +619,71 @@ package body Zlib.Seven_Zip_Header_Reading is
          PPMd_Memory    : Interfaces.Unsigned_32;
          Status         : out Status_Code) return Byte_Array;
       Fetch_Packed  : access function
-        (First : Natural; Last : Natural) return Byte_Array := null;
-      Pack_Pos      : out Natural;
+        (First, Last : Interfaces.Unsigned_64) return Byte_Array := null;
+      Pack_Pos      : out Interfaces.Unsigned_64;
       Status        : out Status_Code) return Byte_Array
    is
       AES_Status     : Status_Code := Ok;
-      AES_Pack_Pos   : Natural := 0;
+      AES_Pack_Pos   : Interfaces.Unsigned_64 := 0;
       AES_Header     : constant Byte_Array :=
         Decode_AES_Header
           (Archive_Image, Password, Info, Decode, Fetch_Packed, AES_Pack_Pos,
            AES_Status);
       Generic_Status : Status_Code := Ok;
-      Generic_Pos    : Natural := 0;
+      Generic_Pos    : Interfaces.Unsigned_64 := 0;
       Generic_Header : constant Byte_Array :=
         (if AES_Status in Ok | Insufficient_Memory
          then Empty
          else Decode_Generic_Header
            (Archive_Image, Info, Decode, Fetch_Packed, Generic_Pos,
             Generic_Status));
+
+      function Normalize (Data : Byte_Array) return Byte_Array is
+      begin
+         if Data'Length /= 0 and then Data (Data'First) = 4 then
+            --  Some encoders start directly with kMainStreamsInfo.
+            return Result : Byte_Array (1 .. Data'Length + 1) do
+               Result (1) := 1;
+               Result (2 .. Result'Last) := Data;
+            end return;
+         end if;
+         return Data;
+      end Normalize;
    begin
       if AES_Status = Ok then
          Pack_Pos := AES_Pack_Pos;
          Status := Ok;
-         return AES_Header;
+         return Normalize (AES_Header);
       end if;
 
       --  Preserve actionable errors from the encrypted header reader.
-      if AES_Status in Password_Required | Invalid_Password | Insufficient_Memory then
+      if AES_Status in Password_Required | Invalid_Password | Invalid_Checksum | Insufficient_Memory then
          Pack_Pos := AES_Pack_Pos;
          Status := AES_Status;
          return Empty;
       end if;
 
+      if Generic_Status = Unsupported_Method then
+         declare
+            subtype Offset is Interfaces.Unsigned_64;
+            function Fetch (First, Last : Offset) return Byte_Array is
+              (Packed_Slice (Archive_Image, Fetch_Packed, First, Last));
+            Start, Length : Offset;
+            Local : Status_Code;
+            Header : constant Byte_Array := Seven_Zip_External.Expand
+              (Archive_Image (Info.Header_First .. Info.Header_Last), Offset (Info.Payload_First),
+               Info.Payload_Count, Password, Fetch'Access, Start, Length, Local, Encoded => True);
+         begin
+            if Local in Ok | Invalid_Checksum | Password_Required | Invalid_Password | Insufficient_Memory then
+               Pack_Pos := Start;
+               Status := Local;
+               return Normalize (Header);
+            end if;
+         end;
+      end if;
       Pack_Pos := Generic_Pos;
       Status := Generic_Status;
-      return Generic_Header;
+      return Normalize (Generic_Header);
    end Decode_Encoded_Header;
 
 end Zlib.Seven_Zip_Header_Reading;

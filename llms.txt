@@ -12,6 +12,10 @@ with Zlib;
 Child packages are internal implementation details. `src/zlib.ads` is the
 public API source of truth.
 
+`Seven_Zip_Compress_Graph` builds a connected non-encrypted 7z folder from plain bytes,
+including BCJ2 branches. `Seven_Zip_Method_Graph` accepts prepacked streams.
+`LZMA_Alone_Compress_Stream` writes unknown-size .lzma streams with an end marker.
+
 ## Project goal and current status
 
 The headline goal is **full, pure-Ada 7z encode and decode** — read any standard
@@ -86,15 +90,74 @@ available, and encrypted wrong-password checks.
   `Zstd_Fast`. Set `Zstd_Options.Strategy` to override automatic selection.
 - Zstandard tools include `zstd_file`, `zlib_bench_zstd`,
   `fuzz_zstd_roundtrip` and `fuzz_zstd_mutation` under `tools/bin`.
-  Optional checks use `sh tools/check_zstd_interop.sh`, `sh tools/soak_zstd.sh`
-  and `perl tools/compare_zstd.pl`. Compare two streaming benchmark builds with
-  `perl tools/compare_zstd_streams.pl`. See docs/BENCHMARKS.md for cross-decoding,
+  Optional checks use `./tools/bin/zstd_interop`, `./tools/bin/soak_zstd`
+  and `./tools/bin/benchmark_driver zstd`. Compare two streaming benchmark builds with
+  `./tools/bin/benchmark_driver streams`. See docs/BENCHMARKS.md for cross-decoding,
   memory, worker counts and dictionary benchmarks. Set `ZLIB_ZSTD_PORTABLE=true`
   to test portable codec paths on Linux x86-64.
+- `Process_Stream` applies Codec_Limits and reports Codec_Usage for the four callback formats.
+- `Deflate_Raw_Stream` accepts a worker count and preserves block history.
+- `Compress_Stream` and `Compress_File` encode LZ4, Brotli, XZ or BZip2.
+  See docs/API.md for callback decoders and parallel worker settings.
+- `XZ_LZMA2` accepts an `XZ_Workspace` and `XZ_Options` for reusable encoding.
+  `XZ (Input, Limit, Status, Workers)` decodes indexed blocks in parallel.
+  `XZ_Read_Range` and `XZ_Read_File_Range` verify only overlapping blocks.
+  Reuse `XZ_Seek_Index` via `XZ_Open_Index`, `XZ_Read_Indexed` and `XZ_Close_Index`.
+  `XZ_Decompress_Stream` supports ordered workers, memory limits and cancellation.
+  Set `XZ_Settings` and `XZ_Block_Bytes` for stream and file encoding.
+  Pass `Tuning`, `Filters` and `Check` to select a match finder, prefilters and integrity checks.
+  `XZ_Start`, `XZ_Update`, `XZ_Flush`, `XZ_Finish` and `XZ_Close` support push sessions.
+  Set Single_Stream for one final index or Raw for LZMA2. Change filters with XZ_Set_Filters after flushing.
+  XZ_Filter_Start and XZ_Step support backpressure. XZ_Decode_Step uses a reusable XZ_Decoder_Workspace.
+  XZ_Plan_Decoding, XZ_Decode_Stream_64 and XZ_File_To_Consumer_64 support large streams.
+  XZ_Profile selects speed, ratio, extreme parsing, adaptive properties and dictionary bytes.
+  XZ_Read_Into and XZ_Read_Ranges share XZ_Set_Cache and XZ_Prefetch across worker counts.
+  XZ_Open_Index accepts remote reads or borrowed tables. XZ_Save_Index and XZ_Load_Index persist metadata.
+  Use XZ_Read_Shared with XZ_Prefetch_Request. Trusted sidecar loading requires an immutable source.
+  XZ_Parallel_Stream uses XZ_Parallel_Size with a prepared pool. XZ_Set_Tuning applies between blocks.
+  XZ_Save_State and XZ_Restore_State use trusted version 2 snapshots. XZ_Read_Checkpoint resumes a range.
+  XZ_Optimize measures settings. The workspace XZ_LZMA2 overload can parallelize a single block.
+  XZ_Verified_Stream defers output until validation. XZ_Open_Disk_Index stores block records on disk.
+  XZ_Build_Checkpoints and XZ_Read_Saved_Range require private storage and an immutable source.
+  XZ_Open_Checkpoints shares cached snapshots and one source hash across concurrent reads.
+  XZ_Start supports adaptive workers, preset raw encoding and parallel reset decoding. XZ_Verified_Into uses caller storage.
+  XZ_Parallel_Stream supports raw workers or framed pauses. Preserve Checkpoint_Data for partial Resume.
+  XZ_Recover_Tail returns provisional bytes from a truncated block. XZ_JSON includes decoder counters.
+  Set Disk_Backed on save and load for disk-resident block records. XZ_JSON serializes diagnostics.
+  Default v3–v5 XZ_Load_Index checks SHA-256. Paged v5 checks block rows on demand. XZ_Read_Ranges supports shared batches and decode statistics.
+  Early_Output and XZ_Recover_Fragments expose unchecked data. Default step decoding verifies each block.
+  XZ_Verify_All reports each failed block. XZ_Rebuild_Index_File copies blocks with optional strict recovery.
+  XZ_Prepare and XZ_Run_Batch reuse workers. XZ_Analyze_Block measures filter savings.
+  XZ_End_Stream and the step End_Stream flag support explicit boundaries. Raw steps use Raw => True.
+  XZ_Rebuild_Index and XZ_Repair_File preserve recoverable data. Check recovered block counts.
+  Use XZ_Plan_Encoding, XZ_Compress_Bound and XZ_Decode_Memory for capacity planning.
+  Use `XZ_Arena_Size` with `XZ_Code_Into` for caller-owned buffers.
+  `LZMA2_Raw_Compress` and `LZMA2_Raw_Decompress` handle raw LZMA2 chunks.
+  XZ_Inspect_Block and XZ_Inspect_Stream read file or snapshot metadata.
+  XZ_Verify and XZ_Verify_File validate without output. XZ_Recover and XZ_Recover_File salvage checked blocks.
+  Run `./tools/bin/fuzz_xz 1000 76` to check XZ ranges and malformed streams.
+- `LZ4_Compress`, `Brotli_Compress` and `XZ_LZMA2` encode arrays.
+- RAR extraction refuses unchecked encrypted data by default. `Allow_Unverified => True`
+  requires independent verification by the caller.
+- `Split_ZIP_File` creates ZIP disks and preserves catalogue order, prefixes and ZIP64 extensions. `Discover_Archive_Volumes` finds numbered parts and CAB sets.
+  `List_Seven_Zip_Volumes` and `Extract_Seven_Zip_Volumes_To_File` seek across parts.
+- LZ4 accepts `Preset` and `Dictionary_ID`. ZIP reads and writes Shrink, Reduce, Implode, XZ, legacy Zstandard and Deflate64, CAB reads Store, MSZIP, Quantum and LZX,
+  and RAR 4/5 readers support encrypted headers and members with `Password`.
+- ZIP, CAB and RAR accept ordered `Volume_Paths` or paths from `Discover_Archive_Volumes`. RAR5 links never traverse host paths.
+- `Max_Temporary_Bytes` limits RAR staging and ZIP/7z writing and directory extraction spools.
+- Typed ZIP writers accept `Password` for WinZip AES-256. 7z listing checks both header CRCs.
+  BCJ2 extraction supports connected merges and spools graph inputs.
+- `ZIP_Method` selects Stored, Deflate, BZip2, LZMA, Zstandard or PPMd8.
+  `Archive_Limits` bounds ZIP and 7z directory extraction and typed file-list writes.
+- `Seven_Zip_Files` supports parallel independent folders, limits and cancellation.
+- `LZMA_Alone_Decompress_Stream` supports bounded history and output callbacks.
+- Run `./tools/bin/codec_interop` for optional reference tool checks.
+- tar_streams/ contains optional compressed TAR adapters for Tarlib.
 - `LZ4`: bounded one-shot native LZ4 frame decode;
   `LZ4_File_To_Consumer`: bounded file-to-callback facade
 - `Brotli`: bounded one-shot Brotli stream decode (RFC 7932, static
   dictionary included; large-window streams rejected)
+- `LZMA_Alone_Compress` writes a known-size .lzma image with a 64 KiB dictionary.
 - `LZMA_Alone`: bounded one-shot legacy LZMA-alone decode;
   `LZMA_Alone_File_To_Consumer`: bounded file-to-callback facade
 - `Deflate`, `Deflate_Stored`, `Deflate_Fixed`, `Deflate_Dynamic`: zlib output
@@ -120,6 +183,18 @@ available, and encrypted wrong-password checks.
   directory entries, and
   `Seven_Zip_PPMd_Files` emits independently packed native PPMd
   entries with generated-payload self-checks
+- ZIP and 7z directory extraction restores available modification times and
+  ordinary Unix permissions. Listing exposes mtime, ticks, mode, readonly and link.
+  File writers preserve source attributes and links. Extract into a private
+  directory. Only confined relative link targets are accepted.
+  Typed ZIP_Files and Seven_Zip_Files can set Preserve_POSIX on Linux.
+  Use Restore_POSIX_Attributes with a trusted catalogue after extraction.
+  Run ./tools/bin/archive_attributes after building tools on POSIX.
+- 7z Swap2 and Swap4 support filtered writing, graph descriptors and extraction.
+- Empty ZIP and 7z archives return empty catalogues with `Ok`.
+- 7z Deflate64 selectors are `Seven_Zip_Codec_Deflate64` and `Seven_Zip_Graph_Deflate64`.
+- 7z member names and passwords use UTF-8 strings. ZIP, ZIP64 and 7z readers accept
+  prefixed files and images. Encoded 7z headers can span multiple folders.
 - `Extract_Seven_Zip`, `Extract_Seven_Zip_Stored`: supported native 7z
   extraction, including supported PPMd mode-ladder streams, no-stream empty files, and
   BCJ+PPMd filter chains plus standard, reverse-linear, and reordered
@@ -153,6 +228,9 @@ available, and encrypted wrong-password checks.
 
 ## Validation
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
 Use Alire GNAT 15 only. The manifests require `gnat_native = "^15"`, and the
 release guards fail unless `alr exec -- gnatls --version` reports GNATLS 15.x.
 Do not validate with plain system `gnat*`, `gnatprove`, or `gprbuild`.
@@ -163,13 +241,17 @@ Preferred repository validation:
 alr build
 alr exec -- gnatls --version
 alr exec -- gprbuild -P zlib.gpr
-cd tests && alr exec -- gprbuild -P tests.gpr
-cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-cd tools && alr build
+(cd tests && alr build && ./bin/tests)
+(cd examples && alr build)
+(cd tools && alr build)
 ./tools/bin/smoke_test
-tools/bin/check_all
+./tools/bin/check_all
 ```
+
+Build the release archive and SHA-256 file with `./tools/bin/release_driver package`.
+Use `./tools/bin/release_driver verify` for the repeat build, package tests and consumer.
+Run `./tools/bin/codec_interop --required` for the Linux reference comparisons.
+The optional compressed TAR crate has a separate check in `tar_streams/README.md`.
 
 If Ada tools are unavailable, report that and run static checks available in the
 environment.

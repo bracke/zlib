@@ -1,5 +1,4 @@
 with Ada.Unchecked_Deallocation;
-with Interfaces;
 
 with Zlib.Brotli_Tables;
 with Zlib.Heap_Bytes;
@@ -87,17 +86,38 @@ package body Zlib.Brotli_Decoder is
       return Result;
    end Width;
 
-   function Decode
-     (Input            : Byte_Array;
-      Max_Output_Bytes : Natural;
-      Status           : out Status_Code) return Byte_Array
+   subtype U64 is Interfaces.Unsigned_64;
+
+   function Run
+     (Input : Byte_Array; Max_Output_Bytes : U64; Status : out Status_Code;
+      Read : access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Decoded_Size : out Interfaces.Unsigned_64) return Byte_Array
    is
+      Stopped : exception;
+      Window : Natural;
+      Capacity : Natural := Natural (U64'Min (Max_Output_Bytes, U64 (Natural'Last)));
+      Pending : Natural := 0;
+      Chunk : Byte_Array (1 .. 4_096);
+      Last : Natural := 0;
       Empty : constant Byte_Array (1 .. 0) := [others => 0];
       Store : Zlib.Heap_Bytes.Holder;
-      Length : Natural := 0;
-      Position : Natural := Input'First;
+      Length : U64 := 0;
+      Position : Natural := (if Read = null then Input'First else 1);
       Buffer : Interfaces.Unsigned_64 := 0;
       Held : Natural := 0;
+
+      function More return Boolean is
+      begin
+         if Read = null then
+            return Position <= Input'Last;
+         elsif Position > Last then
+            Read (Chunk, Last);
+            Check_Read_Count (Last, Chunk'Length);
+            Position := 1;
+         end if;
+         return Position <= Last;
+      end More;
 
       function Bits (Count : Natural) return Natural is
          Result : Natural;
@@ -106,10 +126,11 @@ package body Zlib.Brotli_Decoder is
             return 0;
          end if;
          while Held < Count loop
-            if Position > Input'Last then
+            if not More then
                raise Truncated;
             end if;
-            Buffer := Buffer or Interfaces.Shift_Left (Interfaces.Unsigned_64 (Input (Position)), Held);
+            Buffer := Buffer or Interfaces.Shift_Left
+              (Interfaces.Unsigned_64 (if Read = null then Input (Position) else Chunk (Position)), Held);
             Position := Position + 1;
             Held := Held + 8;
          end loop;
@@ -127,12 +148,28 @@ package body Zlib.Brotli_Decoder is
          end if;
       end Align;
 
+      function Slot (Index : U64) return Natural is
+        (Natural (Index mod U64 (Capacity)));
+
+      procedure Drain is
+         Continue : Boolean := True;
+      begin
+         if Pending > 0 then
+            Consumer (Store.Data (Slot (Length - U64 (Pending)) .. Slot (Length - 1)), Continue);
+            Decoded_Size := Length;
+            Pending := 0;
+            if not Continue then
+               raise Stopped;
+            end if;
+         end if;
+      end Drain;
+
       procedure Put (Value : Byte) is
       begin
          if Length >= Max_Output_Bytes then
             raise Too_Large;
          end if;
-         if Store.Data = null or else Length > Store.Data'Last then
+         if Store.Data = null or else Slot (Length) > Store.Data'Last then
             declare
                Old : Zlib.Heap_Bytes.Byte_Array_Access := Store.Data;
                Size : constant Natural :=
@@ -140,15 +177,21 @@ package body Zlib.Brotli_Decoder is
                   elsif Old'Length > Natural'Last / 2 then Natural'Last
                   else 2 * Old'Length);
             begin
-               Store.Data := new Byte_Array (0 .. Natural'Min (Size, Max_Output_Bytes) - 1);
+               Store.Data := new Byte_Array (0 .. Natural'Min (Size, Capacity) - 1);
                if Old /= null then
-                  Store.Data (0 .. Length - 1) := Old (0 .. Length - 1);
+                  Store.Data (0 .. Natural (Length) - 1) := Old (0 .. Natural (Length) - 1);
                   Free_Bytes (Old);
                end if;
             end;
          end if;
-         Store.Data (Length) := Value;
+         Store.Data (Slot (Length)) := Value;
          Length := Length + 1;
+         if Consumer /= null then
+            Pending := Pending + 1;
+            if Pending = 32_768 or else Length mod U64 (Capacity) = 0 then
+               Drain;
+            end if;
+         end if;
       end Put;
 
       function Var_Length_8 return Natural is
@@ -474,7 +517,6 @@ package body Zlib.Brotli_Decoder is
          end;
       end Put_Word;
 
-      Window : Natural;
       Last_Distances : Natural_Array (1 .. 4) := [4, 11, 15, 16];
 
       procedure Compressed (Size : Positive) is
@@ -588,9 +630,9 @@ package body Zlib.Brotli_Decoder is
                            Left (0) := Left (0) - 1;
                            declare
                               P1 : constant Natural :=
-                                (if Length >= 1 then Natural (Store.Data (Length - 1)) else 0);
+                                (if Length >= 1 then Natural (Store.Data (Slot (Length - 1))) else 0);
                               P2 : constant Natural :=
-                                (if Length >= 2 then Natural (Store.Data (Length - 2)) else 0);
+                                (if Length >= 2 then Natural (Store.Data (Slot (Length - 2))) else 0);
                               Mode : constant Natural := Modes (Current (0));
                               Context : constant Natural :=
                                 Natural (Tables.Context_Lookup (512 * Mode + P1)
@@ -637,7 +679,7 @@ package body Zlib.Brotli_Decoder is
                         if Distance <= 0 then
                            raise Distance_Error;
                         end if;
-                        Reach := Natural'Min (Window, Length);
+                        Reach := Natural (U64'Min (U64 (Window), Length));
                         if Distance > Reach then
                            if Copy not in 4 .. 24 then
                               raise Distance_Error;
@@ -662,7 +704,7 @@ package body Zlib.Brotli_Decoder is
                               Last_Distances (1) := Distance;
                            end if;
                            for I in 1 .. Copy loop
-                              Put (Store.Data (Length - Distance));
+                              Put (Store.Data (Slot (Length - U64 (Distance))));
                            end loop;
                            Remaining := Remaining - Copy;
                         end if;
@@ -683,6 +725,7 @@ package body Zlib.Brotli_Decoder is
       Size : Natural;
       Value : Natural;
    begin
+      Decoded_Size := 0;
       Status := Ok;
       if Bits (1) = 0 then
          Window := 16;
@@ -699,6 +742,9 @@ package body Zlib.Brotli_Decoder is
          end if;
       end if;
       Window := 2 ** Window - 16;
+      if Consumer /= null then
+         Capacity := Natural'Min (Window, Capacity);
+      end if;
 
       loop
          Last_Block := Bits (1) = 1;
@@ -748,15 +794,22 @@ package body Zlib.Brotli_Decoder is
          exit when Last_Block;
       end loop;
       Align;
-      if Position <= Input'Last then
+      if More then
          raise Format_Error;
       end if;
 
-      if Length = 0 then
+      if Consumer /= null then
+         Drain;
+         return Empty;
+      elsif Length = 0 then
          return Empty;
       end if;
-      return Store.Data (0 .. Length - 1);
+      return Store.Data (0 .. Natural (Length) - 1);
    exception
+      when Invalid_Read_Count =>
+         Status := Input_File_Error;
+         return Empty;
+      when Stopped => return Empty;
       when Truncated =>
          Status := Unexpected_End_Of_Input;
          return Empty;
@@ -772,6 +825,33 @@ package body Zlib.Brotli_Decoder is
       when Too_Large | Storage_Error =>
          Status := Insufficient_Memory;
          return Empty;
+   end Run;
+
+   function Decode
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code) return Byte_Array
+   is
+      Count : Interfaces.Unsigned_64;
+   begin
+      return Run (Input, U64 (Max_Output_Bytes), Status, null, null, Count);
    end Decode;
+
+   procedure Decode_Wide_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code) is
+      Ignored : constant Byte_Array := Run ([], Max_Output_Bytes, Status, Read, Consumer, Decoded_Size);
+      pragma Unreferenced (Ignored);
+   begin
+      null;
+   end Decode_Wide_Stream;
+
+   procedure Decode_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code) is
+   begin
+      Decode_Wide_Stream
+        (Read, Consumer, Interfaces.Unsigned_64 (Max_Output_Bytes), Decoded_Size, Status);
+   end Decode_Stream;
 
 end Zlib.Brotli_Decoder;

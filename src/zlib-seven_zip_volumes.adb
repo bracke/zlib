@@ -120,35 +120,4 @@ package body Zlib.Seven_Zip_Volumes is
       end loop;
    end Write;
 
-   function Extract
-     (First_Volume_Path : String;
-      Entry_Name        : String;
-      Password          : String;
-      Read_File         : not null access function
-        (Path : String; Status : out Status_Code) return Byte_Array;
-      Extract_Entry     : not null access function
-        (Archive_Image : Byte_Array;
-         Entry_Name    : String;
-         Status        : out Status_Code) return Byte_Array;
-      Extract_Entry_With_Password : not null access function
-        (Archive_Image : Byte_Array;
-         Entry_Name    : String;
-         Password      : String;
-         Status        : out Status_Code) return Byte_Array;
-      Status            : out Status_Code) return Byte_Array
-   is
-      Joined : constant Byte_Array :=
-        Read (First_Volume_Path, Read_File, Status);
-   begin
-      if Status /= Ok then
-         return [1 .. 0 => 0];
-      end if;
-
-      if Password = "" then
-         return Extract_Entry (Joined, Entry_Name, Status);
-      else
-         return Extract_Entry_With_Password (Joined, Entry_Name, Password, Status);
-      end if;
-   end Extract;
-
 end Zlib.Seven_Zip_Volumes;

@@ -39,7 +39,8 @@ package Zlib.LZ77_Matcher is
    end record;
    overriding procedure Finalize (Item : in out Token_Buffer);
    function Collect
-     (Input : Byte_Array; Chain_Limit : Natural; Strategy : Match_Strategy := Greedy) return Token_Buffer;
+     (Input : Byte_Array; Chain_Limit : Natural; Strategy : Match_Strategy := Greedy;
+      Prefix : Natural := 0) return Token_Buffer with Pre => Prefix <= Input'Length;
 
    function Chain_Limit_For_Level
      (Level : Compression_Level)

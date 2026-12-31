@@ -183,11 +183,35 @@ package body Zlib_Dictionary_Tests is
       end;
    end Test_Large_Dictionary_Trailing_History;
 
+   procedure Test_History_Matches (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Dict : Zlib.Byte_Array (10 .. 33_009) := [others => 255];
+      Status : Zlib.Status_Code;
+   begin
+      for I in 0 .. 255 loop
+         Dict (Dict'Last - I) := Zlib.Byte (I);
+      end loop;
+      for Mode in Zlib.Compression_Mode loop
+         declare
+            use type Zlib.Compression_Mode;
+            Plain : Zlib.Byte_Array renames Dict (Dict'Last - 255 .. Dict'Last);
+            Packed : constant Zlib.Byte_Array := Zlib.Deflate_With_Dictionary (Plain, Dict, Mode, Status);
+         begin
+            Assert (Status = Zlib.Ok, "dictionary encode");
+            --  Every input byte is distinct. Only a dictionary match can compress it.
+            Assert (Mode = Zlib.Stored or else Packed'Length < 64, "missing history match " & Mode'Image);
+            Assert_Same (Zlib.Inflate_With_Dictionary (Packed, Dict, Status), Plain, "preset history");
+            Assert (Status = Zlib.Ok, "dictionary decode");
+         end;
+      end loop;
+   end Test_History_Matches;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
       use AUnit.Test_Cases.Registration;
    begin
+      Register_Routine (T, Test_History_Matches'Access, "dictionary seeds compressor history");
       Register_Routine (T, Test_Dictid_Is_Emitted'Access, "dictionary DICTID is emitted");
       Register_Routine (T, Test_Deflate_With_Dictionary_Roundtrip'Access, "dictionary roundtrip");
       Register_Routine (T, Test_Inflate_With_External_Dictionary_Stream'Access, "inflate external FDICT stream");

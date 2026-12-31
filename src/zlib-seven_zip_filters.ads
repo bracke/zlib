@@ -1,3 +1,4 @@
+with Interfaces;
 --  Support level: private internal implementation.
 --
 --  7z branch and delta filters (encode and decode). These are the
@@ -15,19 +16,30 @@
 
 package Zlib.Seven_Zip_Filters is
 
+   procedure Swap_Prefix (Data : in out Byte_Array; Width : Positive; Used : out Natural);
+   function Swapped (Data : Byte_Array; Width : Positive) return Byte_Array;
+
    type Branch_Arch is (X86, ARM, ARMT, ARM64, RISCV, PPC, SPARC, IA64);
    --  Architectures with a branch converter. X86 is the full masked BCJ.
    --  RISC-V uses the compact 7z 24.x method ID and handles 32-bit JAL
    --  instructions; stock-7z cross-validation requires a local 24.x+ binary.
 
+   procedure Convert_Prefix
+     (Arch : Branch_Arch; B : in out Byte_Array; Encoding : Boolean; Origin : Interfaces.Unsigned_32;
+      Mask : in out Interfaces.Unsigned_32; Used : out Natural)
+     with Pre => B'First = 0;
+   --  Retain the unprocessed suffix and the x86 mask across calls.
+
    function Branch_Convert
      (Arch     : Branch_Arch;
       Data     : Byte_Array;
-      Encoding : Boolean) return Byte_Array;
+      Encoding : Boolean;
+      Origin   : Interfaces.Unsigned_32 := 0) return Byte_Array;
    --  Apply the branch converter for Arch. Encoding => True converts
    --  relative branches to the 7z-filtered (absolute) form; Encoding =>
    --  False reverses it. Buffers shorter than one instruction are returned
    --  unchanged.
+   --  @param Origin instruction address at the start of the block, zero for 7z
    --  @param Arch target architecture branch filter
    --  @param Data input bytes
    --  @param Encoding True to filter (encode), False to unfilter (decode)
@@ -66,19 +78,10 @@ package Zlib.Seven_Zip_Filters is
      with Pre => Delta_Distance in 1 .. 256;
    --  Apply the public 7z filter selector for writer-side filtering.
 
-   function BCJ2_Decode
-     (Main_Stream : Byte_Array;
-      Call_Stream : Byte_Array;
-      Jump_Stream : Byte_Array;
-      RC_Stream   : Byte_Array;
-      Expected    : Natural;
-      Status      : out Status_Code) return Byte_Array;
-   --  Decode a four-stream x86 BCJ2 coder payload.
-   --  @param Main_Stream byte stream containing unconverted bytes/opcodes
-   --  @param Call_Stream absolute call targets
-   --  @param Jump_Stream absolute jump targets
-   --  @param RC_Stream range-coded conversion decisions
-   --  @param Expected exact decoded output size
+   procedure Merge_BCJ2
+     (Read : not null access function (Stream : Positive) return Byte;
+      Write : not null access procedure (B : Byte);
+      Expected : Interfaces.Unsigned_64; Status : out Status_Code);
 
    type BCJ2_Encoded_Streams
      (Main_Length : Natural;

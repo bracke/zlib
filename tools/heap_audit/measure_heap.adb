@@ -12,7 +12,7 @@ procedure Measure_Heap is
    package Meter renames Heap_Meter;
    use type Interfaces.Unsigned_32, Meter.Bytes;
    type Codec is (Zlib_Stream, Stored, Gzip_Stream, Deflate_Stream, Zstd, Zstd_Filtered,
-                  Zstd_Prepared, Zstd_Arena, Zip_File, Bzip2, Lzma, Lzma2, Ppmd);
+                  Zstd_Prepared, Zstd_Arena, Zip_File, Bzip2, Lzma, Lzma2, Alone, Ppmd);
    type Direction is (Encode, Decode);
    Kind : constant Codec := Codec'Value (CLI.Argument (1));
    Mode : constant Direction := Direction'Value (CLI.Argument (2));
@@ -44,6 +44,7 @@ procedure Measure_Heap is
          when Bzip2 => return Seven_Zip_BZip2 (Plain.all, "data", Status);
          when Lzma => return Seven_Zip_LZMA (Plain.all, "data", Status);
          when Lzma2 => return Seven_Zip_LZMA2 (Plain.all, "data", Status);
+         when Alone => return LZMA_Alone_Compress (Plain.all, Status);
          when Ppmd => return Zlib.PPMd7.Compress (Plain.all, 6, 1_048_576);
       end case;
    end Compress_Input;
@@ -55,6 +56,7 @@ procedure Measure_Heap is
          when Zstd | Zstd_Filtered | Zstd_Prepared | Zstd_Arena => return Zstd_Decompress (Data, Status);
          when Zip_File => return Extract_ZIP (Data, "data", Status);
          when Bzip2 | Lzma | Lzma2 => return Extract_Seven_Zip (Data, "data", Status);
+         when Alone => return LZMA_Alone (Data, Status, Size);
          when Ppmd => return Zlib.PPMd7.Decompress (Data, Size, 6, 1_048_576, Status);
       end case;
    end Restore;
@@ -187,7 +189,7 @@ begin
    then
       CLI.Set_Exit_Status (CLI.Failure);
    end if;
-   if (Kind = Zstd_Arena and then Meter.Calls /= 0)
+   if Meter.Overflowed or else (Kind = Zstd_Arena and then Meter.Calls /= 0)
      or else Meter.Live /= 0 or else (Refuse > 0 and then not Meter.Refused) then
       CLI.Set_Exit_Status (CLI.Failure);
    end if;

@@ -1,9 +1,11 @@
+with Zlib.Heap_Bytes;
 with Zlib.Join_Strings;
 with Ada.IO_Exceptions;
-with Zlib.Native_Files;
 
 package body Zlib.Staged_Output is
 
+   package CRT renames Interfaces.C_Streams;
+   use type CRT.FILEs, CRT.size_t;
    package SIO renames Ada.Streams.Stream_IO;
    package US renames Ada.Strings.Unbounded;
    use type Zlib.Native_Files.File_Kind;
@@ -55,23 +57,37 @@ package body Zlib.Staged_Output is
       return Join_Strings (Target (Target'First .. Name_First - 1), Tail);
    end Temp_Name;
 
-   procedure Create (Output : in out Staged_File; Target : String) is
+   procedure Scratch (Output : in out Staged_File) is
    begin
-      if Output.Active then
+      Discard (Output);
+      SIO.Create (Output.File, SIO.Out_File);
+   exception
+      when Storage_Error => raise;
+      when others => raise Output_Failed;
+   end Scratch;
+
+   procedure Create (Output : in out Staged_File; Target : String; Confined : Boolean := False) is
+   begin
+      if Output.Active or else SIO.Is_Open (Output.File) then
          raise Output_Failed with "output already in progress";
       end if;
-      Output.Target := US.To_Unbounded_String (Target);
+      if Confined then
+         Native_Files.Pin (Output.Parent, Native_Files.Containing_Directory (Target));
+         Output.Target := US.To_Unbounded_String
+           (Native_Files.Child (Output.Parent, Native_Files.Simple_Name (Target)));
+      else
+         Output.Target := US.To_Unbounded_String (Target);
+      end if;
 
       for Attempt in 1 .. Max_Attempts loop
          declare
             N    : Natural;
-            Temp : US.Unbounded_String;
+            Temp : US.Unbounded_String renames Output.Temp;
          begin
             Counter.Next (N);
-            Temp := US.To_Unbounded_String (Temp_Name (Target, N));
+            Temp := US.To_Unbounded_String (Temp_Name (US.To_String (Output.Target), N));
             begin
-               Zlib.Native_Files.Create_New (Output.File, US.To_String (Temp));
-               Output.Temp := Temp;
+               Output.Handle := Native_Files.Create_New (Output.Parent, US.To_String (Temp));
                Output.Active := True;
                return;
             exception
@@ -96,7 +112,11 @@ package body Zlib.Staged_Output is
    procedure Write (Output : in out Staged_File; Data : Ada.Streams.Stream_Element_Array) is
    begin
       if Data'Length > 0 then
-         SIO.Write (Output.File, Data);
+         if Output.Handle = CRT.NULL_Stream then
+            SIO.Write (Output.File, Data);
+         elsif CRT.fwrite (Data'Address, 1, CRT.size_t (Data'Length), Output.Handle) /= CRT.size_t (Data'Length) then
+            raise Output_Failed;
+         end if;
       end if;
    exception
       when Storage_Error =>
@@ -130,15 +150,94 @@ package body Zlib.Staged_Output is
       end loop;
    end Write;
 
+   procedure With_Input
+     (Source : in out Staged_File;
+      Process : not null access procedure (File : in out Ada.Streams.Stream_IO.File_Type))
+   is
+   begin
+      SIO.Reset (Source.File, SIO.In_File);
+      Process (Source.File);
+   end With_Input;
+
+   procedure Read_Slice
+     (Source : in out Staged_File; Offset, Size : Interfaces.Unsigned_64;
+      Consume : not null access procedure (Data : Byte_Array)) is
+      Buffer : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Chunk_Size);
+      use type Interfaces.Unsigned_64;
+      Left : Interfaces.Unsigned_64 := Size;
+      Last : Ada.Streams.Stream_Element_Offset;
+      use type SIO.File_Mode;
+      use type SIO.Count;
+   begin
+      if Source.Handle /= CRT.NULL_Stream then
+         if CRT.fseek64 (Source.Handle, CRT.int64 (Offset), CRT.SEEK_SET) /= 0 then
+            raise Output_Failed;
+         end if;
+      else
+         if SIO.Mode (Source.File) /= SIO.In_File then
+            SIO.Reset (Source.File, SIO.In_File);
+         end if;
+         SIO.Set_Index (Source.File, SIO.Count (Offset) + 1);
+      end if;
+      while Left /= 0 loop
+         declare
+            N : constant Natural := Natural (Interfaces.Unsigned_64'Min (Left, Chunk_Size));
+            View : Byte_Array (1 .. N) with Import, Address => Buffer.Data.all'Address;
+         begin
+            if Source.Handle /= CRT.NULL_Stream then
+               Last := Ada.Streams.Stream_Element_Offset (CRT.fread (View'Address, 1, CRT.size_t (N), Source.Handle));
+            else
+               SIO.Read (Source.File, Buffer.Data (1 .. Ada.Streams.Stream_Element_Offset (N)), Last);
+            end if;
+            if Natural (Last) /= N then
+               raise Output_Failed;
+            end if;
+            Consume (View);
+            Left := Left - Interfaces.Unsigned_64 (N);
+         end;
+      end loop;
+   exception
+      when Ada.IO_Exceptions.Device_Error | Ada.IO_Exceptions.End_Error => raise Output_Failed;
+   end Read_Slice;
+
+   procedure Replay (Source, Target : in out Staged_File) is
+      Buffer : constant Heap_Bytes.Stream_Holder := Heap_Bytes.Stream (Chunk_Size);
+      Last : Ada.Streams.Stream_Element_Offset;
+   begin
+      if Source.Handle = CRT.NULL_Stream or else CRT.fseek (Source.Handle, 0, CRT.SEEK_SET) /= 0 then
+         raise Output_Failed;
+      end if;
+      loop
+         Last := Ada.Streams.Stream_Element_Offset
+           (CRT.fread (Buffer.Data.all'Address, 1, Chunk_Size, Source.Handle));
+         if CRT.ferror (Source.Handle) /= 0 then
+            raise Output_Failed;
+         end if;
+         exit when Natural (Last) = 0;
+         Write (Target, Buffer.Data (1 .. Last));
+      end loop;
+      Discard (Source);
+   exception
+      when Storage_Error => raise;
+      when others => raise Output_Failed with "cannot replay archive member";
+   end Replay;
+
+   procedure Close_Handle (Output : in out Staged_File) is
+      Handle : constant CRT.FILEs := Output.Handle;
+   begin
+      Output.Handle := CRT.NULL_Stream;
+      if Handle /= CRT.NULL_Stream and then CRT.fclose (Handle) /= 0 then
+         raise Ada.IO_Exceptions.Device_Error;
+      end if;
+   end Close_Handle;
+
    procedure Commit (Output : in out Staged_File) is
    begin
       if not Output.Active then
          raise Output_Failed with "no output in progress";
       end if;
-      --  GNAT's Close frees the file before it raises Device_Error for a
-      --  buffered write fclose could not flush, so Is_Open is False either way.
-      SIO.Close (Output.File);
-      Zlib.Native_Files.Replace (US.To_String (Output.Temp), US.To_String (Output.Target));
+      Close_Handle (Output);
+      Native_Files.Publish_Temp (Output.Parent, US.To_String (Output.Temp), US.To_String (Output.Target));
       Output.Active := False;
    exception
       when Output_Failed =>
@@ -153,9 +252,13 @@ package body Zlib.Staged_Output is
 
    procedure Discard (Output : in out Staged_File) is
    begin
-      if SIO.Is_Open (Output.File) then
+      if Output.Handle /= CRT.NULL_Stream or else SIO.Is_Open (Output.File) then
          begin
-            SIO.Close (Output.File);
+            if Output.Handle /= CRT.NULL_Stream then
+               Close_Handle (Output);
+            else
+               SIO.Close (Output.File);
+            end if;
          exception
             when others =>
                null;
@@ -167,9 +270,7 @@ package body Zlib.Staged_Output is
          declare
             Temp : constant String := US.To_String (Output.Temp);
          begin
-            if Zlib.Native_Files.Kind (Temp) = Zlib.Native_Files.Ordinary_File then
-               Zlib.Native_Files.Delete_File (Temp);
-            end if;
+            Native_Files.Remove_Temp (Output.Parent, Temp);
          end;
       end if;
    exception

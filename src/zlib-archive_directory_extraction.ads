@@ -10,6 +10,8 @@ package Zlib.Archive_Directory_Extraction is
    function Joined (Directory, Name : String) return String;
    --  Build the path in return storage. Callers validate Name first.
 
+   function Within_Limits (Entries : Archive_Entry_Array; Limits : Archive_Limits) return Boolean;
+
    function Valid_Paths
      (Entries : Archive_Entry_Array;
       Safe_Entry_Name : not null access function (Name : String) return Boolean) return Boolean;
@@ -38,6 +40,7 @@ package Zlib.Archive_Directory_Extraction is
       Destination_Dir   : String;
       Password          : String;
       Is_Seven_Zip      : Boolean;
+      Limits            : Archive_Limits;
       List_Seven_Zip    : not null access function
         (Archive_Image : Byte_Array;
          Password      : String;
@@ -49,6 +52,9 @@ package Zlib.Archive_Directory_Extraction is
         (Archive_Image : Byte_Array;
          Entry_Name    : String;
          Password      : String;
+         Target        : String;
+         Expected      : Interfaces.Unsigned_64;
+         Published     : out Boolean;
          Status        : out Status_Code) return Byte_Array;
       Extract_ZIP       : not null access function
         (Archive_Image : Byte_Array;
@@ -58,6 +64,7 @@ package Zlib.Archive_Directory_Extraction is
         (Entry_Name : String) return Boolean;
       Write_File        : not null access procedure
         (Path : String; Data : Byte_Array; Status : out Status_Code);
+      Release_Cache     : not null access procedure;
       Cancel            : not null access function return Boolean;
       Status            : out Status_Code);
    --  List entries, validate relative output names, extract payloads, and

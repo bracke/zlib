@@ -8,16 +8,19 @@ with Interfaces;
 --  root-only Deflate/LZMA/BZip2 entry points.
 
 package Zlib.Seven_Zip_Folder_Decoding is
-   Max_Folder_Coders : constant Positive := 8;
 
    type Folder_Method_Array is
      array (Positive range <>) of Zlib.Seven_Zip_Methods.Seven_Zip_Coder_Method;
-   type Coder_Link_Array is array (1 .. Max_Folder_Coders) of Natural;
+   type Coder_Link_Array is array (Positive range <>) of Natural;
 
-   type Folder_Graph_Info is record
+   --  Positive sources are one-based coder outputs. Negative sources
+   --  designate the packed inputs in their physical order.
+   type Input_Map is array (Positive range <>) of Integer;
+   type Folder_Graph_Info (Count, Ports : Positive) is record
+      Inputs : Input_Map (1 .. Ports) := [others => 0];
       Packed_Coder      : Natural := 1;
       Terminal_Coder    : Natural := 1;
-      Next_Coder        : Coder_Link_Array := [others => 0];
+      Next_Coder        : Coder_Link_Array (1 .. Count) := [others => 0];
       Reverse_Chain     : Boolean := False;
       Pack_Count        : Natural := 1;
       Pack_Indices_Read : Boolean := False;
@@ -41,7 +44,7 @@ package Zlib.Seven_Zip_Folder_Decoding is
         Zlib.Seven_Zip_Methods.Seven_Zip_Copy;
       LZMA_Props     : Zlib.Seven_Zip_Folder_Decoding.LZMA_Props :=
         [others => 0];
-      Expected_Size  : Natural := 0;
+      Expected_Size  : Interfaces.Unsigned_64 := 0;
       Delta_Distance : Positive := 1;
       PPMd_Order     : Natural := 0;
       PPMd_Memory    : Interfaces.Unsigned_32 := 0;
@@ -69,23 +72,6 @@ package Zlib.Seven_Zip_Folder_Decoding is
       Status      : out Status_Code) return Byte_Array;
    --  Decode a linear folder coder chain. Root-only codecs are supplied by
    --  Decode_Core; filters, AES, Copy, and PPMd are handled internally.
-
-   function Decode_BCJ2_Graph
-     (Main_Input : Byte_Array;
-      Call_Input : Byte_Array;
-      Jump_Input : Byte_Array;
-      Range_Input : Byte_Array;
-      Coders      : Folder_Coder_Array;
-      Output_Size : Natural;
-      Decode_Core : not null access function
-        (Input         : Byte_Array;
-         Method        : Zlib.Seven_Zip_Methods.Seven_Zip_Coder_Method;
-         LZMA_Props    : Byte_Array;
-         Expected_Size : Natural;
-         Status        : out Status_Code) return Byte_Array;
-      Status      : out Status_Code) return Byte_Array;
-   --  Decode a BCJ2 folder graph, including optional main-stream pre-coders.
-   --  Root-only codecs are supplied by Decode_Core.
 
    function Validate_And_Slice_Substream
      (Plain                 : Byte_Array;

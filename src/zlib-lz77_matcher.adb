@@ -332,10 +332,11 @@ package body Zlib.LZ77_Matcher is
    end Finalize;
 
    function Collect
-     (Input : Byte_Array; Chain_Limit : Natural; Strategy : Match_Strategy := Greedy) return Token_Buffer
+     (Input : Byte_Array; Chain_Limit : Natural; Strategy : Match_Strategy := Greedy;
+      Prefix : Natural := 0) return Token_Buffer
    is
    begin
-      if Input'Length = 0 then
+      if Input'Length = Prefix then
          return Empty : Token_Buffer do
             Empty.Data := new Token_Array (1 .. 0);
          end return;
@@ -355,7 +356,7 @@ package body Zlib.LZ77_Matcher is
          Choice_Lens_Access  : Natural_Access;
          Choice_Dists_Access : Natural_Access;
          Count  : Natural := 0;
-         Pos    : Natural := 0;
+         Pos    : Natural := Prefix;
 
          procedure Release is
          begin
@@ -408,6 +409,10 @@ package body Zlib.LZ77_Matcher is
          begin
             Head := [others => -1];
             Prev := [others => -1];
+            --  Seed the chain without emitting any tokens for prior history.
+            for I in 0 .. Prefix - 1 loop
+               Insert_Position (Input, I, Head, Prev);
+            end loop;
             if Strategy = Optimal then
                Before_Allocation;
                Best_Lengths_Access := new Natural_Table (0 .. Input'Length - 1);
@@ -436,7 +441,7 @@ package body Zlib.LZ77_Matcher is
                   Costs := [others => 0];
                   Choice_Lens := [others => 1];
                   Choice_Dists := [others => 0];
-                  for Scan_Pos in 0 .. Input'Length - 1 loop
+                  for Scan_Pos in Prefix .. Input'Length - 1 loop
                      Find_Best_Match
                        (Input, Scan_Pos, Head, Prev, Chain_Limit,
                         Best_Lengths (Scan_Pos), Best_Dists (Scan_Pos));
@@ -444,7 +449,7 @@ package body Zlib.LZ77_Matcher is
                   end loop;
 
                   Costs (Input'Length) := 0;
-                  for Reverse_Pos in reverse 0 .. Input'Length - 1 loop
+                  for Reverse_Pos in reverse Prefix .. Input'Length - 1 loop
                      declare
                         Best_Cost : Natural :=
                           Token_Cost (1, 0) + Costs (Reverse_Pos + 1);

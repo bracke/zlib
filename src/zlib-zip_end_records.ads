@@ -13,6 +13,10 @@ with Interfaces;
 
 package Zlib.ZIP_End_Records is
 
+   function Valid_Tail (Header : Byte_Array; Remaining : Interfaces.Unsigned_64) return Boolean
+     with SPARK_Mode => On;
+   --  After the last member, allow only a complete central directory digital signature.
+
    type End_Record is record
       Found     : Boolean := False;
       --  A valid end record was found; the fields below describe it.
@@ -25,11 +29,16 @@ package Zlib.ZIP_End_Records is
       CD_Size   : Interfaces.Unsigned_64 := 0;
       --  The central directory's stated size in bytes.
       Shifted   : Boolean := False;
-      --  The ZIP64 record was found right before its locator rather than at
-      --  the offset the locator states: data in front of the archive (a
-      --  self-extracting stub) moved it, so CD_Offset is not a file
-      --  position. The count is still the archive's own.
+      Prefix : Interfaces.Unsigned_64 := 0;
+      --  Add this displacement to stated offsets when a prefix shifted the archive.
+      Extension : Interfaces.Unsigned_64 := 0;
+      --  Number of bytes following the fixed ZIP64 fields before the locator.
    end record;
+
+   procedure Locate
+     (Read : not null access procedure (Offset : Interfaces.Unsigned_64; Into : out Byte_Array; Ok : out Boolean);
+      File_Size : Interfaces.Unsigned_64;
+      Result    : out End_Record);
 
    procedure Locate
      (File      : in out Ada.Streams.Stream_IO.File_Type;
@@ -38,7 +47,7 @@ package Zlib.ZIP_End_Records is
    --  Search the last 64 KiB and a record's worth of File backwards for the
    --  End Of Central Directory record (PK 5 6), and for a ZIP64 archive read
    --  the ZIP64 record (PK 6 6) its locator (PK 6 7) points to. The last
-   --  record whose comment fits the file and whose central directory lies
+   --  record whose comment ends at EOF and whose central directory lies
    --  before it is taken: a PK 5 6 in a comment or in member data is passed
    --  over. A record whose count says "see the ZIP64 record" when that record
    --  cannot be found ends the search unfound: an earlier record would be a

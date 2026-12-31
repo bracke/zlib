@@ -1,6 +1,5 @@
 with Ada.Finalization;
 with Ada.Unchecked_Deallocation;
-with Interfaces;
 
 with Zlib.Heap_Bytes;
 with Zlib.LZMA_Core;
@@ -8,6 +7,7 @@ with Zlib.LZMA_Range_Decoders;
 
 package body Zlib.LZMA_Decoder is
    use type Interfaces.Unsigned_64;
+   subtype Wide is Interfaces.Unsigned_64;
 
    --  The decoded output and the literal probabilities live on the heap. The
    --  output is as long as the header says, and the literal table grows with
@@ -28,17 +28,22 @@ package body Zlib.LZMA_Decoder is
       Free (Item.Data);
    end Finalize;
 
-   function Decode_Payload
+   function Run
      (Payload              : Byte_Array;
-      Plain_Len            : Natural;
+      Plain_Len            : Wide;
       Require_Full_Stream  : Boolean;
       Initial_Rep_Distance : Natural;
       Use_Matched_Literals : Boolean;
       Status               : out Status_Code;
-      Allow_End_Marker     : Boolean := False) return Byte_Array
+      Allow_End_Marker     : Boolean;
+      Supply : access procedure (Value : out Byte; Success : out Boolean);
+      Consumer : access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Window : Natural; Delivered : out Interfaces.Unsigned_64) return Byte_Array
    is
+      Stop, Too_Large : exception;
       Empty : constant Byte_Array (1 .. 0) := [others => 0];
    begin
+      Delivered := 0;
       Status := Unsupported_Method;
 
       if Payload'Length < 9 then
@@ -101,7 +106,7 @@ package body Zlib.LZMA_Decoder is
                Pos_Align    : Zlib.LZMA_Core.Prob_Array
                  (0 .. Zlib.LZMA_Core.Align_Table_Size - 1);
                Literal_Store : Prob_Holder;  --  Literals, allocated below
-               D            : Zlib.LZMA_Range_Decoders.Decoder;
+               D            : Zlib.LZMA_Range_Decoders.Decoder (Supply);
                State        : Natural := 0;
                Prev         : Byte := 0;
                Rep0         : Natural := Initial_Rep_Distance;
@@ -109,29 +114,69 @@ package body Zlib.LZMA_Decoder is
                Rep2         : Natural := Initial_Rep_Distance;
                Rep3         : Natural := Initial_Rep_Distance;
                Plain_Store  : Zlib.Heap_Bytes.Holder;
-               Out_Pos      : Natural := 0;
+               Out_Pos      : Wide := 0;
                Local_Status : Status_Code := Ok;
                End_Reached  : Boolean := False;
             begin
-               if Stream'Length < 5 then
+               if Supply = null and then Stream'Length < 5 then
                   Status := Unexpected_End_Of_Input;
                   return Empty;
                end if;
 
                Literal_Store.Data := new Zlib.LZMA_Core.Prob_Array
                  (0 .. Literal_Ctxs * Zlib.LZMA_Core.Literal_Probs - 1);
-               Zlib.Heap_Bytes.Allocate (Plain_Store, Plain_Len);
+               Zlib.Heap_Bytes.Allocate
+                 (Plain_Store, (if Consumer = null then Natural (Plain_Len) else Natural'Min (Window, 65_536)));
 
                declare
                   Literals : Zlib.LZMA_Core.Prob_Array renames
                     Literal_Store.Data.all;
-                  Plain    : Byte_Array renames Plain_Store.Data.all;
-               begin
-                  --  Zeroed so that every read is of a defined byte.
-                  for Item of Plain loop
-                     Item := 0;
-                  end loop;
+                  Plain : Heap_Bytes.Byte_Array_Access renames Plain_Store.Data;
+                  procedure Free_Bytes is new Ada.Unchecked_Deallocation (Byte_Array, Heap_Bytes.Byte_Array_Access);
+                  Pending : Natural := 0;
 
+                  function Slot (Index : Wide) return Positive is
+                    (Positive ((Index - 1) mod Wide (Window) + 1));
+
+                  procedure Drain is
+                     Continue : Boolean := True;
+                  begin
+                     if Pending > 0 then
+                        Consumer (Plain (Slot (Out_Pos - Wide (Pending) + 1) .. Slot (Out_Pos)), Continue);
+                        Pending := 0;
+                        Delivered := Out_Pos;
+                        if not Continue then
+                           raise Stop;
+                        end if;
+                     end if;
+                  end Drain;
+
+                  procedure Emit (Value : Byte) is
+                  begin
+                     if Out_Pos >= Plain_Len then
+                        raise Too_Large;
+                     end if;
+                     if Out_Pos = Plain'Length and then Out_Pos < Wide (Window) then
+                        declare
+                           Old : Heap_Bytes.Byte_Array_Access := Plain;
+                           Next_Size : constant Natural := Natural (Wide'Min (2 * Out_Pos, Wide (Window)));
+                        begin
+                           Plain := new Byte_Array (1 .. Next_Size);
+                           Plain (1 .. Natural (Out_Pos)) := Old.all;
+                           Free_Bytes (Old);
+                        end;
+                     end if;
+                     Out_Pos := Out_Pos + 1;
+                     Plain (Slot (Out_Pos)) := Value;
+                     Prev := Value;
+                     if Consumer /= null then
+                        Pending := Pending + 1;
+                        if Pending = 32_768 or else Slot (Out_Pos) = Plain'Last then
+                           Drain;
+                        end if;
+                     end if;
+                  end Emit;
+               begin
                   Zlib.LZMA_Core.Init_Probs (Is_Match);
                   Zlib.LZMA_Core.Init_Probs (Is_Rep);
                   Zlib.LZMA_Core.Init_Probs (Is_Rep_G0);
@@ -146,9 +191,9 @@ package body Zlib.LZMA_Decoder is
                   Zlib.LZMA_Core.Init_Probs (Literals);
                   Zlib.LZMA_Range_Decoders.Init (D, Stream, Local_Status);
 
-                  Decode_Loop : while Local_Status = Ok and then Out_Pos < Plain_Len loop
+                  Decode_Loop : while Local_Status = Ok and then (Out_Pos < Plain_Len or else Allow_End_Marker) loop
                      declare
-                        Pos_State : constant Natural := Out_Pos mod Pos_States;
+                        Pos_State : constant Natural := Natural (Out_Pos mod Wide (Pos_States));
                         Match_Bit : constant Natural :=
                           Zlib.LZMA_Range_Decoders.Decode_Bit
                             (D, Stream,
@@ -166,17 +211,17 @@ package body Zlib.LZMA_Decoder is
                               Context : constant Natural :=
                                 Zlib.LZMA_Core.Literal_Context
                                   (Props.Settings.LC, Props.Settings.LP,
-                                   Out_Pos, Prev);
+                                   Natural (Out_Pos mod 16), Prev);
                               Symbol  : Natural := 1;
                            begin
                               if Use_Matched_Literals
                                 and then State >= 7
                                 and then Rep0 > 0
-                                and then Rep0 <= Out_Pos
+                                and then Rep0 <= Natural (Wide'Min (Out_Pos, Wide (Window)))
                               then
                                  declare
                                     Match_Byte : Natural :=
-                                      Natural (Plain (Out_Pos - Rep0 + 1));
+                                      Natural (Plain (Slot (Out_Pos - Wide (Rep0) + 1)));
                                  begin
                                     while Symbol < 16#100# loop
                                        Match_Byte := Match_Byte * 2;
@@ -219,9 +264,7 @@ package body Zlib.LZMA_Decoder is
                                  exit Decode_Loop;
                               end if;
 
-                              Out_Pos := Out_Pos + 1;
-                              Plain (Out_Pos) := Byte (Symbol - 16#100#);
-                              Prev := Plain (Out_Pos);
+                              Emit (Byte (Symbol - 16#100#));
                               State := Zlib.LZMA_Core.Literal_State_After (State);
                            end;
                         else
@@ -292,19 +335,17 @@ package body Zlib.LZMA_Decoder is
                                  end if;
 
                                  if Distance = 0
-                                   or else Distance > Out_Pos
-                                   or else Len > Plain_Len - Out_Pos
+                                   or else Distance > Natural (Wide'Min (Out_Pos, Wide (Window)))
+                                   or else (not Allow_End_Marker and then Wide (Len) > Plain_Len - Out_Pos)
                                  then
                                     Status := Unsupported_Method;
                                     return Empty;
                                  end if;
 
                                  for I in 1 .. Len loop
-                                    Out_Pos := Out_Pos + 1;
-                                    Plain (Out_Pos) := Plain (Out_Pos - Distance);
+                                    Emit (Plain (Slot (Out_Pos - Wide (Distance) + 1)));
                                  end loop;
 
-                                 Prev := Plain (Out_Pos);
                               end;
                            else
                               declare
@@ -337,23 +378,21 @@ package body Zlib.LZMA_Decoder is
                                  declare
                                     Distance : constant Natural := Natural (Distance_Wide);
                                  begin
-                                    if Distance > Out_Pos
-                                      or else Len > Plain_Len - Out_Pos
+                                    if Distance > Natural (Wide'Min (Out_Pos, Wide (Window)))
+                                      or else (not Allow_End_Marker and then Wide (Len) > Plain_Len - Out_Pos)
                                     then
                                        Status := Unsupported_Method;
                                        return Empty;
                                     end if;
 
                                     for I in 1 .. Len loop
-                                       Out_Pos := Out_Pos + 1;
-                                       Plain (Out_Pos) := Plain (Out_Pos - Distance);
+                                       Emit (Plain (Slot (Out_Pos - Wide (Distance) + 1)));
                                     end loop;
 
                                     Rep3 := Rep2;
                                     Rep2 := Rep1;
                                     Rep1 := Rep0;
                                     Rep0 := Distance;
-                                    Prev := Plain (Out_Pos);
                                     State :=
                                       Zlib.LZMA_Core.Match_State_After (State);
                                  end;
@@ -371,30 +410,135 @@ package body Zlib.LZMA_Decoder is
                   if Allow_End_Marker and then not End_Reached then
                      Status := Insufficient_Memory;
                      return Empty;
-                  elsif Require_Full_Stream and then D.Pos /= Stream'Length then
+                  elsif Require_Full_Stream and then Supply = null and then D.Pos /= Stream'Length then
                      Status := Unsupported_Method;
                      return Empty;
                   end if;
 
-                  if Plain_Len = 0 then
+                  if Consumer /= null then
+                     if Allow_End_Marker then
+                        declare
+                           Extra : Byte;
+                           More : Boolean;
+                        begin
+                           Supply (Extra, More);
+                           if More then
+                              Status := Invalid_Header;
+                              return Empty;
+                           end if;
+                        end;
+                     end if;
+                     Drain;
+                     Status := Ok;
+                     return Empty;
+                  elsif Plain_Len = 0 then
                      Status := Ok;
                      return Empty;
                   end if;
 
                   Status := Ok;
-                  return Plain (1 .. Out_Pos);
+                  return Plain (1 .. Natural (Out_Pos));
                end;
             end;
          end;
       end;
    exception
       --  A memory limit is not a data, method or file error.
-      when Storage_Error =>
+      when Stop =>
+         Status := Ok;
+         return Empty;
+      when Too_Large | Storage_Error =>
          Status := Insufficient_Memory;
          return Empty;
       when others =>
          Status := Unsupported_Method;
          return Empty;
+   end Run;
+
+   function Decode_Payload
+     (Payload              : Byte_Array;
+      Plain_Len            : Natural;
+      Require_Full_Stream  : Boolean;
+      Initial_Rep_Distance : Natural;
+      Use_Matched_Literals : Boolean;
+      Status               : out Status_Code;
+      Allow_End_Marker     : Boolean := False) return Byte_Array
+   is
+      Delivered : Interfaces.Unsigned_64;
+   begin
+      return Run (Payload, Wide (Plain_Len), Require_Full_Stream, Initial_Rep_Distance, Use_Matched_Literals,
+                  Status, Allow_End_Marker, null, null, Plain_Len, Delivered);
    end Decode_Payload;
+
+   procedure Decode_Alone_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Window_Bytes : Natural := Natural'Last) is
+   begin
+      Decode_Wide_Stream (Read, Consumer, Wide (Max_Output_Bytes), Decoded_Size, Status, Max_Window_Bytes);
+   end Decode_Alone_Stream;
+
+   procedure Decode_Wide_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Max_Window_Bytes : Natural := Natural'Last) is
+      Buffer : Byte_Array (1 .. 4_096);
+      Last : Natural := 0;
+      Next : Natural := 1;
+      Header : Byte_Array (1 .. 13);
+      Size, Dictionary : Interfaces.Unsigned_64 := 0;
+      Unknown : Boolean;
+
+      procedure Supply (Value : out Byte; Success : out Boolean) is
+      begin
+         if Next > Last then
+            Read (Buffer, Last);
+            if Last > Buffer'Length then
+               raise Constraint_Error;
+            end if;
+            Next := 1;
+         end if;
+         Success := Next <= Last;
+         Value := (if Success then Buffer (Next) else 0);
+         Next := Next + 1;
+      end Supply;
+      Success : Boolean;
+   begin
+      Decoded_Size := 0;
+      for B of Header loop
+         Supply (B, Success);
+         if not Success then
+            Status := Unexpected_End_Of_Input;
+            return;
+         end if;
+      end loop;
+      for I in reverse 2 .. 5 loop
+         Dictionary := Dictionary * 256 + Interfaces.Unsigned_64 (Header (I));
+      end loop;
+      for I in reverse 6 .. 13 loop
+         Size := Size * 256 + Interfaces.Unsigned_64 (Header (I));
+      end loop;
+      Unknown := Size = Interfaces.Unsigned_64'Last;
+      if Unknown then
+         Size := Max_Output_Bytes;
+      end if;
+      Dictionary := Interfaces.Unsigned_64'Min (Size, Interfaces.Unsigned_64'Max (4_096, Dictionary));
+      if Size > Max_Output_Bytes or else Dictionary > Interfaces.Unsigned_64 (Max_Window_Bytes)
+      then
+         Status := Insufficient_Memory;
+         return;
+      end if;
+      declare
+         Prefix : constant Byte_Array := Byte_Array'[0, 0, 5, 0] & Header (1 .. 5);
+         Ignored : constant Byte_Array :=
+           Run (Prefix, Size, False, 1, True, Status, Unknown,
+                Supply'Access, Consumer, Natural (Dictionary), Decoded_Size);
+         pragma Unreferenced (Ignored);
+      begin
+         null;
+      end;
+   end Decode_Wide_Stream;
 
 end Zlib.LZMA_Decoder;

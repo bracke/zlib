@@ -1,3 +1,4 @@
+with CryptoLib.Random;
 with Zlib.Heap_Bytes;
 with Ada.Streams;
 with CryptoLib.Ciphers;
@@ -7,6 +8,7 @@ with CryptoLib.Macs;
 package body Zlib.Zip_AES is
 
    use type Interfaces.Unsigned_16;
+   use type Interfaces.Unsigned_32;
    use type Ada.Streams.Stream_Element_Offset;
    use type CryptoLib.Errors.Status;
 
@@ -175,6 +177,233 @@ package body Zlib.Zip_AES is
    --  Payload decryption.
    ---------------------------------------------------------------------------
 
+   function ZIP_Crypto_CRC32_Update
+     (Current : Interfaces.Unsigned_32;
+      Value   : Byte) return Interfaces.Unsigned_32
+   is
+      C : Interfaces.Unsigned_32 := Current xor Interfaces.Unsigned_32 (Value);
+   begin
+      for Bit in 1 .. 8 loop
+         if (C and 1) = 1 then
+            C := Interfaces.Shift_Right (C, 1) xor 16#EDB8_8320#;
+         else
+            C := Interfaces.Shift_Right (C, 1);
+         end if;
+      end loop;
+      return C;
+   end ZIP_Crypto_CRC32_Update;
+
+   procedure ZIP_Update_Crypto_Key
+     (State : in out ZIP_Crypto_State;
+      Plain : Byte)
+   is
+   begin
+      State.Key0 := ZIP_Crypto_CRC32_Update (State.Key0, Plain);
+      State.Key1 := (State.Key1 + (State.Key0 and 16#FF#)) * 134_775_813 + 1;
+      State.Key2 :=
+        ZIP_Crypto_CRC32_Update
+          (State.Key2,
+           Byte (Interfaces.Shift_Right (State.Key1, 24) and 16#FF#));
+   end ZIP_Update_Crypto_Key;
+
+   function ZIP_Initialized_Crypto (Password : String) return ZIP_Crypto_State is
+      State : ZIP_Crypto_State;
+   begin
+      for Ch of Password loop
+         ZIP_Update_Crypto_Key (State, Byte (Character'Pos (Ch)));
+      end loop;
+      return State;
+   end ZIP_Initialized_Crypto;
+
+   function ZIP_Crypto_Byte (State : ZIP_Crypto_State) return Byte is
+      Temp : constant Interfaces.Unsigned_32 := State.Key2 or 2;
+   begin
+      return Byte
+        (Interfaces.Shift_Right ((Temp * (Temp xor 1)), 8) and 16#FF#);
+   end ZIP_Crypto_Byte;
+
+   procedure ZIP_Decrypt_In_Place
+     (State : in out ZIP_Crypto_State;
+      Bytes : in out Byte_Array)
+   is
+   begin
+      for Index in Bytes'Range loop
+         declare
+            Plain : constant Byte := Bytes (Index) xor ZIP_Crypto_Byte (State);
+         begin
+            Bytes (Index) := Plain;
+            ZIP_Update_Crypto_Key (State, Plain);
+         end;
+      end loop;
+   end ZIP_Decrypt_In_Place;
+
+   procedure Next_Block
+     (Cipher : in out CryptoLib.Ciphers.Cipher_State; Stream : in out Ada.Streams.Stream_Element_Array;
+      Counter : in out Interfaces.Unsigned_64)
+   is
+      use Ada.Streams;
+      use type Interfaces.Unsigned_64;
+      Block : Stream_Element_Array (1 .. 16);
+      V : Interfaces.Unsigned_64;
+   begin
+      --  WinZip counts in little-endian order. Cancel CBC chaining
+      --  with the previous output to encrypt each counter directly.
+      Counter := Counter + 1;
+      V := Counter;
+      Block := Stream;
+      for I in Stream_Element_Offset range 1 .. 8 loop
+         Block (I) := Block (I) xor Stream_Element (V mod 256);
+         V := V / 256;
+      end loop;
+      if CryptoLib.Ciphers.Encrypt (Cipher, Block, Stream) /= CryptoLib.Errors.Ok then
+         raise Encryption_Error;
+      end if;
+   end Next_Block;
+
+   procedure Decrypt_Stream
+     (Password : String; Strength : Natural; Length : Interfaces.Unsigned_64;
+      Read : not null access procedure (Data : out Byte_Array);
+      Emit : not null access procedure (Data : Byte_Array); Status : out Status_Code)
+   is
+      use Ada.Streams;
+      use type Interfaces.Unsigned_64;
+      subtype U64 is Interfaces.Unsigned_64;
+      Cipher : CryptoLib.Ciphers.Cipher_State;
+      MAC : CryptoLib.Macs.HMAC_SHA1_Context;
+      Stream : Stream_Element_Array (1 .. 16) := [others => 0];
+      Counter : U64 := 0;
+      N : constant Natural := Salt_Length (Strength);
+      K : constant Stream_Element_Offset := Stream_Element_Offset (Key_Length (Strength));
+      Header : Byte_Array (1 .. N + 2);
+      Tag : Byte_Array (1 .. Authentication_Length);
+      Buffer : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 65_536);
+      Left : U64;
+      Diff : Byte := 0;
+   begin
+      Status := Unexpected_End_Of_Input;
+      if N = 0 or else Length < U64 (Header'Length + Tag'Length) then
+         return;
+      end if;
+      Read (Header);
+      declare
+         Key : constant Stream_Element_Array (1 .. 2 * K + 2) :=
+           CryptoLib.Macs.PBKDF2_HMAC_SHA1
+             (Password_Stream (Password), To_Stream (Header (1 .. N)), 1_000, Natural (2 * K + 2));
+      begin
+         if Byte (Key (2 * K + 1)) /= Header (N + 1) or else Byte (Key (2 * K + 2)) /= Header (N + 2) then
+            Status := Invalid_Password;
+            return;
+         end if;
+         if CryptoLib.Ciphers.Initialize
+           (Cipher, Algorithm (Strength) & "-cbc", CryptoLib.Ciphers.Client_To_Server,
+            Key (1 .. K), Stream) /= CryptoLib.Errors.Ok
+         then
+            Status := Unsupported_Method;
+            return;
+         end if;
+         CryptoLib.Macs.Initialize_HMAC_SHA1 (MAC, Key (K + 1 .. 2 * K));
+      end;
+      Left := Length - U64 (Header'Length + Tag'Length);
+      while Left > 0 loop
+         declare
+            Count : constant Natural := Natural (U64'Min (Left, U64 (Buffer.Data'Length)));
+            Data : Byte_Array renames Buffer.Data (1 .. Count);
+            View : Stream_Element_Array (1 .. Stream_Element_Offset (Count)) with Import, Address => Data'Address;
+         begin
+            Read (Data);
+            CryptoLib.Macs.Update (MAC, View);
+            for I in View'Range loop
+               if I mod 16 = 1 then
+                  Next_Block (Cipher, Stream, Counter);
+               end if;
+               View (I) := View (I) xor Stream (1 + (I - 1) mod 16);
+            end loop;
+            Emit (Data);
+            Left := Left - U64 (Count);
+         end;
+      end loop;
+      Read (Tag);
+      declare
+         Digest : constant CryptoLib.Macs.HMAC_SHA1_Digest := CryptoLib.Macs.Finalize (MAC);
+      begin
+         for I in Tag'Range loop
+            Diff := Diff or (Tag (I) xor Byte (Digest (I)));
+         end loop;
+      end;
+      Status := (if Diff = 0 then Ok else Invalid_Checksum);
+   end Decrypt_Stream;
+
+   procedure Encrypt
+     (Password : String;
+      Produce : not null access procedure (Write : not null access procedure (Data : Byte_Array));
+      Emit : not null access procedure (Data : Byte_Array))
+   is
+      use Ada.Streams;
+      Source : CryptoLib.Random.Random_Source;
+      Salt : Stream_Element_Array (1 .. 16);
+      Cipher : CryptoLib.Ciphers.Cipher_State;
+      MAC : CryptoLib.Macs.HMAC_SHA1_Context;
+      Stream : Stream_Element_Array (1 .. 16) := [others => 0];
+      Counter : Interfaces.Unsigned_64 := 0;
+      Index : Stream_Element_Offset := 17;
+      Buffer : Stream_Element_Array (1 .. 4096);
+      Used : Stream_Element_Offset := 0;
+
+      procedure Flush is
+         Bytes : Byte_Array (1 .. Natural (Used)) with Import, Address => Buffer'Address;
+      begin
+         if Used > 0 then
+            CryptoLib.Macs.Update (MAC, Buffer (1 .. Used));
+            Emit (Bytes);
+            Used := 0;
+         end if;
+      end Flush;
+
+      procedure Write (Data : Byte_Array) is
+      begin
+         for B of Data loop
+            if Index = 17 then
+               Next_Block (Cipher, Stream, Counter);
+               Index := 1;
+            end if;
+            Used := Used + 1;
+            Buffer (Used) := Stream (Index) xor Stream_Element (B);
+            Index := Index + 1;
+            if Used = Buffer'Last then
+               Flush;
+            end if;
+         end loop;
+      end Write;
+   begin
+      CryptoLib.Random.Initialize_Production (Source);
+      if CryptoLib.Random.Fill (Source, Salt) /= CryptoLib.Errors.Ok then
+         raise Encryption_Error;
+      end if;
+      declare
+         Key : constant Stream_Element_Array (1 .. 66) :=
+           CryptoLib.Macs.PBKDF2_HMAC_SHA1 (Password_Stream (Password), Salt, 1_000, 66);
+      begin
+         if CryptoLib.Ciphers.Initialize
+           (Cipher, "aes256-cbc", CryptoLib.Ciphers.Client_To_Server, Key (1 .. 32), Stream) /= CryptoLib.Errors.Ok
+         then
+            raise Encryption_Error;
+         end if;
+         CryptoLib.Macs.Initialize_HMAC_SHA1 (MAC, Key (33 .. 64));
+         Emit (To_Bytes (Salt & Key (65 .. 66)));
+      end;
+      Produce (Write'Access);
+      Flush;
+      declare
+         Auth : constant CryptoLib.Macs.HMAC_SHA1_Digest := CryptoLib.Macs.Finalize (MAC);
+         Tag : Byte_Array (1 .. Authentication_Length);
+      begin
+         for I in Tag'Range loop
+            Tag (I) := Byte (Auth (I));
+         end loop;
+         Emit (Tag);
+      end;
+   end Encrypt;
+
    function Decrypt
      (Wire     : Byte_Array;
       Strength : Natural;
@@ -241,14 +470,18 @@ package body Zlib.Zip_AES is
          --  The truncated HMAC-SHA1 over the ciphertext is authoritative: it
          --  rejects a wrong password that slipped past the verifier and any
          --  corruption of the encrypted bytes.
-         for Index in 1 .. Authentication_Length loop
-            if Byte (Auth (Index)) /=
-              Wire (Wire'First + Header_Len + Cipher_Length + Index - 1)
-            then
+         declare
+            Difference : Byte := 0;
+         begin
+            for Index in 1 .. Authentication_Length loop
+               Difference := Difference or
+                 (Byte (Auth (Index)) xor Wire (Wire'First + Header_Len + Cipher_Length + Index - 1));
+            end loop;
+            if Difference /= 0 then
                Status := Invalid_Checksum;
                return Empty;
             end if;
-         end loop;
+         end;
 
          Crypto_Status :=
            CryptoLib.Ciphers.Apply_ZIP_AES_CTR

@@ -1,18 +1,43 @@
 # Full 7z Support — Implementation Plan
 
+Swap2 (`02 03 02`) and Swap4 (`02 03 04`) reverse complete words and
+leave a partial final word unchanged. Both work as filters and graph nodes.
+Generic directory extraction uses the catalogue to restore modification
+times and Unix permissions after output and folder cleanup.
+File writers capture Unix modes and store symbolic link target bytes.
+Extraction restores confined relative link chains and link modification times.
+The typed file-list writer can include Linux metadata in a private FilesInfo
+property. Explicit restoration installs ownership, ACLs, user attributes and
+hard links after trusted extraction.
+
+Writers and readers convert between UTF-8 member names and UTF-16LE,
+including supplementary characters. Catalogue checks match packed inputs
+to folders and substreams to nonempty-stream entries. Multi-folder encoded
+headers use the same graph decoder as payloads. Both file and image readers
+locate the start header after a stub.
+
+Supported linear folders use chunked decoders. More complex chains and
+BCJ2 graphs use intermediate spools. Each merge has four inputs and may
+feed another merge or a linear chain. The reader walks the graph iteratively
+from the unique sink, rejects disconnected cycles and releases each spool
+after its consumer finishes. Listing and extraction share both envelope CRC
+checks and the encoded-header codec dispatcher. Coder tables grow per folder.
+Tests cover 40 linked coders and a 4,100-entry multipart catalogue.
+The interoperability script exercises stock raw, compressed and encrypted
+BCJ2 folders and a nine-coder linear chain.
+
 Status: living document. Goal: **complete, pure-Ada 7z encode and decode** —
 decode any standard `.7z` archive that `7z`/p7zip can produce, and produce
 archives they can read back, with no external codec libraries and no shelling
 out to a local `7z`.
 
-This plan is grounded in the current implementation. The public 7z API remains
-in `src/zlib.ads`, while most writer/listing/filesystem orchestration and shared
-container helpers now live in internal child packages. The root body still owns
-public wrapper glue, codec callbacks that depend on root Deflate/LZMA entry
-points, and the large native 7z folder decode paths. Encoded-header recovery is
-shared by extraction and listing through `Zlib.Seven_Zip_Header_Reading`.
-Passwords are threaded through read/list/extract callbacks as explicit decode
-context.
+The public API remains in `src/zlib.ads`. The library resolves encoded
+headers through `Zlib.Seven_Zip_Header_Reading`. For both listing and
+extraction, password handling now uses explicit decode context.
+
+`Seven_Zip_Compress_Graph` builds a connected non-encrypted 7z folder from plain bytes,
+including BCJ2 branches. `Seven_Zip_Method_Graph` accepts prepacked streams.
+`LZMA_Alone_Compress_Stream` writes unknown-size .lzma streams with an end marker.
 
 ## Where the 7z code lives today
 
@@ -41,27 +66,23 @@ context.
 | Split-volume read/write/extract orchestration | `Zlib.Seven_Zip_Volumes` |
 | Archive listing dispatch | `Zlib.Archive_Listing` |
 | Archive directory extraction dispatch | `Zlib.Archive_Directory_Extraction` |
-| Native 7z folder decode loops | `src/zlib.adb` |
+| StreamsInfo and coder parsing | `Zlib.Seven_Zip_Streams` |
+| Native 7z entry extraction | `Extract_Seven_Zip_Entry` in `src/zlib.adb` |
 
-### Remaining architecture debt
+External folder descriptions and file properties are resolved by
+`Zlib.Seven_Zip_External`. Listing and extraction use `Zlib.Seven_Zip_Digests`
+to read sparse CRC tables.
 
-The largest remaining 7z cleanup is native read-side orchestration in
-`src/zlib.adb`. Listing dispatch has moved into `Zlib.Seven_Zip_Listing`;
-encoded-header recovery is shared through `Zlib.Seven_Zip_Header_Reading`; and
-folder graph analysis, bind-pair mapping, linear coder-chain execution, BCJ2 graph decode, PPMd fallback
-policy, and solid substream slicing are shared through `Zlib.Seven_Zip_Folder_Decoding`. password handling now uses explicit decode context
-instead of root-global state. FilesInfo target-entry walking is shared through
-`Zlib.Seven_Zip_Properties`. The root body still carries StreamsInfo section
-ordering and codec callback dispatch.
+### Shared reader architecture
 
-Future cleanup should extract these pieces without changing the public root API:
-
-- Broader reuse between `Zlib.Seven_Zip_Listing` and extraction after
-  StreamsInfo and folder metadata are parsed.
-
-Replace remaining decode dispatch chains with descriptors where practical. New
-codecs should become table entries plus a package, not surgery on a root-body
-procedure.
+`Zlib.Seven_Zip_Streams` reads PackInfo, folder counts, coder descriptors
+and optional section checksums for both listing and extraction. Listing
+skips properties of unknown methods. Extraction checks stream counts against
+the method descriptor and interprets codec properties. The child package
+also resolves substream sizes, inherited digests and the transition to
+FilesInfo for extraction. The root body coordinates entry extraction and
+`zlib-decode_header_payload.adb` dispatches header codecs. Folder graphs, bind pairs
+and solid slicing remain in `Zlib.Seven_Zip_Folder_Decoding`.
 
 ## Standard 7z method IDs (reference)
 
@@ -84,7 +105,7 @@ Compact single-byte IDs (7-Zip 21.x+, also used by xz):
 | `04` | x86 | `05` PPC | `06` IA-64 | `07` ARM | `08` ARMT | `09` SPARC | `0A` ARM64 | `0B` RISC-V |
 
 Core codecs: `00` Copy, `21` LZMA2, `03 01 01` LZMA, `03 04 01` PPMd,
-`04 01 08` Deflate, `04 02 02` BZip2. Crypto: `06 F1 07 01` AES-256 + SHA-256.
+`04 01 08` Deflate, `04 01 09` Deflate64, `04 02 02` BZip2. Crypto: `06 F1 07 01` AES-256 + SHA-256.
 
 A complete decoder must recognize **both** the classic 4-byte and the compact
 1-byte forms for each filter.
@@ -120,8 +141,8 @@ Each branch filter is a deterministic byte transform with a known algorithm
 ### M2 — Writer multi-coder folders (filter + codec with bind pairs) — DONE
 
 The writer emits public single-entry compressed filtered archives through
-`Seven_Zip_Filtered`. It applies one supported branch/Delta pre-filter,
-compresses the filtered bytes with Deflate, BZip2, LZMA, LZMA2, or PPMd, and
+`Seven_Zip_Filtered`. It applies one supported branch, Delta, Swap2 or Swap4 pre-filter,
+compresses the filtered bytes with Deflate, Deflate64, BZip2, LZMA, LZMA2, or PPMd, and
 emits the two-coder folder, bind pair, ordered packed stream, sizes, and CRCs.
 The lower-level `Seven_Zip_Method_Graph` writer emits arbitrary supported
 non-encrypted single-entry 7z method graph containers from caller-supplied
@@ -160,7 +181,7 @@ encoders + canned decoder) and the historic local decode shims have been
 deleted; container paths call `Zlib.PPMd7.Compress` and
 `Zlib.PPMd7.Decompress` directly.
 
-### M3.5 — LZMA/LZMA2 standard-compliance (CORRECTNESS — mostly DONE)
+### M3.5 — LZMA/LZMA2 standard-compliance — DONE
 
 **Status: implemented.** The codec is now standard-compliant: the encoder
 emits matched literals; all decoders use `Use_Matched_Literals => True,
@@ -173,36 +194,6 @@ fixed: a separate bind-pair packed-coder bug (the Generic bind mapping was
 swapped vs the 7z `(InIndex, OutIndex)` format) made the extractor apply the
 branch filter to the LZMA input; corrected so all stock filter+LZMA chains
 (ARM/ARMT/PPC/SPARC/IA64, Delta/ARM + Deflate) extract correctly.
-
-**Original finding (M1 validation).** Our LZMA codec was internally
-self-consistent but **non-standard**, so stock-`7z` LZMA archives failed to
-extract (`Unsupported_Method`) and our LZMA archives were not readable by stock
-`7z`. Two specific deviations (now fixed):
-
-1. **Initial rep distances.** Fresh streams init rep0..rep3 to 0. Standard LZMA's
-   initial rep means distance 1; in this decoder's 1-based distance convention
-   that must be **1**. Stock's early short-rep uses rep0=0 and the decoder
-   rejects `Distance = 0` (`Decode_LZMA_Payload`, ~zlib.adb:4791).
-2. **Matched-literal coding.** Literals after a match (state ≥ 7) must use the
-   match-byte-conditioned literal model. The 7z folder path disables it
-   (`Use_Matched_Literals => False`); standard requires it.
-
-Telling inconsistency: the 7z **encoded-header** LZMA decoder already passes the
-standard `(Use_Matched_Literals => True, Initial_Rep_Distance => 1)` (~11986,
-~11999), while the folder-payload `LZMA_Decode_Raw` passes `(False, 0)` to pair
-with our non-standard **encoder** (`LZMA_Encode_Bounded`, ~4163, which emits no
-matched literals).
-
-Fix (touches encoder + decoders; **changes emitted bytes**):
-- make `LZMA_Encode_Bounded` emit matched literals after matches and use standard
-  rep init/handling;
-- flip `LZMA_Decode_Raw` to `(Use_Matched_Literals => True, Initial_Rep_Distance => 1)`;
-- apply the same to the LZMA2 codec (the `Ctx`-based decoder ~12058 also lacks
-  matched literals);
-- verify: stock `7z` reads our archives and we read stock archives; roundtrip +
-  full suite stay green; regenerate any frozen LZMA byte fixtures.
-
-This is a prerequisite for any real LZMA interop and should land before M4.
 
 ### M4 — Competitive LZMA / LZMA2 encoder — DONE (matches stock)
 
@@ -281,7 +272,7 @@ stock 7-Zip.
 An optional stock-7z lane is implemented as `tools/bin/seven_zip_interop_check`.
 When a real `7z`/`p7zip` binary is present, it:
 
-- encodes Copy, Deflate, BZip2, LZMA, LZMA2, and PPMd with us, extracts them
+- encodes Copy, Deflate, Deflate64, BZip2, LZMA, LZMA2, and PPMd with us, extracts them
   with stock `7z`, and byte-compares empty, code-shaped, text-like, and large
   deterministic payloads;
 - encodes the same six methods with stock `7z`, extracts them with us, and

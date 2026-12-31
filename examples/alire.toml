@@ -12,6 +12,8 @@ project-files = ["examples.gpr"]
 
 executables = [
    "quickstart",
+   "codec_writers",
+   "lzma_alone_roundtrip",
    "inflate_file",
    "inflate_with_header",
    "inflate_raw",

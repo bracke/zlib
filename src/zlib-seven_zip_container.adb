@@ -1,3 +1,4 @@
+with Zlib.Archive_Paths;
 with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Streams;
@@ -102,21 +103,7 @@ package body Zlib.Seven_Zip_Container is
    end Put_U64_LE;
 
    function UTF16LE_NT (Text : String) return Byte_Array
-   is
-      Output_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Text'Length * 2 + 2);
-      Output : Byte_Array renames Output_Store.Data.all;
-      Pos    : Natural := Output'First;
-   begin
-      for Ch of Text loop
-         Output (Pos) := Byte (Character'Pos (Ch) mod 256);
-         Output (Pos + 1) := Byte (Character'Pos (Ch) / 256);
-         Pos := Pos + 2;
-      end loop;
-
-      Output (Pos) := 0;
-      Output (Pos + 1) := 0;
-      return Output;
-   end UTF16LE_NT;
+     is (Seven_Zip_Properties.UTF16LE (Text, Terminated => True));
 
    function Packed_Bits
      (Bits  : Boolean_Array;
@@ -197,7 +184,7 @@ package body Zlib.Seven_Zip_Container is
    begin
       Pos := 0;
 
-      if Data'Length < 33 then
+      if Data'Length < 32 then
          return False;
       end if;
 
@@ -209,7 +196,6 @@ package body Zlib.Seven_Zip_Container is
            and then Data (I + 4) = 16#27#
            and then Data (I + 5) = 16#1C#
            and then Data (I + 6) = 0
-           and then Data (I + 7) = 4
            and then (I = Data'First
                      or else Zlib.Seven_Zip_Numbers.U32_At (Data, I + 8) =
                        Compute_CRC32 (Data (I + 12 .. I + 31)))
@@ -231,7 +217,9 @@ package body Zlib.Seven_Zip_Container is
         and then Data (Data'First) = 16#37#
         and then Data (Data'First + 1) = 16#7A#
         and then Data (Data'First + 2) = 16#BC#
-        and then Data (Data'First + 3) = 16#AF#;
+        and then Data (Data'First + 3) = 16#AF#
+        and then Data (Data'First + 4) = 16#27#
+        and then Data (Data'First + 5) = 16#1C#;
    end Has_Archive_Signature;
 
    function Skip_Properties
@@ -262,14 +250,37 @@ package body Zlib.Seven_Zip_Container is
       return True;
    end Skip_Properties;
 
+   function Validate_Start (Signature : Byte_Array) return Status_Code is
+      F : constant Natural := Signature'First;
+   begin
+      if Signature'Length < 32 or else not Has_Archive_Signature (Signature) then
+         return Invalid_Header;
+      elsif Signature (F + 6) /= 0 then
+         return Unsupported_Method;
+      elsif Seven_Zip_Numbers.U32_At (Signature, F + 8) /= Compute_CRC32 (Signature (F + 12 .. F + 31)) then
+         return Invalid_Checksum;
+      elsif Seven_Zip_Numbers.U64_At (Signature, F + 20) > Interfaces.Unsigned_64 (Natural'Last) then
+         return Unsupported_Method;
+      end if;
+      return Ok;
+   end Validate_Start;
+
+   function Validate_Next (Signature, Header : Byte_Array) return Status_Code is
+   begin
+      if Header'Length /= Seven_Zip_Numbers.U64_At (Signature, Signature'First + 20) then
+         return Unexpected_End_Of_Input;
+      elsif Seven_Zip_Numbers.U32_At (Signature, Signature'First + 28) /= Compute_CRC32 (Header) then
+         return Invalid_Checksum;
+      end if;
+      return Ok;
+   end Validate_Next;
+
    function Read_Start_Header
      (Archive       : Byte_Array;
       Signature_Pos : Natural;
       Info          : out Start_Header_Info;
       Status        : in out Status_Code) return Boolean
    is
-      Start_First : constant Natural := Signature_Pos + 12;
-      Start_Last  : constant Natural := Signature_Pos + 31;
       Payload_First : constant Natural := Signature_Pos + 32;
    begin
       Info := (others => <>);
@@ -282,9 +293,8 @@ package body Zlib.Seven_Zip_Container is
       end if;
 
       declare
-         Start       : constant Byte_Array := Archive (Start_First .. Start_Last);
-         Start_CRC   : constant Interfaces.Unsigned_32 :=
-           Zlib.Seven_Zip_Numbers.U32_At (Archive, Signature_Pos + 8);
+         Signature : Byte_Array renames Archive (Signature_Pos .. Signature_Pos + 31);
+         Check : Status_Code;
          Offset      : constant Interfaces.Unsigned_64 :=
            Zlib.Seven_Zip_Numbers.U64_At (Archive, Signature_Pos + 12);
          Header_Size : constant Interfaces.Unsigned_64 :=
@@ -292,8 +302,9 @@ package body Zlib.Seven_Zip_Container is
          Header_CRC  : constant Interfaces.Unsigned_32 :=
            Zlib.Seven_Zip_Numbers.U32_At (Archive, Signature_Pos + 28);
       begin
-         if Start_CRC /= Compute_CRC32 (Start) then
-            Status := Invalid_Checksum;
+         Check := Validate_Start (Signature);
+         if Check /= Ok then
+            Status := Check;
             return False;
          end if;
 
@@ -331,8 +342,9 @@ package body Zlib.Seven_Zip_Container is
                   return False;
                end if;
 
-               if Header_CRC /= Compute_CRC32 (Archive (Header_First .. Header_Last)) then
-                  Status := Invalid_Checksum;
+               Check := Validate_Next (Signature, Archive (Header_First .. Header_Last));
+               if Check /= Ok then
+                  Status := Check;
                   return False;
                end if;
 
@@ -340,7 +352,7 @@ package body Zlib.Seven_Zip_Container is
                  (Payload_First => Payload_First,
                   Header_First  => Header_First,
                   Header_Last   => Header_Last,
-                  Payload_Count => Payload_Count,
+                  Payload_Count => Interfaces.Unsigned_64 (Payload_Count),
                   Header_Count  => Header_Count,
                   Header_CRC    => Header_CRC);
                return True;
@@ -349,22 +361,18 @@ package body Zlib.Seven_Zip_Container is
       end;
    end Read_Start_Header;
 
-   function Build_Archive
-     (Header  : Byte_Array;
-      Payload : Byte_Array) return Byte_Array
-   is
+   function Signature (Header : Byte_Array; Size : Interfaces.Unsigned_64) return Byte_Array is
       Header_CRC   : constant Interfaces.Unsigned_32 := Compute_CRC32 (Header);
       Start_Header : Byte_Array (1 .. 20);
       Start_Pos    : Natural := Start_Header'First;
    begin
-      Put_U64_LE (Start_Header, Start_Pos, Interfaces.Unsigned_64 (Payload'Length));
+      Put_U64_LE (Start_Header, Start_Pos, Size);
       Put_U64_LE (Start_Header, Start_Pos, Interfaces.Unsigned_64 (Header'Length));
       Put_U32_LE (Start_Header, Start_Pos, Header_CRC);
 
       declare
          Start_CRC : constant Interfaces.Unsigned_32 := Compute_CRC32 (Start_Header);
-         Archive_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 32 + Payload'Length + Header'Length);
-         Archive : Byte_Array renames Archive_Store.Data.all;
+         Archive : Byte_Array (1 .. 32);
          Pos       : Natural := Archive'First;
       begin
          Archive (Pos .. Pos + 5) := [16#37#, 16#7A#, 16#BC#, 16#AF#, 16#27#, 16#1C#];
@@ -375,8 +383,22 @@ package body Zlib.Seven_Zip_Container is
          Pos := Pos + 1;
          Put_U32_LE (Archive, Pos, Start_CRC);
          Archive (Pos .. Pos + Start_Header'Length - 1) := Start_Header;
-         Pos := Pos + Start_Header'Length;
+         return Archive;
 
+      end;
+   end Signature;
+
+   function Build_Archive
+     (Header  : Byte_Array;
+      Payload : Byte_Array) return Byte_Array
+   is
+      Archive_Store : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 32 + Payload'Length + Header'Length);
+      Archive : Byte_Array renames Archive_Store.Data.all;
+   begin
+      Archive (1 .. 32) := Signature (Header, Interfaces.Unsigned_64 (Payload'Length));
+      declare
+         Pos : Natural := 33;
+      begin
          if Payload'Length > 0 then
             Archive (Pos .. Pos + Payload'Length - 1) := Payload;
             Pos := Pos + Payload'Length;
@@ -454,7 +476,9 @@ package body Zlib.Seven_Zip_Container is
    begin
       Status := Unsupported_Method;
 
-      if not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name) then
+      if not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name)
+        or else not Archive_Paths.Matches_Kind (Entry_Name, Metadata.Is_Directory)
+      then
          return Empty;
       end if;
 
@@ -568,6 +592,7 @@ package body Zlib.Seven_Zip_Container is
 
       if Delta_Distance not in 1 .. 256
         or else not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name)
+        or else not Archive_Paths.Matches_Kind (Entry_Name, Metadata.Is_Directory)
       then
          return Empty;
       end if;
@@ -676,7 +701,9 @@ package body Zlib.Seven_Zip_Container is
    begin
       Status := Unsupported_Method;
 
-      if not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name) then
+      if not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name)
+        or else not Archive_Paths.Matches_Kind (Entry_Name, Metadata.Is_Directory)
+      then
          return Empty;
       end if;
 
@@ -772,8 +799,9 @@ package body Zlib.Seven_Zip_Container is
          return Empty;
    end Method_Graph_Archive;
 
-   function Stored_File_List_Archive
-     (Payload            : Byte_Array;
+   function Stored_File_List_Header
+     (Payload_Size       : Interfaces.Unsigned_64;
+      Payload_CRC        : Interfaces.Unsigned_32;
       Entry_Names        : Text_Array;
       Sizes              : U64_Array;
       CRCs               : U32_Array;
@@ -792,7 +820,6 @@ package body Zlib.Seven_Zip_Container is
       Header          : Byte_Vectors.Vector;
       Name_Field      : Byte_Vectors.Vector;
       Count           : constant Natural := Entry_Names'Length;
-      Payload_CRC     : constant Interfaces.Unsigned_32 := Compute_CRC32 (Payload);
    begin
       Status := Unsupported_Method;
 
@@ -813,7 +840,7 @@ package body Zlib.Seven_Zip_Container is
          Append_Number (Header, 0);
          Append_Number (Header, 1);
          Header.Append (16#09#); --  Size
-         Append_Number (Header, Interfaces.Unsigned_64 (Payload'Length));
+         Append_Number (Header, Payload_Size);
          Header.Append (16#0A#); --  CRC
          Header.Append (1);
          Append_U32_LE (Header, Payload_CRC);
@@ -829,7 +856,7 @@ package body Zlib.Seven_Zip_Container is
             Zlib.Seven_Zip_Coders.Descriptor_Bytes
               (Zlib.Seven_Zip_Methods.Seven_Zip_Copy));
          Header.Append (16#0C#); --  CodersUnPackSize
-         Append_Number (Header, Interfaces.Unsigned_64 (Payload'Length));
+         Append_Number (Header, Payload_Size);
          Header.Append (16#0A#); --  CRC
          Header.Append (1);
          Append_U32_LE (Header, Payload_CRC);
@@ -844,11 +871,14 @@ package body Zlib.Seven_Zip_Container is
                Append_Number (Header, Sizes (I));
             end loop;
          end if;
-         Header.Append (16#0A#); --  CRC
-         Header.Append (1);
-         for I in 1 .. Stream_Count loop
-            Append_U32_LE (Header, CRCs (I));
-         end loop;
+         --  A single substream inherits the folder CRC.
+         if Stream_Count > 1 then
+            Header.Append (16#0A#); --  CRC
+            Header.Append (1);
+            for I in 1 .. Stream_Count loop
+               Append_U32_LE (Header, CRCs (I));
+            end loop;
+         end if;
          Header.Append (0);
          Header.Append (0);
       end if;
@@ -893,7 +923,7 @@ package body Zlib.Seven_Zip_Container is
          Header_Image : constant Byte_Array := To_Byte_Array (Header);
       begin
          Status := Ok;
-         return Build_Archive (Header_Image, Payload);
+         return Header_Image;
       end;
    exception
       --  A memory limit is not a data, method or file error.
@@ -903,7 +933,7 @@ package body Zlib.Seven_Zip_Container is
       when others =>
          Status := Unsupported_Method;
          return Empty;
-   end Stored_File_List_Archive;
+   end Stored_File_List_Header;
 
    function Compressed_File_List_Archive
      (Payload              : Byte_Array;
@@ -921,7 +951,8 @@ package body Zlib.Seven_Zip_Container is
       Encrypt              : Boolean;
       Solid_Compressed_Len : Natural;
       AES_IV               : Byte_Array;
-      Status               : out Status_Code) return Byte_Array
+      Status               : out Status_Code;
+      Header_Only          : Boolean := False) return Byte_Array
    is
       Empty           : constant Byte_Array (1 .. 0) := [others => 0];
       type Bit_Set is record
@@ -1086,7 +1117,7 @@ package body Zlib.Seven_Zip_Container is
          Header_Image : constant Byte_Array := To_Byte_Array (Header);
       begin
          Status := Ok;
-         return Build_Archive (Header_Image, Payload);
+         return (if Header_Only then Header_Image else Build_Archive (Header_Image, Payload));
       end;
    exception
       --  A memory limit is not a data, method or file error.
@@ -1117,6 +1148,7 @@ package body Zlib.Seven_Zip_Container is
       if Packed_Data'Length = 0
         or else IV'Length /= 16
         or else not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name)
+        or else not Archive_Paths.Matches_Kind (Entry_Name, False)
       then
          return Empty;
       end if;
@@ -1193,7 +1225,9 @@ package body Zlib.Seven_Zip_Container is
    begin
       Status := Unsupported_Method;
 
-      if not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name) then
+      if not Zlib.Seven_Zip_Paths.Entry_Name_Valid (Entry_Name)
+        or else not Archive_Paths.Matches_Kind (Entry_Name, False)
+      then
          return Empty;
       end if;
 
@@ -1288,6 +1322,7 @@ package body Zlib.Seven_Zip_Container is
       Encrypted_Size  : Interfaces.Unsigned_64;
       Compressed_Size : Interfaces.Unsigned_64;
       Plain_Size      : Interfaces.Unsigned_64;
+      Plain_CRC       : Interfaces.Unsigned_32;
       IV              : Byte_Array;
       LZMA_Props      : Byte) return Byte_Array
    is
@@ -1318,6 +1353,11 @@ package body Zlib.Seven_Zip_Container is
       Header.Append (16#0C#); --  CodersUnPackSize
       Append_Number (Header, Compressed_Size);
       Append_Number (Header, Plain_Size);
+      --  A decoder can produce the requested length even for a wrong
+      --  password. Verify the unpacked header before parsing its records.
+      Header.Append (16#0A#); --  kCRC
+      Header.Append (1);      --  all defined
+      Append_U32_LE (Header, Plain_CRC);
       Header.Append (16#00#); --  end UnPackInfo
       Header.Append (16#00#); --  end StreamsInfo
 
@@ -1328,7 +1368,7 @@ package body Zlib.Seven_Zip_Container is
      (Main_Pack         : Byte_Array;
       Encrypted_Header  : Byte_Array;
       Compressed_Size   : Natural;
-      Plain_Header_Size : Natural;
+      Plain_Header      : Byte_Array;
       IV                : Byte_Array;
       LZMA_Props        : Byte;
       Status            : out Status_Code) return Byte_Array
@@ -1347,7 +1387,8 @@ package body Zlib.Seven_Zip_Container is
              (Pack_Offset     => Interfaces.Unsigned_64 (Main_Pack'Length),
               Encrypted_Size  => Interfaces.Unsigned_64 (Encrypted_Header'Length),
               Compressed_Size => Interfaces.Unsigned_64 (Compressed_Size),
-              Plain_Size      => Interfaces.Unsigned_64 (Plain_Header_Size),
+              Plain_Size      => Interfaces.Unsigned_64 (Plain_Header'Length),
+              Plain_CRC       => Compute_CRC32 (Plain_Header),
               IV              => IV,
               LZMA_Props      => LZMA_Props);
          Storage : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, Main_Pack'Length + Encrypted_Header'Length);

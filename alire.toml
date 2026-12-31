@@ -1,5 +1,5 @@
 name = "zlib"
-description = "Pure Ada zlib, gzip, raw Deflate, Zstandard and 7z compression"
+description = "Pure Ada compression codecs and ZIP and 7z archives"
 version = "0.1.0-dev"
 
 authors = ["Bent Bracke"]
@@ -7,7 +7,12 @@ maintainers = ["Bent Bracke <bent@bracke.dk>"]
 maintainers-logins = ["bracke"]
 licenses = "MIT"
 website = ""
-long-description = "zlib is a standalone Ada implementation of zlib-wrapped Deflate, implicit multi-member gzip inflate, gzip output, explicit raw Deflate, Zstandard streaming, and native stored-file 7z archive output and extraction, with wrapper-strict deterministic compression. It depends on no system zlib, no C runtime compression library and no generated fixtures, and it is specific to no consumer: the same crate serves an archiver, an HTTP client and a Git implementation without any of them appearing in it."
+long-description = """
+Pure Ada compression and decompression for zlib, gzip, raw Deflate,
+Zstandard, LZ4, Brotli, XZ, BZip2 and LZMA-alone. Includes ZIP and 7z
+readers and writers, additional archive readers, streaming APIs and
+bounded decoding. Requires no system compression libraries.
+"""
 tags = ["zlib", "deflate", "gzip", "zstd", "compression", "7z"]
 
 # On only for the test suite (tests/alire.toml): see zlib.gpr.
@@ -25,4 +30,10 @@ cryptolib = { path = "../cryptolib" }
 
 [[actions]]
 type = "test"
-command = ["sh", "-c", "cd tests && alr build && ./bin/tests"]
+directory = "tests"
+command = ["alr", "build"]
+
+[[actions]]
+type = "test"
+directory = "tests"
+command = ["./bin/tests"]

@@ -29,12 +29,6 @@ procedure Check_Zlib is
    Gprbuild_Tests_Args : constant Argument_List :=
      [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("gprbuild"),
       4 => new String'("-P"), 5 => new String'("tests.gpr")];
-   Gprbuild_Examples_Args : constant Argument_List :=
-     [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("gprbuild"),
-      4 => new String'("-P"), 5 => new String'("examples.gpr")];
-   Gprbuild_Tools_Args : constant Argument_List :=
-     [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("gprbuild"),
-      4 => new String'("-P"), 5 => new String'("tools.gpr")];
    Tests_Run_Args : constant Argument_List :=
      [1 => new String'("exec"), 2 => new String'("--"), 3 => new String'("./bin/tests")];
    Smoke_Test_Args : constant Argument_List :=
@@ -207,6 +201,13 @@ procedure Check_Zlib is
    end Require_Support_Level_Markers;
 
 begin
+   if Ada.Command_Line.Argument_Count > 1 or else
+     (Ada.Command_Line.Argument_Count = 1 and then Ada.Command_Line.Argument (1) /= "--contracts-only")
+   then
+      Put_Line (Standard_Error, "Usage: check_zlib [--contracts-only]");
+      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
+      return;
+   end if;
    Require_Alire_GNAT_15;
 
    Project_Tools.Files.Require_Files
@@ -275,7 +276,11 @@ begin
    --  declared in its manifest, and Alire writes the with into the generated
    --  config gpr. Assert on the manifest, which is where the truth moved.
    Require_Text ("tools/alire.toml", "project_tools");
-   Require_Text ("tests/alire.toml", "project_tools");
+   Forbid_Text ("tests/alire.toml", "project_tools");
+   Require_Text ("alire.release.toml", "directory = ""tests""");
+   Require_Text ("alire.release.toml", "command = [""./bin/tests""]");
+   Require_Text ("tests/alire.release.toml", "ZLIB_STACK_CHECK = ""true""");
+   Forbid_Text ("tests/alire.release.toml", "../../");
    Require_Text ("alire.toml", "type = ""test""");
 
    Require_Checked_Example ("examples/quickstart.adb");
@@ -287,6 +292,12 @@ begin
    Require_All_Checked_Examples_Documented;
    Require_Support_Level_Markers;
 
+   --  The aggregate driver runs the build, proofs, tests and smoke test itself.
+   if Ada.Command_Line.Argument_Count = 1 then
+      Put_Line ("zlib contract checks passed.");
+      return;
+   end if;
+
    Project_Tools.Processes.Require_Command ("alr", "alr executable not found on PATH");
    Project_Tools.Processes.Require_Command ("gnatprove", "gnatprove executable not found on PATH");
 
@@ -296,15 +307,13 @@ begin
    Run_Command ("tests.gpr", Root & "/tests", Gprbuild_Tests_Args);
    Run_Command ("AUnit tests", Root & "/tests", Tests_Run_Args);
    Run_Command ("alr test", Root, Test_Args);
-   --  examples/ and tools/ are their own Alire crates: their project files with
-   --  "config/<crate>_config.gpr", which resolves only inside that crate's own
-   --  Alire context. Run from the crate directory, as the tests entry above does.
-   Run_Command ("examples.gpr", Root & "/examples", Gprbuild_Examples_Args);
-   Run_Command ("tools.gpr", Root & "/tools", Gprbuild_Tools_Args);
+   --  Let Alire generate each crate's configuration before compilation.
+   Run_Command ("examples.gpr", Root & "/examples", Build_Args);
+   Run_Command ("tools.gpr", Root & "/tools", Build_Args);
    Run_Command ("smoke test", Root, Smoke_Test_Args);
 
    Put_Line ("zlib release check passed.");
 exception
    when Program_Error =>
-      null;
+      Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
 end Check_Zlib;

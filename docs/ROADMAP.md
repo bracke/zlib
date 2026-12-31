@@ -1,6 +1,136 @@
 # Roadmap
 
-`Zlib` is at version `0.1.0`. The intended initial stable surface is the
+The [compression and archive implementation plan](CODEC_PLAN.md) records
+the previous nine improvements and their validation results.
+
+## Plan for 0.1.0
+
+The six milestones below cover the 0.1.0 release candidate. RISC-V development and validation
+are outside this plan. No release decision depends on RISC-V results.
+
+See the [release validation record](RELEASE_VALIDATION.md),
+the [worker measurements](HEAP_USAGE.md#worker-batches), [standalone LZMA API](API.md#standalone-lzma),
+[7z reader architecture](SEVEN_ZIP_PLAN.md#shared-reader-architecture) and
+[benchmark results](BENCHMARKS.md#cross-codec-matrix).
+
+### 1. Measure parallel worker memory
+
+- [x] Extend the separate [stack](STACK_USAGE.md) and [heap](HEAP_USAGE.md)
+  probes to cover raw Deflate, independent LZ4, XZ, BZip2, ZIP and non-solid
+  7z. Include Zstandard worker batches with their own limits.
+- [x] Compare one worker, two workers and the supported maximum. Exercise a
+  partial final batch, a slow first job, a slow consumer and cancellation.
+  Check ordered delivery, exact workspace limits and one byte below the limit.
+  Keep transfer counts separate from reservations.
+- [x] Inject allocation failures during setup, execution and result delivery.
+  Verify that workers terminate, staged output is cleaned up, live allocations
+  return to baseline and memory failures preserve `Insufficient_Memory`.
+
+**Done when** the release probes reproduce per-task stack watermarks,
+GNAT secondary stack use and peak live heap separately. Update both CSVs,
+review [dynamic frames](DYNAMIC_FRAMES.md) and reconcile measurements with
+the [resource inventory](CODEC_RESOURCES.md).
+
+### 2. Run external compatibility and compressed TAR checks in CI
+
+- [x] Extend the Linux
+  [workflow](https://github.com/bracke/zlib/blob/af6365e343f87bf10601ba719c89fd11c171e6e5/.github/workflows/ci.yml)
+  with the reference tools used by the codec scripts, including 7-Zip, XZ Utils,
+  LZ4, Brotli and bsdtar. Print versions and fail if a required tool is
+  missing. Run the following after building the tools, with out-of-scope
+  cases excluded from the CI selection.
+
+  ```sh
+  ./tools/bin/codec_interop --required
+  ```
+
+- [x] Ensure the optional TAR job checks out the sibling dependencies in
+  [the adapter guide](../tar_streams/README.md), including Tarlib and Hostkit.
+  Build the adapter separately and use a fresh temporary directory.
+
+  ```sh
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  (cd tar_streams && alr build && ./bin/check_tar_streams "$work/sample.tar.")
+  ```
+
+**Done when** CI logs show actual reference comparisons, including both 7z
+directions, and all four TAR wrappers pass round trips and error tests.
+Confirm a failed comparison fails the job. Keep reference tools out of
+runtime dependencies.
+
+### 3. Add standalone LZMA encoding
+
+- [x] Start with a known-size one-shot writer in [Zlib](../src/zlib.ads).
+  Preserve the existing `LZMA_Alone` decoder. Reuse the internal
+  [LZMA encoder](../src/zlib-lzma_encoder.ads) and emit the 13-byte
+  standalone header with matching properties, dictionary size and input size.
+- [x] Test empty, single-byte, repetitive and incompressible data, nonzero
+  array bounds, dictionary boundaries and allocation failures. Verify
+  deterministic status codes and bounded workspace. Check ZIP and 7z for
+  regressions if the shared encoder changes.
+- [x] Add a registered public example and update GNATdoc, the API guides,
+  README files, quickstart and `llms.txt`. Document the known-size requirement.
+  The follow-up callback encoder writes an explicit
+  end marker while ZIP retains its existing framing.
+
+**Done when** both existing Ada decoders and `xz --format=lzma -dc` recover
+the original bytes from the writer's output, and Ada still decodes
+end-marker streams produced by XZ Utils.
+
+### 4. Simplify native 7z reading
+
+- [x] Add characterization tests for listing and extraction before moving
+  code. Cover malformed section order, truncated headers, unsupported methods,
+  solid folders, encrypted headers, split volumes and cancellation.
+- [x] Move StreamsInfo section ordering and shared folder metadata parsing
+  out of `src/zlib.adb`. Reuse the parsed representation in listing and
+  extraction. Consolidate codec callback dispatch where descriptors fit.
+  Follow the [7z architecture notes](SEVEN_ZIP_PLAN.md#shared-reader-architecture).
+
+**Done when** public signatures, entry metadata, extracted bytes, failure
+codes and staged cleanup match the baseline. Rerun the bidirectional 7z
+checks and compare resource use on large solid archives.
+
+### 5. Establish cross-codec benchmarks
+
+- [x] Extend the [benchmark matrix](../tools/zlib_bench_matrix.adb) or its
+  shared harness for Deflate wrappers, Zstandard, LZ4, Brotli, XZ, BZip2
+  and standalone LZMA. Use the same deterministic text, repeated and
+  random-like inputs plus a versioned binary sample. Verify every round trip.
+- [x] Build tools and dependencies with `(cd tools && alr build --profiles='*=release')`.
+  Record host, compiler, corpus sizes, codec settings, chunk sizes, mode,
+  worker count and repetitions. Compare serial and parallel paths separately.
+
+**Done when** [benchmarks](BENCHMARKS.md) includes reproducible commands,
+compressed sizes, ratios, separate encode and decode throughput, and peak
+memory. Report medians and spread over at least three runs. Flag busy-host
+noise and count faster cases over the same comparable total. Mark new
+features without an earlier baseline explicitly.
+
+### 6. Validate the release candidate
+
+- [x] Reconcile the release manifest, public format list, examples and 7z
+  milestone descriptions with shipped behavior. Review untracked sources,
+  tests and adapters for inclusion. Exclude local build products.
+- [x] Build from a clean source snapshot with GNAT 15 and the documented
+  sibling crates. Run the validation sequence below, then the release tests
+  with stack checks enabled, Zstandard checks and milestone 2 jobs.
+
+  ```sh
+  set -e
+  (cd tests && alr build --release && ./bin/tests)
+  ./tools/bin/zstd_interop
+  ./tools/bin/soak_zstd 1000
+  ```
+
+**Done when** a fresh consumer builds against the release manifest, the
+required checks pass, and the release record lists tool versions, test and
+proof results, fuzz seeds, resource measurements and any optional skips.
+Retain failing seeds and add regression cases before closing a failure.
+
+`Zlib` is at version `0.1.0-dev`. The intended initial stable surface is the
 public root-package API in `src/zlib.ads`, plus the documented examples, tools,
 tests, and deterministic fuzzing infrastructure shipped in this repository.
 
@@ -47,17 +177,18 @@ a later major version deliberately changes the contract.
 
 Internal implementation changes should prefer behavioral tests over byte-exact
 fixture rewrites. Byte identity should only be asserted where the public API or a
-fixture explicitly promises it. The ordinary validation gate is:
+fixture explicitly promises it. Follow the [validation commands](TESTING.md#main-commands)
+to build the crates and run the aggregate checklist. It includes the smoke test
+and the `check_zlib` contract checks.
 
 ```sh
+set -e
 alr build
-alr exec -- gprbuild -P zlib.gpr
-cd tests && alr exec -- gprbuild -P tests.gpr
-cd tests && ./bin/tests
-alr exec -- gprbuild -P examples/examples.gpr
-alr exec -- gprbuild -P tools/tools.gpr
-./tools/bin/smoke_test
-tools/bin/check_all
+alr exec -- gnatls --version
+(cd tests && alr build)
+(cd examples && alr build)
+(cd tools && alr build)
+./tools/bin/check_all
 ```
 
 ## Primary goal: full 7z encode and decode
@@ -84,18 +215,14 @@ Delivered and validated against stock 7-Zip in both directions:
 The BCJ2 encoder (`Seven_Zip_BCJ2`) is also done — the last decode-only codec —
 producing stored `-m0=BCJ2` archives stock 7z reads.
 `Seven_Zip_Filtered` writes public non-encrypted compressed filtered archives
-with one branch/Delta pre-filter plus Deflate, BZip2, LZMA, LZMA2, or PPMd
+with one branch, Delta, Swap2 or Swap4 pre-filter plus Deflate, Deflate64, BZip2, LZMA, LZMA2, or PPMd
 as the terminal codec.
+`Seven_Zip_Compress_Graph` executes connected graphs on plain input.
 `Seven_Zip_Method_Graph` writes low-level single-entry non-encrypted method
 graph containers from caller-supplied packed stream bytes, coders, bind pairs,
 packed stream indexes, sizes, and the final unpacked CRC.
 
-Remaining 7z work:
-
-- **RISC-V stock validation execution** — the in-process JAL converter, method
-  `0B` plumbing, and stock-interop lane are implemented. This workstation has
-  7-Zip 23.01, so `tools/bin/seven_zip_interop_check` skips the RISC-V cases
-  until it runs with a 24.x+ binary.
+Milestone 4 consolidated the native reader’s shared StreamsInfo and folder parsing.
 
 ## Other future work
 

@@ -1,3 +1,4 @@
+with Ada.Strings.Unbounded;
 with Ada.Directories;
 with Ada.Streams;
 with Ada.Streams.Stream_IO;
@@ -9,13 +10,8 @@ with CryptoLib.Macs;
 with Interfaces;
 with Zlib;
 
---  Round-trip tests for WinZip-AES ("AE-1") encrypted ZIP reading. The library
---  is read-only for AES, so these tests carry their own small AES *encryptor*
---  -- ported from the archive application's validated fixture builder -- to
---  synthesise a stock-shaped encrypted ZIP entirely in memory, then assert that
---  Zlib.Extract_ZIP_External_Entry recovers the plaintext and fails closed on a
---  wrong password or a mangled payload. Nothing here adds encryption to the
---  library; the encryptor lives only in the test.
+--  The independent AE-1 fixture writer tests all key sizes. The public
+--  AE-2 writer is also exercised for each codec, including tamper rejection.
 package body Zlib_ZIP_AES_Tests is
 
    use type Ada.Streams.Stream_Element_Offset;
@@ -311,6 +307,36 @@ package body Zlib_ZIP_AES_Tests is
 
    Methods : constant array (1 .. 2) of Natural := [0, 8];
 
+   procedure Test_Writer (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use type Zlib.Byte;
+      Payload : constant Zlib.Byte_Array := Sample_Payload;
+      Status : Zlib.Status_Code;
+   begin
+      for Method in Zlib.ZIP_Method loop
+         declare
+            Image : Zlib.Byte_Array := Zlib.ZIP (Payload, Entry_Name, Method, Status, Password);
+         begin
+            Assert (Status = Zlib.Ok and then Image (Image'First + 8) = 99, "AES header");
+            Assert (Zlib.Extract_ZIP_External_Entry (Image, Entry_Name, Password, Status) = Payload
+                    and then Status = Zlib.Ok, "AE-2 " & Method'Image);
+            Assert (Zlib.Extract_ZIP_External_Entry (Image, Entry_Name, "wrong", Status)'Length = 0
+                    and then Status in Zlib.Invalid_Password | Zlib.Invalid_Checksum, "AE-2 wrong password");
+            Image (Image'First + 59 + Entry_Name'Length) := Image (Image'First + 59 + Entry_Name'Length) xor 1;
+            Assert (Zlib.Extract_ZIP_External_Entry (Image, Entry_Name, Password, Status)'Length = 0
+                    and then Status = Zlib.Invalid_Checksum, "AE-2 ciphertext tampering");
+         end;
+      end loop;
+      declare
+         Empty : constant Zlib.Byte_Array := Zlib.ZIP ([], Entry_Name, Zlib.ZIP_Store, Status, Password);
+      begin
+         Assert (Status = Zlib.Ok and then Empty /= Zlib.ZIP ([], Entry_Name, Zlib.ZIP_Store, Status, Password)
+                 and then Status = Zlib.Ok, "independent AES salts");
+         Assert (Zlib.Extract_ZIP_External_Entry (Empty, Entry_Name, Password, Status)'Length = 0
+                 and then Status = Zlib.Ok, "encrypted empty entry");
+      end;
+   end Test_Writer;
+
    procedure Test_Round_Trip (T : in out AUnit.Test_Cases.Test_Case'Class) is
       pragma Unreferenced (T);
       Payload : constant Zlib.Byte_Array := Sample_Payload;
@@ -444,6 +470,239 @@ package body Zlib_ZIP_AES_Tests is
    --  Exercise the streaming *file* API, which rebuilds a foreign member as a
    --  single-entry image: this proves the 0x9901 extra field survives that
    --  rebuild so the codec bridge can decrypt an AES member read from a file.
+   procedure Test_Shifted (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use Ada.Strings.Unbounded;
+      Path : constant String := "obj/prefix.zip";
+      Source : constant String := "obj/prefix.source";
+      Dest : constant String := "obj/extended.zip";
+      Data : constant Zlib.Byte_Array := [1 .. 98_304 => 7];
+      Stub : constant Zlib.Byte_Array := [77, 90, 1, 2, 3, 4, 5, 6, 7];
+      --  A 64 KiB value puts the ZIP64 record outside the tail window.
+      Extension : constant Zlib.Byte_Array (1 .. 65_542) :=
+        [1 => 254, 2 => 202, 3 .. 4 => 0, 5 => 1, 6 => 0, others => 42];
+      S : Zlib.Status_Code;
+   begin
+      Write_File (Source, Data);
+      for Wide in Boolean loop
+         Zlib.ZIP_Files ([To_Unbounded_String (Source)], Path, [To_Unbounded_String ("a")], S, [Zlib.ZIP_Store],
+                         Force_ZIP64 => Wide);
+         Assert (S = Zlib.Ok, "create archive before inserting prefix");
+         declare
+            Image : Zlib.Byte_Array := Read_File (Path);
+            Cut : constant Natural := Image'Last - 41;
+         begin
+            if Wide then
+               Put32 (Image, Image'Length - 94, Interfaces.Unsigned_32 (44 + Extension'Length));
+               Write_File (Path, Stub & Image (1 .. Cut - 1) & Extension & Image (Cut .. Image'Last));
+            else
+               Write_File (Path, Stub & Image);
+            end if;
+         end;
+         declare
+            View : constant Zlib.Byte_Array := Read_File (Path);
+         begin
+            Assert (Zlib.Extract_ZIP (View, "a", S) = Data and then S = Zlib.Ok, "direct prefixed ZIP image");
+            Assert (Zlib.List_Archive_File_Entries (Path, "", S)'Length = 1 and then S = Zlib.Ok,
+                    "direct prefixed ZIP listing");
+            Zlib.Extract_Archive_File_Entry_To_File (Path, "a", Source, "", S);
+            Assert (S = Zlib.Ok and then Read_File (Source) = Data, "direct prefixed ZIP file " & S'Image);
+         end;
+         if Wide then
+            Zlib.Split_ZIP_File (Path, Dest, 65_536, S);
+            Assert (S = Zlib.Unsupported_Method and then not Ada.Directories.Exists ("obj/extended.z01"),
+                    "oversized ZIP64 end records leave no disks");
+         end if;
+         Zlib.Split_ZIP_File (Path, Dest, 90_000, S);
+         Assert (S = Zlib.Ok, "split prefixed ZIP " & Wide'Image & S'Image);
+         declare
+            Parts : constant Zlib.Text_Array := Zlib.Discover_Archive_Volumes (Dest, S);
+            Last : constant Zlib.Byte_Array := Read_File (Dest);
+         begin
+            Assert (S = Zlib.Ok and then Parts'Length = 2, "discover prefixed disks");
+            Assert (Read_File (To_String (Parts (1))) (5 .. 4 + Stub'Length) = Stub, "preserve prefix");
+            if Wide then
+               Assert (Last (Last'Last - 41 - Extension'Length .. Last'Last - 42) = Extension,
+                       "preserve ZIP64 extension");
+            end if;
+            Zlib.Extract_ZIP_File_Entry_To_File (Parts, "a", Source, S);
+            Assert (S = Zlib.Ok and then Read_File (Source) = Data, "extract shifted member " & S'Image);
+            for Part of Parts loop
+               Ada.Directories.Delete_File (To_String (Part));
+            end loop;
+         end;
+      end loop;
+      Ada.Directories.Delete_File (Path);
+      Ada.Directories.Delete_File (Source);
+   end Test_Shifted;
+
+   procedure Test_Reordered (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use Ada.Strings.Unbounded;
+      Path : constant String := "obj/order.zip";
+      Source : constant String := "obj/order.source";
+      Dest : constant String := "obj/small.zip";
+      Data : constant Zlib.Byte_Array := [1 .. 380 => 3];
+      S : Zlib.Status_Code;
+   begin
+      Write_File (Source, Data);
+      Zlib.ZIP_Files ([1 .. 2 => To_Unbounded_String (Source)], Path,
+                      [To_Unbounded_String ("a"), To_Unbounded_String ("b")], S, [1 .. 2 => Zlib.ZIP_Store]);
+      Assert (S = Zlib.Ok, "create two stored entries");
+      declare
+         Bytes : Zlib.Byte_Array := Read_File (Path);
+         First, Second : Natural := 0;
+      begin
+         for I in Bytes'First .. Bytes'Last - 3 loop
+            if Bytes (I .. I + 3) = [80, 75, 1, 2] then
+               Second := First;
+               First := I;
+            end if;
+         end loop;
+         Bytes (Second .. Bytes'Last - 22) := Bytes (First .. Bytes'Last - 22) & Bytes (Second .. First - 1);
+         Write_File (Path, Bytes);
+      end;
+      Zlib.Split_ZIP_File (Path, Dest, 16, S);
+      Assert (S = Zlib.Unsupported_Method and then not Ada.Directories.Exists ("obj/small.z01"), "tiny cleanup");
+      Zlib.Split_ZIP_File (Path, Dest, 256, S);
+      Assert (S = Zlib.Ok, "small reordered disks " & S'Image);
+      declare
+         Parts : constant Zlib.Text_Array := Zlib.Discover_Archive_Volumes (Dest, S);
+         Discovery : constant Zlib.Status_Code := S;
+         Items : constant Zlib.Archive_Entry_Array := Zlib.List_ZIP_File_Entries (Parts, S);
+      begin
+         Assert (Discovery = Zlib.Ok and then Parts'Length > 1, "discover small disks");
+         Assert (S = Zlib.Ok and then Items'Length = 2 and then To_String (Items (1).Name) = "b", "order");
+         for Item of Items loop
+            Zlib.Extract_ZIP_File_Entry_To_File (Parts, To_String (Item.Name), Source, S);
+            Assert (S = Zlib.Ok and then Read_File (Source) = Data, "reordered entry");
+         end loop;
+         for Part of Parts loop
+            Ada.Directories.Delete_File (To_String (Part));
+         end loop;
+      end;
+      Ada.Directories.Delete_File (Path);
+      Ada.Directories.Delete_File (Source);
+   end Test_Reordered;
+
+   procedure Test_Disks (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use Ada.Strings.Unbounded;
+      use type Zlib.Text_Array;
+      Path : constant String := "obj/disks.zip";
+      Source : constant String := "obj/disks.source";
+      Dest : constant String := "obj/disks";
+      Target : constant String := Dest & "/" & Entry_Name;
+      Parts : constant Zlib.Text_Array :=
+        [To_Unbounded_String (Path & ".001"), To_Unbounded_String (Path & ".002"), To_Unbounded_String (Path & ".003")];
+      Data : constant Zlib.Byte_Array := [1 .. 131_075 => 21];
+      S : Zlib.Status_Code;
+   begin
+      Write_File (Source, Data);
+      Zlib.ZIP_Files ([To_Unbounded_String (Source)], Path, [To_Unbounded_String (Entry_Name)], S,
+                      [Zlib.ZIP_Store], Force_ZIP64 => True, Password => Password);
+      Assert (S = Zlib.Ok, "create forced ZIP64");
+      Zlib.Split_ZIP_File (Path, "obj/created.zip", 65_536, S);
+      Assert (S = Zlib.Ok, "split forced ZIP64 " & S'Image);
+      declare
+         Created : constant Zlib.Text_Array := Zlib.Discover_Archive_Volumes ("obj/created.zip", S);
+      begin
+         Assert (S = Zlib.Ok and then Created'Length = 3, "discover created disks");
+         Zlib.Split_ZIP_File (Path, "obj/created.zip", 65_536, S);
+         Assert (S = Zlib.Output_File_Error, "refuse to overwrite created disks");
+         Zlib.Extract_ZIP_File_Entry_To_File (Created, Entry_Name, "obj/created.out", S, Password);
+         Assert (S = Zlib.Ok and then Read_File ("obj/created.out") = Data, "read split AES ZIP64");
+         Ada.Directories.Delete_File ("obj/created.out");
+         for Part of Created loop
+            Ada.Directories.Delete_File (To_String (Part));
+         end loop;
+      end;
+      declare
+         Image : constant Zlib.Byte_Array := Read_File (Path);
+      begin
+         Write_File (To_String (Parts (1)), Image (1 .. 512));
+         Write_File (To_String (Parts (2)), Image (513 .. Image'Last - 12));
+         Write_File (To_String (Parts (3)), Image (Image'Last - 11 .. Image'Last));
+      end;
+      Assert (Zlib.Discover_Archive_Volumes (Path & ".001", S) = Parts and then S = Zlib.Ok, "discover segments");
+      Assert (Zlib.Discover_Archive_Volumes (Path & ".001", S, 2)'Length = 0
+              and then S = Zlib.Insufficient_Memory, "volume count limit");
+      Assert (Zlib.List_ZIP_File_Entries (Parts, S)'Length = 1 and then S = Zlib.Ok, "segmented ZIP64");
+      Assert (Zlib.List_ZIP_File_Entries (Parts (2 .. 3), S)'Length = 0 and then S /= Zlib.Ok, "missing segment");
+      Ada.Directories.Create_Path (Dest);
+      Zlib.Extract_ZIP_File_To_Directory (Parts, Dest, S, Password, (Max_Input_Bytes => 10, others => <>));
+      Assert (S = Zlib.Insufficient_Memory and then not Ada.Directories.Exists (Target), "combined size");
+      Zlib.Extract_ZIP_File_To_Directory (Parts, Dest, S, Password);
+      Assert (S = Zlib.Ok and then Read_File (Target) = Data, "segmented encrypted payload " & S'Image);
+      for Part of Parts loop
+         Ada.Directories.Delete_File (To_String (Part));
+      end loop;
+      Ada.Directories.Delete_File (Path);
+      Ada.Directories.Delete_File (Source);
+      Ada.Directories.Delete_File (Target);
+      Ada.Directories.Delete_Directory (Dest);
+   end Test_Disks;
+
+   procedure Test_Spool (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use type Zlib.Byte;
+      use type Zlib.ZIP_Method;
+      use type Interfaces.Unsigned_64;
+      Source : constant String := "obj/spool-test.zip";
+      Dest : constant String := "obj/spool-test";
+      Target : constant String := Dest & "/" & Entry_Name;
+      Data : constant Zlib.Byte_Array := [1 .. 131_075 => 42];
+      Status : Zlib.Status_Code;
+   begin
+      Ada.Directories.Create_Path (Dest);
+      declare
+         use Ada.Strings.Unbounded;
+         Paths : constant Zlib.Text_Array := [To_Unbounded_String (Target)];
+         Names : constant Zlib.Text_Array := [To_Unbounded_String (Entry_Name)];
+         Limit : constant Zlib.Archive_Limits := (Max_Temporary_Bytes => 0, others => <>);
+      begin
+         Write_File (Target, [42, 43]);
+         Write_File (Source, [17]);
+         Zlib.ZIP_Files (Paths, Source, Names, Status, [Zlib.ZIP_Store], Limits => Limit);
+         Assert (Status = Zlib.Insufficient_Memory and then Read_File (Source) = [17], "ZIP writer spool limit");
+         Zlib.Seven_Zip_Files (Paths, Source, Names, Zlib.Seven_Zip_Codec_Deflate, Status, Limits => Limit);
+         Assert (Status = Zlib.Insufficient_Memory and then Read_File (Source) = [17], "7z writer spool limit");
+      end;
+      for Method in Zlib.ZIP_Method loop
+         declare
+            --  Store forces multiple full encrypted chunks and a partial tail.
+            Plain : Zlib.Byte_Array renames Data (1 .. (if Method = Zlib.ZIP_Store then Data'Last else 5_000));
+            Image : Zlib.Byte_Array := Zlib.ZIP (Plain, Entry_Name, Method, Status, Password);
+         begin
+            Assert (Status = Zlib.Ok, "encrypted writer");
+            Write_File (Source, Image);
+            Write_File (Target, [1]);
+            Zlib.Extract_Archive_File_To_Directory (Source, Dest, Password, (Max_Temporary_Bytes => 0,
+                                                                            others => <>), Status);
+            Assert (Status = Zlib.Insufficient_Memory and then Read_File (Target) = [1], "ZIP spool limit");
+            Zlib.Extract_Archive_File_To_Directory
+              (Source, Dest, Password, (Max_Memory_Bytes => (if Method = Zlib.ZIP_PPMd then 270 else 48)
+                                         * 1_048_576, others => <>), Status);
+            Assert (Status = Zlib.Ok and then Read_File (Target) = Plain, "ZIP spool " & Method'Image & Status'Image);
+            Image (Image'First + 59 + Entry_Name'Length) := Image (Image'First + 59 + Entry_Name'Length) xor 1;
+            Write_File (Source, Image);
+            Write_File (Target, [2]);
+            Zlib.Extract_Archive_File_Entry_To_File (Source, Entry_Name, Target, Password, Status);
+            Assert (Status = Zlib.Invalid_Checksum and then Read_File (Target) = [2], "tampered spool");
+         end;
+      end loop;
+      Write_File (Source, Zlib.Seven_Zip_Stored (Data, Entry_Name, Status));
+      Assert (Status = Zlib.Ok, "create stored 7z");
+      Zlib.Extract_Archive_File_To_Directory (Source, Dest, "", (Max_Temporary_Bytes => 1, others => <>), Status);
+      Assert (Status = Zlib.Insufficient_Memory and then Read_File (Target) = [2], "7z spool limit");
+      Zlib.Extract_Archive_File_To_Directory (Source, Dest, "", (Max_Temporary_Bytes => Data'Length,
+                                                                others => <>), Status);
+      Assert (Status = Zlib.Ok and then Read_File (Target) = Data, "exact 7z spool budget");
+      Ada.Directories.Delete_File (Source);
+      Ada.Directories.Delete_File (Target);
+      Ada.Directories.Delete_Directory (Dest);
+   end Test_Spool;
+
    procedure Test_File_API_Streaming
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
@@ -488,6 +747,12 @@ package body Zlib_ZIP_AES_Tests is
    is
       use AUnit.Test_Cases.Registration;
    begin
+      Register_Routine (T, Test_Shifted'Access, "split prefixed ZIP and extensible ZIP64");
+      Register_Routine (T, Test_Reordered'Access, "small split ZIP with reversed catalogue");
+      Register_Routine (T, Test_Disks'Access, "encrypted ZIP64 spanning three segments");
+      Register_Routine (T, Test_Spool'Access, "encrypted streaming and temporary file quotas");
+      Register_Routine
+        (T, Test_Writer'Access, "WinZip AE-2 writer and authenticated extraction");
       Register_Routine
         (T, Test_Round_Trip'Access,
          "AES-128/192/256 over Stored and Deflate round-trips byte-exact");

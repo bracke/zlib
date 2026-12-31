@@ -19,7 +19,8 @@ is
 
    function Entry_Names_Valid (Entry_Names : Text_Array) return Boolean
      with SPARK_Mode => Off;
-   --  Return True when every entry name is valid and no name is repeated.
+   --  Check name syntax before consulting the filesystem. Check destination
+   --  collisions once the source metadata identifies directories.
 
    function Output_File_Writable (Output_Path : String) return Boolean
      with SPARK_Mode => Off;

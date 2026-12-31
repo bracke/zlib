@@ -45,7 +45,8 @@ package Zlib.Block_Chooser is
    --  @param Starting_Bit_Index Starting_Bit_Index argument supplied to Dynamic_Bit_Size
    --  @return result produced by Dynamic_Bit_Size
    function Collect_Dynamic
-     (Input : Byte_Array; Level : Compression_Level) return Zlib.LZ77_Matcher.Token_Buffer;
+     (Input : Byte_Array; Level : Compression_Level; Prefix : Natural := 0)
+      return Zlib.LZ77_Matcher.Token_Buffer;
    --  Keep only the winning parse alive for the caller.
 
    function Dynamic_Tokens
@@ -96,7 +97,8 @@ package Zlib.Block_Chooser is
       Dynamic_Tokens     : Zlib.LZ77_Matcher.Token_Array;
       Allow_Dynamic      : Boolean := True;
       Allow_Stored       : Boolean := True;
-      Starting_Bit_Index : Natural := 0)
+      Starting_Bit_Index : Natural := 0;
+      Prefix             : Natural := 0)
       return Candidate_Score;
    --  As Choose with Level, scoring the given dynamic tokens (Dynamic_Tokens of
    --  Input at that level, computed once by the caller) instead of building them.

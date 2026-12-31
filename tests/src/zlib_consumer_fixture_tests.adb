@@ -1,3 +1,5 @@
+with Ada.Unchecked_Deallocation;
+with Interfaces;
 with AUnit.Assertions; use AUnit.Assertions;
 with Zlib;
 with Zlib_Fixture_Data;
@@ -157,6 +159,99 @@ package body Zlib_Consumer_Fixture_Tests is
               and then Status = Zlib.Invalid_Checksum, "empty block checksum is verified");
    end Test_LZ4_Block_Boundaries;
 
+   procedure Test_Alone_Writer (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      use Zlib;
+      use type Interfaces.Unsigned_32, Interfaces.Unsigned_64;
+      type Buffer is access Byte_Array;
+      procedure Free is new Ada.Unchecked_Deallocation (Byte_Array, Buffer);
+      Data : Buffer := new Byte_Array (17 .. 17 + 131_072);
+      Seed : Interfaces.Unsigned_32 := 1;
+      procedure Test (Input : Byte_Array) is
+         Status : Status_Code;
+         Image : constant Byte_Array := LZMA_Alone_Compress (Input, Status);
+         Offset, Written : Natural := 0;
+         Total : Interfaces.Unsigned_64;
+         procedure Read (B : out Byte_Array; N : out Natural) is
+         begin
+            N := Natural'Min (7, Natural'Min (B'Length, Image'Length - Offset));
+            B (B'First .. B'First + N - 1) := Image (Image'First + Offset .. Image'First + Offset + N - 1);
+            Offset := Offset + N;
+         end Read;
+         procedure Consume (B : Byte_Array; Continue : in out Boolean) is
+            pragma Unreferenced (Continue);
+         begin
+            Assert (B = Input (Input'First + Written .. Input'First + Written + B'Length - 1), "callback bytes");
+            Written := Written + B'Length;
+         end Consume;
+      begin
+         Assert (Status = Ok and then Image'Length >= 18, "known-size stream");
+         Assert (Image (Image'First .. Image'First + 4) = [93, 0, 0, 1, 0], "properties and dictionary");
+         Assert (LZMA_Alone (Image, Status, Input'Length) = Input and then Status = Ok, "one-shot round trip");
+         LZMA_Alone_Decompress_Stream (Read'Access, Consume'Access, Input'Length, Total, Status, 65_536);
+         Assert (Status = Ok and then Written = Input'Length and then Total = Input'Length, "fragmented stream");
+         declare
+            Stream : Buffer := new Byte_Array (1 .. 2 * Input'Length + 128);
+            Sent, Used : Natural := 0;
+            procedure Supply (B : out Byte_Array; N : out Natural) is
+            begin
+               N := Natural'Min (17, Natural'Min (B'Length, Input'Length - Sent));
+               if N > 0 then
+                  B (B'First .. B'First + N - 1) := Input (Input'First + Sent .. Input'First + Sent + N - 1);
+               end if;
+               Sent := Sent + N;
+            end Supply;
+            procedure Save (B : Byte_Array) is
+            begin
+               Assert (B'Length > 0, "nonempty callback");
+               Stream (Used + 1 .. Used + B'Length) := B;
+               Used := Used + B'Length;
+            end Save;
+            procedure Invalid (B : out Byte_Array; N : out Natural) is
+            begin
+               B (B'First) := 0;
+               N := B'Length + 1;
+            end Invalid;
+            procedure Refuse (B : Byte_Array) is
+               pragma Unreferenced (B);
+            begin
+               raise Storage_Error;
+            end Refuse;
+         begin
+            LZMA_Alone_Compress_Stream (Supply'Access, Save'Access, Status);
+            Assert (Status = Ok and then Stream (6 .. 13) = [1 .. 8 => 255], "unknown size");
+            Assert (LZMA_Alone (Stream (1 .. Used), Status, Input'Length) = Input and then Status = Ok, "EOS");
+            Used := 0;
+            LZMA_Alone_Compress_Stream (Invalid'Access, Save'Access, Status);
+            Assert (Status = Input_File_Error, "invalid reader count");
+            LZMA_Alone_Compress_Stream (Supply'Access, Refuse'Access, Status);
+            Assert (Status = Insufficient_Memory, "failed consumer");
+            Free (Stream);
+         exception
+            when others =>
+               Free (Stream);
+               raise;
+         end;
+      end Test;
+   begin
+      for B of Data.all loop
+         Seed := Seed * 1_664_525 + 1_013_904_223;
+         B := Byte (Interfaces.Shift_Right (Seed, 24));
+      end loop;
+      Test ([]);
+      Test (Data (17 .. 17));
+      for N in 65_535 .. 65_537 loop
+         Test (Data (17 .. 16 + N));
+      end loop;
+      Data.all := [others => 7];
+      Test (Data.all);
+      Free (Data);
+   exception
+      when others =>
+         Free (Data);
+         raise;
+   end Test_Alone_Writer;
+
    procedure Test_LZMA_Alone_Public_Decoder
      (T : in out AUnit.Test_Cases.Test_Case'Class)
    is
@@ -172,7 +267,7 @@ package body Zlib_Consumer_Fixture_Tests is
       Status : Zlib.Status_Code;
    begin
       declare
-         Decoded : constant Zlib.Byte_Array := Zlib.LZMA_Alone (Frame, Status, 64);
+         Decoded : constant Zlib.Byte_Array := Zlib.LZMA_Alone (Frame, Status, 5);
       begin
          Assert (Status = Zlib.Ok, "LZMA-alone end-marker stream status");
          S.Assert_Bytes_Equal (Decoded, Plain, "LZMA-alone end-marker stream payload");
@@ -201,6 +296,8 @@ package body Zlib_Consumer_Fixture_Tests is
          "public LZ4 decoder validates frames and output limits");
       Registration.Register_Routine
         (T, Test_LZ4_Block_Boundaries'Access, "LZ4 block history, decoded size and empty blocks");
+      Registration.Register_Routine
+        (T, Test_Alone_Writer'Access, "known-size LZMA-alone writer and fragmented decoding");
       Registration.Register_Routine
         (T, Test_LZMA_Alone_Public_Decoder'Access,
          "public LZMA-alone decoder handles end markers and limits");

@@ -1,3 +1,6 @@
+with Zlib.Native_Files;
+with Interfaces.C_Streams;
+with Interfaces;
 --  Support level: private internal implementation.
 --
 --  An output file written under a temporary name beside its target and
@@ -30,7 +33,10 @@ package Zlib.Staged_Output is
    --  One output in progress. Finalization discards an output that was
    --  neither committed nor discarded, so no exit path leaves a temporary.
 
-   procedure Create (Output : in out Staged_File; Target : String);
+   procedure Scratch (Output : in out Staged_File);
+   --  Unnamed temporary storage for a graph without a destination path.
+
+   procedure Create (Output : in out Staged_File; Target : String; Confined : Boolean := False);
    --  Start an output that will become Target. Nothing at Target is touched.
 
    procedure Write (Output : in out Staged_File; Data : Ada.Streams.Stream_Element_Array);
@@ -39,6 +45,19 @@ package Zlib.Staged_Output is
    procedure Write (Output : in out Staged_File; Data : Byte_Array);
    --  Append Data to the output, converted 64 KiB at a time through a fixed
    --  buffer, so no copy of the whole of Data is ever made.
+
+   procedure With_Input
+     (Source : in out Staged_File;
+      Process : not null access procedure (File : in out Ada.Streams.Stream_IO.File_Type));
+   --  Rewind a completed spool for a seek-based decoder.
+
+   procedure Read_Slice
+     (Source : in out Staged_File; Offset, Size : Interfaces.Unsigned_64;
+      Consume : not null access procedure (Data : Byte_Array));
+   --  Read a range of a completed spool. The first call ends its write phase.
+
+   procedure Replay (Source, Target : in out Staged_File);
+   --  Drain an uncommitted member spool into the archive and discard it.
 
    procedure Commit (Output : in out Staged_File);
    --  Close the output and rename it over its target, replacing whatever
@@ -52,7 +71,9 @@ package Zlib.Staged_Output is
 private
 
    type Staged_File is new Ada.Finalization.Limited_Controlled with record
-      File   : Ada.Streams.Stream_IO.File_Type;
+      Parent : Native_Files.Directory_Guard;
+      File   : Ada.Streams.Stream_IO.File_Type;  --  Anonymous scratch only
+      Handle : Interfaces.C_Streams.FILEs := Interfaces.C_Streams.NULL_Stream;
       Target : Ada.Strings.Unbounded.Unbounded_String;
       Temp   : Ada.Strings.Unbounded.Unbounded_String;
       Active : Boolean := False;

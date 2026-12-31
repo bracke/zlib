@@ -15,7 +15,7 @@ package Zlib.Seven_Zip_AES is
    --  7z AES key derivation: iterated SHA-256 over the salt, the UTF-16LE
    --  password, and an 8-byte little-endian counter, for 2**Num_Cycles_Power
    --  rounds. Returns a 32-byte AES-256 key.
-   --  @param Password the archive password (treated as Latin-1 -> UTF-16LE)
+   --  @param Password the archive password (UTF-8 converted to UTF-16LE)
    --  @param Salt the coder salt (may be empty)
    --  @param Num_Cycles_Power log2 of the iteration count
 

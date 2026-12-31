@@ -1,9 +1,15 @@
+with Zlib.Archive_Paths;
+with Zlib.Archive_Unix;
+with Zlib.Archive_Metadata;
+with Zlib.Seven_Zip_External;
+with Zlib.Heap_Bytes;
+with Zlib.Seven_Zip_Streams;
+with Zlib.Seven_Zip_Digests; use Zlib.Seven_Zip_Digests;
+with Ada.Containers.Vectors;
 with Zlib.Heap_Objects;
 with Ada.Strings.Unbounded;
-with Interfaces;
 with Zlib.Seven_Zip_Container;
 with Zlib.Seven_Zip_Header_Reading;
-with Zlib.Seven_Zip_Methods; use Zlib.Seven_Zip_Methods;
 with Zlib.Seven_Zip_Numbers;
 with Zlib.Seven_Zip_Properties;
 
@@ -12,19 +18,21 @@ package body Zlib.Seven_Zip_Listing is
 
    use type Interfaces.Unsigned_64;
 
-   subtype Seven_Zip_LZMA_Props is Byte_Array (1 .. 5);
-
    function List_From_Parts
      (Signature                  : Byte_Array;
       Next_Header                : Byte_Array;
       Password                   : String;
-      Decode_LZMA_Encoded_Header : not null access function
+      Decode_Header : not null access function
         (Input         : Byte_Array;
+         Method        : Seven_Zip_Methods.Seven_Zip_Coder_Method;
          LZMA_Props    : Byte_Array;
          Expected_Size : Natural;
+         Delta_Distance : Positive;
+         PPMd_Order : Natural;
+         PPMd_Memory : Interfaces.Unsigned_32;
          Status        : out Status_Code) return Byte_Array;
       Fetch_Packed               : access function
-        (First : Natural; Last : Natural) return Byte_Array := null;
+        (First, Last : Interfaces.Unsigned_64) return Byte_Array := null;
       Status                     : out Status_Code) return Archive_Entry_Array
    is
       No : constant Archive_Entry_Array (1 .. 0) :=
@@ -41,62 +49,60 @@ package body Zlib.Seven_Zip_Listing is
       --  Decode the next-header bytes into a plain (kHeader 0x01) image.
       function Plain_Header return Byte_Array is
          Base : constant Natural := Signature'First + 32;
-         NHO  : constant Natural :=
-           Natural (Zlib.Seven_Zip_Numbers.U64_At (Signature, Signature'First + 12));
-         NHS  : constant Natural :=
-           Natural (Zlib.Seven_Zip_Numbers.U64_At (Signature, Signature'First + 20));
+         NHO : constant Interfaces.Unsigned_64 := Zlib.Seven_Zip_Numbers.U64_At (Signature, Signature'First + 12);
+         Size : constant Interfaces.Unsigned_64 := Seven_Zip_Numbers.U64_At (Signature, Signature'First + 20);
+         Start : Natural := Next_Header'First;
+         NHS : Natural;
 
-         function Decode_Header_Payload
-           (Input          : Byte_Array;
-            Method         : Seven_Zip_Coder_Method;
-            LZMA_Props     : Byte_Array;
-            Expected_Size  : Natural;
-            Delta_Distance : Positive;
-            PPMd_Order     : Natural;
-            PPMd_Memory    : Interfaces.Unsigned_32;
-            Decode_Status  : out Status_Code) return Byte_Array
-         is
-            pragma Unreferenced (Delta_Distance, PPMd_Order, PPMd_Memory);
-            Props : Seven_Zip_LZMA_Props := [others => 0];
+         function Inline_Header (H : Byte_Array; Available : Interfaces.Unsigned_64) return Byte_Array is
+            P : Natural := H'First + 1;
+            Start_Offset, Length : Interfaces.Unsigned_64;
+            function Fetch (First, Last : Interfaces.Unsigned_64) return Byte_Array is
+            begin
+               if Fetch_Packed /= null then
+                  return Fetch_Packed (First, Last);
+               end if;
+               return Next_Header (Natural (First) .. Natural (Last));
+            end Fetch;
          begin
-            case Method is
-               when Seven_Zip_Copy =>
-                  Decode_Status := Ok;
-                  return Input;
-
-               when Seven_Zip_LZMA_Method =>
-                  if LZMA_Props'Length /= Props'Length then
-                     Decode_Status := Unsupported_Method;
-                     return No_Bytes;
-                  end if;
-
-                  for Offset in 0 .. Props'Length - 1 loop
-                     Props (Props'First + Offset) :=
-                       LZMA_Props (LZMA_Props'First + Offset);
-                  end loop;
-
-                  return Decode_LZMA_Encoded_Header
-                    (Input, Props, Expected_Size, Decode_Status);
-
-               when others =>
-                  Decode_Status := Unsupported_Method;
+            if P <= H'Last and then H (P) = 2 then
+               P := P + 1;
+               if not Seven_Zip_Container.Skip_Properties (H, P, H'Last) then
                   return No_Bytes;
-            end case;
-         end Decode_Header_Payload;
+               end if;
+            end if;
+            if P <= H'Last and then H (P) = 3 then
+               return Seven_Zip_External.Expand
+                 (H (P .. H'Last), Interfaces.Unsigned_64 (Base), Available, Password,
+                  Fetch'Access, Start_Offset, Length, Header_Failure);
+            end if;
+            return H;
+         end Inline_Header;
+
       begin
-         if NHS = 0
-           or else Base + NHO < Next_Header'First
-           or else Base + NHO + NHS - 1 > Next_Header'Last
+         if Fetch_Packed = null then
+            if NHO > Interfaces.Unsigned_64 (Natural'Last - Base) then
+               return No_Bytes;
+            end if;
+            Start := Base + Natural (NHO);
+         end if;
+         if Start not in Next_Header'Range
+           or else Size > Interfaces.Unsigned_64 (Next_Header'Last - Start + 1)
          then
+            Header_Failure := Unexpected_End_Of_Input;
             return No_Bytes;
          end if;
+         NHS := Natural (Size);
 
          declare
             H : constant Byte_Array :=
-              Next_Header (Base + NHO .. Base + NHO + NHS - 1);
+              Next_Header (Start .. Start + NHS - 1);
          begin
-            if H (H'First) = 16#01# then
-               return H;
+            Header_Failure := Seven_Zip_Container.Validate_Next (Signature, H);
+            if Header_Failure /= Ok then
+               return No_Bytes;
+            elsif H (H'First) = 16#01# then
+               return Inline_Header (H, NHO);
             elsif H (H'First) /= 16#17# then
                return No_Bytes;
             end if;
@@ -105,16 +111,16 @@ package body Zlib.Seven_Zip_Listing is
          declare
             Info : constant Zlib.Seven_Zip_Container.Start_Header_Info :=
               (Payload_First => Base,
-               Header_First  => Base + NHO,
-               Header_Last   => Base + NHO + NHS - 1,
+               Header_First  => Start,
+               Header_Last   => Start + NHS - 1,
                Payload_Count => NHO,
                Header_Count  => NHS,
                Header_CRC    => 0);
             Header_Status : Status_Code := Ok;
-            Pack_Pos      : Natural := 0;
+            Pack_Pos      : Interfaces.Unsigned_64 := 0;
             Header        : constant Byte_Array :=
               Zlib.Seven_Zip_Header_Reading.Decode_Encoded_Header
-                (Next_Header, Password, Info, Decode_Header_Payload'Access,
+                (Next_Header, Password, Info, Decode_Header,
                  Fetch_Packed => Fetch_Packed,
                  Pack_Pos => Pack_Pos, Status => Header_Status);
          begin
@@ -122,24 +128,29 @@ package body Zlib.Seven_Zip_Listing is
               or else Header'Length = 0
               or else Header (Header'First) /= 16#01#
             then
-               if Header_Status in Password_Required | Invalid_Password then
+               if Header_Status /= Ok then
                   Header_Failure := Header_Status;
                end if;
                return No_Bytes;
             end if;
 
-            return Header;
+            return Inline_Header (Header, Pack_Pos);
          end;
       end Plain_Header;
 
-      Header : constant Byte_Array := Plain_Header;
+      Validation : constant Status_Code := Seven_Zip_Container.Validate_Start (Signature);
+      Empty_Header : constant Boolean := Validation = Ok
+        and then Seven_Zip_Numbers.U64_At (Signature, Signature'First + 20) = 0;
+      Header : constant Byte_Array := (if Validation = Ok and then not Empty_Header then Plain_Header else No_Bytes);
    begin
       Status := Unsupported_Method;
-      if Signature'Length < 32
-        or else Signature (Signature'First) /= 16#37#
-        or else Signature (Signature'First + 1) /= 16#7A#
-      then
-         Status := Invalid_Header;
+      if Validation /= Ok then
+         Status := Validation;
+         return No;
+      end if;
+      if Empty_Header then
+         Status := (if Seven_Zip_Numbers.U64_At (Signature, Signature'First + 12) = 0
+                    then Seven_Zip_Container.Validate_Next (Signature, []) else Invalid_Header);
          return No;
       end if;
       if Header'Length = 0 or else Header (Header'First) /= 16#01# then
@@ -151,25 +162,27 @@ package body Zlib.Seven_Zip_Listing is
       declare
          P : Natural := Header'First + 1;
 
-         Max_Sub, Max_Fold : constant Natural := 4096;
-         type Sub_Size_Array is array (1 .. Max_Sub) of Interfaces.Unsigned_64;
-         type Sub_CRC_Array is array (1 .. Max_Sub) of Interfaces.Unsigned_32;
-         type Folder_Size_Array is array (1 .. Max_Fold) of Interfaces.Unsigned_64;
-         type Tables_Record is record
-            Sub_Size : Sub_Size_Array :=
-              [others => 0];
-            Sub_CRC : Sub_CRC_Array :=
-              [others => 0];
-            Folder_Size : Folder_Size_Array :=
-              [others => 0];
-         end record;
-         package Tables_Storage is new Heap_Objects (Tables_Record);
-         Tables : Tables_Storage.Holder;
-         Sub_Size : Sub_Size_Array renames Tables.Data.Sub_Size;
-         Sub_CRC : Sub_CRC_Array renames Tables.Data.Sub_CRC;
-         Folder_Size : Folder_Size_Array renames Tables.Data.Folder_Size;
+         package Sizes is new Ada.Containers.Vectors (Positive, Interfaces.Unsigned_64, Interfaces."=");
+         package Counts is new Ada.Containers.Vectors (Positive, Natural);
+         Sub_Size, Folder_Size : Sizes.Vector;
+         Sub_CRC, Folder_CRC : Checks.Vector;
          Sub_Count : Natural := 0;
+         Packs_Left : Natural := 0;
          Num_Folders : Natural := 0;
+
+         function Size_Of (F : Positive) return Interfaces.Unsigned_64 is (Folder_Size.Element (F));
+         function CRC_Of (F : Positive) return Digest is
+           (if F <= Folder_CRC.Last_Index then Folder_CRC.Element (F) else (False, 0));
+         procedure Save_Size (Index, Folder : Positive; Size : Interfaces.Unsigned_64) is
+            pragma Unreferenced (Index, Folder);
+         begin
+            Sub_Size.Append (Size);
+         end Save_Size;
+         procedure Save_CRC (Index : Positive; Value : Digest) is
+            pragma Unreferenced (Index);
+         begin
+            Sub_CRC.Append (Value);
+         end Save_CRC;
 
          procedure Skip_Number is
             Dummy : Interfaces.Unsigned_64 := 0;
@@ -190,232 +203,130 @@ package body Zlib.Seven_Zip_Listing is
             return R;
          end Num;
       begin
-         if P <= Header'Last and then Header (P) = 16#04# then
+         if P <= Header'Last and then Header (P) = 2 then
             P := P + 1;
-            if P <= Header'Last and then Header (P) = 16#06# then
-               P := P + 1;
-               Skip_Number;
-               declare
-                  NP : constant Natural := Natural (Num);
-               begin
-                  loop
-                     exit when P > Header'Last or else Header (P) = 0;
-                     if Header (P) = 16#09# then
-                        P := P + 1;
-                        for K in 1 .. NP loop
-                           Skip_Number;
-                        end loop;
-                     elsif Header (P) = 16#0A# then
-                        P := P + 1;
-                        declare
-                           All_Def : constant Byte := Header (P);
-                        begin
-                           P := P + 1;
-                           for K in 1 .. NP loop
-                              if All_Def /= 0 then
-                                 P := P + 4;
-                              end if;
-                           end loop;
-                        end;
-                     else
-                        exit;
-                     end if;
-                  end loop;
-               end;
-               if P <= Header'Last and then Header (P) = 0 then
-                  P := P + 1;
-               end if;
+            if not Seven_Zip_Container.Skip_Properties (Header, P, Header'Last) then
+               raise Constraint_Error;
             end if;
-
-            if P <= Header'Last and then Header (P) = 16#07# then
-               P := P + 1;
-               if P <= Header'Last and then Header (P) = 16#0B# then
-                  P := P + 1;
-                  Num_Folders := Natural (Num);
-                  declare
-                     External : constant Byte := Header (P);
-                  begin
-                     P := P + 1;
-                     if External /= 0 then
-                        Status := Unsupported_Method;
-                        return No;
-                     end if;
-                  end;
-                  declare
-                     Out_Per : array (1 .. Max_Fold) of Natural :=
-                       [others => 1];
-                  begin
-                     for F in 1 .. Num_Folders loop
-                        declare
-                           NC : constant Natural := Natural (Num);
-                           Tot_In, Tot_Out : Natural := 0;
-                        begin
-                           for C in 1 .. NC loop
-                              declare
-                                 Flag : constant Byte := Header (P);
-                                 ID_Sz : constant Natural :=
-                                   Natural (Flag and 16#0F#);
-                              begin
-                                 P := P + 1 + ID_Sz;
-                                 if (Flag and 16#10#) /= 0 then
-                                    Tot_In := Tot_In + Natural (Num);
-                                    Tot_Out := Tot_Out + Natural (Num);
-                                 else
-                                    Tot_In := Tot_In + 1;
-                                    Tot_Out := Tot_Out + 1;
-                                 end if;
-                                 if (Flag and 16#20#) /= 0 then
-                                    declare
-                                       PS : constant Natural := Natural (Num);
-                                    begin
-                                       P := P + PS;
-                                    end;
-                                 end if;
-                              end;
-                           end loop;
-                           if F <= Max_Fold then
-                              Out_Per (F) := Tot_Out;
-                           end if;
-                           for K in 1 .. Tot_Out - 1 loop
-                              Skip_Number;
-                              Skip_Number;
-                           end loop;
-                           declare
-                              NPacked : constant Natural :=
-                                Tot_In - (Tot_Out - 1);
-                           begin
-                              if NPacked > 1 then
-                                 for K in 1 .. NPacked loop
-                                    Skip_Number;
-                                 end loop;
-                              end if;
-                           end;
-                        end;
-                     end loop;
-                     if not Zlib.Seven_Zip_Container.Expect_Byte
-                       (Header, P, Header'Last, 16#0C#)
-                     then
-                        Status := Unsupported_Method;
-                        return No;
-                     end if;
-                     for F in 1 .. Num_Folders loop
-                        declare
-                           Last_Size : Interfaces.Unsigned_64 := 0;
-                        begin
-                           for K in 1 .. Out_Per (F) loop
-                              Last_Size := Num;
-                           end loop;
-                           if F <= Max_Fold then
-                              Folder_Size (F) := Last_Size;
-                           end if;
-                        end;
-                     end loop;
-                  end;
-                  if P <= Header'Last and then Header (P) = 16#0A# then
-                     P := P + 1;
-                     declare
-                        All_Def : constant Byte := Header (P);
-                     begin
-                        P := P + 1;
-                        for F in 1 .. Num_Folders loop
-                           if All_Def /= 0 then
-                              pragma Unreferenced (F);
-                              P := P + 4;
-                           end if;
-                        end loop;
-                     end;
-                  end if;
-                  if P <= Header'Last and then Header (P) = 0 then
-                     P := P + 1;
-                  end if;
-               end if;
-            end if;
-
+         end if;
+         if P <= Header'Last and then Header (P) = 16#04# then
             declare
-               Streams_Per : array (1 .. Max_Fold) of Natural :=
-                 [others => 1];
+               Layout : Seven_Zip_Streams.Layout;
+               Pack_CRC : Checks.Vector;
             begin
-               if P <= Header'Last and then Header (P) = 16#08# then
-                  P := P + 1;
-                  if P <= Header'Last and then Header (P) = 16#0D# then
-                     P := P + 1;
-                     for F in 1 .. Num_Folders loop
-                        Streams_Per (F) := Natural (Num);
-                     end loop;
-                  end if;
-                  if P <= Header'Last and then Header (P) = 16#09# then
-                     P := P + 1;
-                     for F in 1 .. Num_Folders loop
+               if not Seven_Zip_Streams.Read_Layout (Header, P, Layout, CRCs => Pack_CRC) then
+                  raise Constraint_Error;
+               end if;
+               Packs_Left := Layout.Streams;
+               Num_Folders := Layout.Folders;
+            end;
+            declare
+               Out_Per, Terminal : Counts.Vector;
+            begin
+               for F in 1 .. Num_Folders loop
+                  declare
+                     NC : constant Natural := Natural (Num);
+                     Tot_In, Tot_Out : Natural := 0;
+                  begin
+                     for C in 1 .. NC loop
                         declare
-                           Sum : Interfaces.Unsigned_64 := 0;
+                           Item : Seven_Zip_Streams.Coder;
                         begin
-                           for K in 1 .. Streams_Per (F) - 1 loop
+                           if not Seven_Zip_Streams.Read_Coder (Header, P, Item) then
+                              raise Constraint_Error;
+                           end if;
+                           Tot_In := Tot_In + Natural (Item.Inputs);
+                           Tot_Out := Tot_Out + Natural (Item.Outputs);
+                           if Item.Properties then
                               declare
-                                 S : constant Interfaces.Unsigned_64 := Num;
+                                 PS : constant Natural := Natural (Num);
                               begin
-                                 Sum := Sum + S;
-                                 Sub_Count := Sub_Count + 1;
-                                 if Sub_Count <= Max_Sub then
-                                    Sub_Size (Sub_Count) := S;
-                                 end if;
+                                 P := P + PS;
                               end;
-                           end loop;
-                           Sub_Count := Sub_Count + 1;
-                           if Sub_Count <= Max_Sub then
-                              Sub_Size (Sub_Count) :=
-                                (if Folder_Size (F) >= Sum
-                                 then Folder_Size (F) - Sum else 0);
                            end if;
                         end;
                      end loop;
-                  else
-                     for F in 1 .. Num_Folders loop
-                        for K in 1 .. Streams_Per (F) loop
-                           Sub_Count := Sub_Count + 1;
-                           if Sub_Count <= Max_Sub and then K = 1 then
-                              Sub_Size (Sub_Count) := Folder_Size (F);
-                           end if;
-                        end loop;
-                     end loop;
-                  end if;
-                  if P <= Header'Last and then Header (P) = 16#0A# then
-                     P := P + 1;
+                     Out_Per.Append (Tot_Out);
+                     --  The folder size belongs to the one unbound output,
+                     --  which need not be the last descriptor.
+                     if Tot_Out = 0 or else Tot_Out > Header'Length then
+                        raise Constraint_Error;
+                     end if;
                      declare
-                        All_Def : constant Byte := Header (P);
+                        Bound : constant Heap_Bytes.Holder := Heap_Bytes.Filled (0, Tot_Out - 1, 0);
                      begin
-                        P := P + 1;
-                        for I in 1 .. Sub_Count loop
-                           if All_Def /= 0 then
-                              if Zlib.Seven_Zip_Container.Has_Bytes (P, Header'Last, 4) then
-                                 Sub_CRC (I) :=
-                                   Zlib.Seven_Zip_Numbers.U32_At (Header, P);
-                                 P := P + 4;
+                        for K in 1 .. Tot_Out - 1 loop
+                           Skip_Number;
+                           declare
+                              J : constant Natural := Natural (Num);
+                           begin
+                              if Bound.Data (J) /= 0 then
+                                 raise Constraint_Error;
                               end if;
+                              Bound.Data (J) := 1;
+                           end;
+                        end loop;
+                        for J in Bound.Data'Range loop
+                           if Bound.Data (J) = 0 then
+                              Terminal.Append (J + 1);
+                              exit;
                            end if;
                         end loop;
                      end;
-                  end if;
-                  while P <= Header'Last and then Header (P) /= 0 loop
-                     P := P + 1;
-                  end loop;
-                  if P <= Header'Last then
-                     P := P + 1;
-                  end if;
-               else
-                  for F in 1 .. Num_Folders loop
-                     Sub_Count := Sub_Count + 1;
-                     if Sub_Count <= Max_Sub then
-                        Sub_Size (Sub_Count) := Folder_Size (F);
-                     end if;
-                  end loop;
+                     declare
+                        NPacked : constant Natural :=
+                          Tot_In - (Tot_Out - 1);
+                     begin
+                        if NPacked = 0 or else NPacked > Packs_Left then
+                           raise Constraint_Error;
+                        end if;
+                        Packs_Left := Packs_Left - NPacked;
+                        if NPacked > 1 then
+                           for K in 1 .. NPacked loop
+                              Skip_Number;
+                           end loop;
+                        end if;
+                     end;
+                  end;
+               end loop;
+               if not Zlib.Seven_Zip_Container.Expect_Byte
+                 (Header, P, Header'Last, 16#0C#)
+               then
+                  Status := Unsupported_Method;
+                  return No;
                end if;
+               for F in 1 .. Num_Folders loop
+                  declare
+                     Last_Size : Interfaces.Unsigned_64 := 0;
+                  begin
+                     for K in 1 .. Out_Per (F) loop
+                        if K = Terminal (F) then
+                           Last_Size := Num;
+                        else
+                           Skip_Number;
+                        end if;
+                     end loop;
+                     Folder_Size.Append (Last_Size);
+                  end;
+               end loop;
             end;
+            if not Seven_Zip_Streams.End_Section (Header, P, Num_Folders, Folder_CRC) then
+               raise Constraint_Error;
+            end if;
 
-            if P <= Header'Last and then Header (P) = 0 then
-               P := P + 1;
+            if Packs_Left /= 0 or else not Seven_Zip_Streams.Parse_Substreams
+              (Header, P, Num_Folders, Size_Of'Access, CRC_Of'Access, Save_Size'Access, Save_CRC'Access, Sub_Count)
+            then
+               raise Constraint_Error;
             end if;
          end if;
 
+         if Sub_Count = 0 and then
+           (Header (P .. Header'Last) = [0] or else Header (P .. Header'Last) = [5, 0, 0, 0])
+         then
+            Status := Ok;
+            return No;
+         end if;
          if P > Header'Last or else Header (P) /= 16#05# then
             Status := Unsupported_Method;
             return No;
@@ -425,7 +336,7 @@ package body Zlib.Seven_Zip_Listing is
             function Checked_Count return Positive is
                Count : constant Natural := Natural (Num);
             begin
-               if Count not in 1 .. Max_Sub then
+               if Count not in 1 .. Header'Length then
                   raise Constraint_Error;
                end if;
                return Count;
@@ -440,6 +351,8 @@ package body Zlib.Seven_Zip_Listing is
                  [others => True];
                Is_Dir : Is_Dir_Array :=
                  [others => False];
+               Extra : Names_Array;
+               Info : Seven_Zip_Properties.Entry_Metadata_Array (1 .. File_Count);
                Names : Names_Array := [others => US.Null_Unbounded_String];
             end record;
             package Files_Storage is new Heap_Objects (Files_Record);
@@ -447,7 +360,8 @@ package body Zlib.Seven_Zip_Listing is
             Has_Stream : Has_Stream_Array renames Files.Data.Has_Stream;
             Is_Dir : Is_Dir_Array renames Files.Data.Is_Dir;
             Names : Names_Array renames Files.Data.Names;
-            Empty_Seen : Natural := 0;
+            Empty_Seen, Empty_Count : Natural := 0;
+            Seen_Empty, Seen_Files, Seen_Names : Boolean := False;
          begin
             loop
                exit when P > Header'Last or else Header (P) = 0;
@@ -473,15 +387,26 @@ package body Zlib.Seven_Zip_Listing is
                      end if;
                      case Prop_Id is
                         when 16#0E# =>
+                           if Seen_Empty or else Prop_Size /= Interfaces.Unsigned_64 ((File_Count + 7) / 8) then
+                              raise Constraint_Error;
+                           end if;
+                           Seen_Empty := True;
                            for I in 1 .. File_Count loop
                               if Zlib.Seven_Zip_Properties.Bit_Is_Set
                                 (Header, Prop_First, I)
                               then
+                                 Empty_Count := Empty_Count + 1;
                                  Has_Stream (I) := False;
                                  Is_Dir (I) := True;
                               end if;
                            end loop;
                         when 16#0F# =>
+                           if not Seen_Empty or else Seen_Files
+                             or else Prop_Size /= Interfaces.Unsigned_64 ((Empty_Count + 7) / 8)
+                           then
+                              raise Constraint_Error;
+                           end if;
+                           Seen_Files := True;
                            Empty_Seen := 0;
                            for I in 1 .. File_Count loop
                               if not Has_Stream (I) then
@@ -493,32 +418,56 @@ package body Zlib.Seven_Zip_Listing is
                                  end if;
                               end if;
                            end loop;
+                        when Archive_Unix.Seven_Tag =>
+                           if Prop_Size >= 4 and then Header (Prop_First .. Prop_First + 3) = [65, 90, 80, 49] then
+                              declare
+                                 Q : Natural := Prop_First + 4;
+                              begin
+                                 for I in 1 .. File_Count loop
+                                    if Q + 1 > Prop_Last then
+                                       raise Constraint_Error;
+                                    end if;
+                                    declare
+                                       Count : constant Natural :=
+                                         Natural (Header (Q)) + 256 * Natural (Header (Q + 1));
+                                    begin
+                                       Q := Q + 2;
+                                       if Q + Count - 1 > Prop_Last then
+                                          raise Constraint_Error;
+                                       end if;
+                                       Archive_Unix.Append (Files.Data.Extra (I), Header (Q .. Q + Count - 1));
+                                       Q := Q + Count;
+                                    end;
+                                 end loop;
+                                 if Q /= Prop_Last + 1 then
+                                    raise Constraint_Error;
+                                 end if;
+                              end;
+                           end if;
+                        when 16#14# | 16#15# =>
+                           if not Seven_Zip_Properties.Read_Metadata
+                             (Header, Prop_First, Natural (Prop_Size), File_Count, Prop_Id = 16#14#, Files.Data.Info)
+                           then
+                              raise Constraint_Error;
+                           end if;
                         when 16#11# =>
+                           if Seen_Names then
+                              raise Constraint_Error;
+                           end if;
+                           Seen_Names := True;
                            declare
                               NP : Natural := Prop_First + 1;
-                              FI : Natural := 1;
                            begin
-                              while NP + 1 <= Prop_Last and then FI <= File_Count loop
-                                 declare
-                                    S : US.Unbounded_String :=
-                                      US.Null_Unbounded_String;
-                                 begin
-                                    while NP + 1 <= Prop_Last
-                                      and then not (Header (NP) = 0
-                                                    and then Header (NP + 1) = 0)
-                                    loop
-                                       US.Append
-                                         (S,
-                                          Character'Val
-                                            (Natural (Header (NP)) +
-                                             Natural (Header (NP + 1)) * 256));
-                                       NP := NP + 2;
-                                    end loop;
-                                    Names (FI) := S;
-                                    NP := NP + 2;
-                                    FI := FI + 1;
-                                 end;
+                              if Prop_Size = 0 or else Header (Prop_First) /= 0 then
+                                 raise Constraint_Error;
+                              end if;
+                              for FI in Names'Range loop
+                                 Names (FI) := US.To_Unbounded_String
+                                   (Seven_Zip_Properties.Read_Name (Header, NP, Prop_Last));
                               end loop;
+                              if NP /= Prop_Last + 1 then
+                                 raise Constraint_Error;
+                              end if;
                            end;
                         when others =>
                            null;
@@ -528,6 +477,12 @@ package body Zlib.Seven_Zip_Listing is
                end;
             end loop;
 
+            if File_Count - Empty_Count /= Sub_Count or else not Seen_Names
+              or else P /= Header'Last - 1 or else Header (P .. Header'Last) /= [0, 0]
+            then
+               Status := Invalid_Header;
+               return No;
+            end if;
             return Result : Archive_Entry_Array (1 .. File_Count) do
                declare
                   Sub_Idx : Natural := 0;
@@ -541,8 +496,13 @@ package body Zlib.Seven_Zip_Listing is
                            Sub_Idx := Sub_Idx + 1;
                            if Sub_Idx <= Sub_Count then
                               USz := Sub_Size (Sub_Idx);
-                              Crc := Sub_CRC (Sub_Idx);
+                              if Sub_Idx <= Sub_CRC.Last_Index then
+                                 Crc := Sub_CRC (Sub_Idx).Value;
+                              end if;
                            end if;
+                        end if;
+                        if not Archive_Paths.Matches_Kind (US.To_String (Names (I)), Is_Dir (I)) then
+                           raise Constraint_Error;
                         end if;
                         Result (I) :=
                           (Name              => Names (I),
@@ -551,7 +511,13 @@ package body Zlib.Seven_Zip_Listing is
                            Uncompressed_Size => USz,
                            Compressed_Size   => 0,
                            CRC_32            => Crc,
-                           Metadata          => <>);
+                           Metadata          => Archive_Metadata.Seven (Files.Data.Info (I)));
+                        if US.Length (Files.Data.Extra (I)) > 0 then
+                           if US.Length (Result (I).Metadata) > 0 then
+                              US.Append (Result (I).Metadata, ";");
+                           end if;
+                           US.Append (Result (I).Metadata, Files.Data.Extra (I));
+                        end if;
                      end;
                   end loop;
                   Status := Ok;
@@ -572,17 +538,25 @@ package body Zlib.Seven_Zip_Listing is
    function List
      (Archive_Image              : Byte_Array;
       Password                   : String;
-      Decode_LZMA_Encoded_Header : not null access function
+      Decode_Header : not null access function
         (Input         : Byte_Array;
+         Method        : Seven_Zip_Methods.Seven_Zip_Coder_Method;
          LZMA_Props    : Byte_Array;
          Expected_Size : Natural;
+         Delta_Distance : Positive;
+         PPMd_Order : Natural;
+         PPMd_Memory : Interfaces.Unsigned_32;
          Status        : out Status_Code) return Byte_Array;
       Status                     : out Status_Code) return Archive_Entry_Array
    is
+      First : Natural := Archive_Image'First;
       No : constant Archive_Entry_Array (1 .. 0) :=
         [others => (others => <>)];
    begin
-      if Archive_Image'Length < 32 then
+      if Archive_Image'Length < 32
+        or else (not Seven_Zip_Container.Has_Archive_Signature (Archive_Image)
+                 and then not Seven_Zip_Container.Find_Signature (Archive_Image, First))
+      then
          Status := Invalid_Header;
          return No;
       end if;
@@ -591,10 +565,10 @@ package body Zlib.Seven_Zip_Listing is
       --  shared walk sees exactly the indices it would have seen before.
       return List_From_Parts
         (Signature                  =>
-           Archive_Image (Archive_Image'First .. Archive_Image'First + 31),
+           Archive_Image (First .. First + 31),
          Next_Header                => Archive_Image,
          Password                   => Password,
-         Decode_LZMA_Encoded_Header => Decode_LZMA_Encoded_Header,
+         Decode_Header => Decode_Header,
          Fetch_Packed               => null,
          Status                     => Status);
    end List;

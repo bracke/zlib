@@ -1,4 +1,48 @@
-# Review of the 52 dynamic frames
+# Dynamic frames
+
+The [current survey](STACK_USAGE.md#compiler-survey) has 82 dynamic
+frames without a compiler bound. The optimized-site check located 36
+allocation expressions in records with no named dynamic objects.
+The 7z entry reader has a 3,312-byte reported frame plus a salt
+array limited to 16 bytes. The shared layout and coder readers each use
+80 static bytes. The section terminator uses 64 static bytes and the substream reader uses 1,136. The
+LZMA-alone writer uses 208 static bytes. Its dictionary and probability
+tables are heap-owned. Frame sizes exclude callees.
+
+The XZ callback decoder has a 4,896-byte frame plus up to 16 job
+descriptors. Compressed and decoded payloads are heap-owned. Its workers
+decode one block with the serial path and cannot launch another batch.
+The index scanner has an 8,592-byte static frame including its 8 KiB page.
+The indexed read and encoder loop frames are bounded at 816 and 1,200 bytes.
+The outer encoder uses 544 static bytes. The arena codec uses 608 static bytes.
+The push loop uses 240 static bytes with queued jobs in the heap-owned session.
+Trailer comparison uses a fixed 4 KiB page in the bounded 4,304-byte decoder frame.
+The verified range visitor has a 1,008-byte frame plus at most 16 jobs.
+Each job holds a pointer to its verified output.
+The caller-buffer verifier has an 8,752-byte bounded frame, including an
+8 KiB input page. Checkpoint creation uses a bounded 17,872-byte frame
+and a 4,224-byte save helper. Saved reads use a bounded 4,992-byte frame
+and an 8,416-byte source fingerprint helper. Both keep snapshot and
+decoder arenas on the heap.
+
+On Linux x86-64, GNAT 15.2 reports 1,104 static bytes for the open-file identity
+check and 16 static bytes for the ZIP directory tail predicate. The POSIX check
+uses `Join_Strings` for the NUL-terminated destination path. The path length
+does not increase its task-stack frame.
+
+Six records from the earlier review appeared with
+the callback codecs and parallel archive writers.
+
+| Routine | Source-level bound |
+| --- | --- |
+| `XZ_Decompress_Stream` | Header up to 1,020 bytes, check up to 32 bytes and an eight-byte legacy header expression |
+| `Stream_Encoders.Encode` | LZ4 descriptor of two or ten bytes |
+| `Parallel_Jobs.Run` | Up to 16 task objects and 16 results, with worker stacks separate |
+| `Write_ZIP_Members` | At most 16 job records with staged payload files |
+| `Write_Folders` | At most 16 staged file handles per batch |
+| `Deflate_Raw_Stream` | At most 16 jobs with heap-owned input, preceding history and result |
+
+## Earlier review of 52 dynamic frames
 
 These are the 52 GNAT 15 Linux release frames originally marked `dynamic`
 without a bound. The numbers identify individual reported functions, including
@@ -19,17 +63,18 @@ now use one byte per element, reducing their combined upper limit from
 
 ## Recover the inlined allocations
 
+Build the standalone audit and release tools from the repository root with
+`alr exec -- gprbuild -P tools/drivers/drivers.gpr`.
+
 Run the following separately from the [stack probe](STACK_USAGE.md).
-The script joins the call graph to the optimized code by compiler symbol.
+The driver joins the call graph to the optimized code by compiler symbol.
 It fails if a frame marked dynamic with zero objects has no matching
 allocation. Check the source expressions when the output changes.
 
 ```sh
-alr exec -- sh -c '
-  alr build --release -- --subdirs=stack_sites -j3 -cargs:Ada \
+alr build --release -- --subdirs=stack_sites -j3 -cargs:Ada \
     -fstack-usage -fcallgraph-info=su,da -fdump-tree-optimized-lineno
-'
-sh tools/stack_audit/sites.sh
+./tools/bin/audit_driver sites
 ```
 
 For the other frames, inspect the object lists with
@@ -48,7 +93,7 @@ the insertion count. Recheck these rows if adding bulk repeated-item inserts.
 | 6 | Brotli decoder · Decode | Modes, Literal_Map and Distance_Map hold up to 256, 16,384 and 1,024 bytes. |
 | 7 | bzip2 decoder · Run | Lengths covers at most 256 data symbols plus two. |
 | 8 | bzip2 encoder · Encode_Block | Both Source and Result pairs use the 258-symbol limit. |
-| 9 | bzip2 encoder · Encode | Repeat uses Max_Run of 255 bytes. |
+| 9 | bzip2 encoder · Write_Blocks | Repeat uses Max_Run of 255 bytes. |
 | 10 | bzip2 lengths · Make_Code_Lengths | Heap, Weight and Parent scale with the bounded codec alphabets. |
 | 11 | CAB reader · Read_File_Record | Text follows the validated name, at most 4,096 bytes. |
 | 12 | CPIO reader · Insert | Member vector appends one record per entry. |
@@ -90,7 +135,7 @@ the insertion count. Recheck these rows if adding bulk repeated-item inserts.
 | 48 | Zstd frames · Encode_Frames | Jobs follows the worker limit of 16. |
 | 49 | Zstd Huffman · Read_Table | Stream is a slice of the compressed weight section of at most 127 bytes. |
 | 50 | Zstd Huffman · Build_Encode | Compact, Lengths and Symbols use at most 256 byte values. |
-| 51 | Zlib · Finish_Decoded_Payload.Isra | Inlined Coders follows the eight-coder limit. |
+| 51 | Zlib · Finish_Decoded_Payload.Isra | Per-folder coder tables use heap storage sized from the header. |
 | 52 | Zlib · Extract_Seven_Zip_Entry | Graph_Methods and Coders use up to eight entries. Salt uses up to 16 bytes. |
 
 Rows 15–20 are repository fuzz helpers. Alphabet and vector limits refer to

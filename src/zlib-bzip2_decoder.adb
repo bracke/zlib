@@ -2,8 +2,6 @@ with Zlib.Heap_Objects;
 with Ada.Containers.Vectors;
 with Ada.Unchecked_Deallocation;
 
-with Interfaces;
-
 with Zlib.BZip2_Bits;
 with Zlib.BZip2_CRC;
 with Zlib.BZip2_Huffman;
@@ -12,6 +10,8 @@ with Zlib.Heap_Bytes;
 package body Zlib.BZip2_Decoder is
 
    use type Interfaces.Unsigned_32;
+   subtype Wide is Interfaces.Unsigned_64;
+   use type Wide;
 
    package Byte_Vectors is new Ada.Containers.Vectors
      (Index_Type   => Natural,
@@ -49,7 +49,9 @@ package body Zlib.BZip2_Decoder is
       Payload   : Byte_Array;
       Max_Block : Positive;
       Block_CRC : out Interfaces.Unsigned_32;
-      Output    : in out Byte_Vectors.Vector;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Remaining : in out Wide;
+      Continue : in out Boolean;
       Status    : out Status_Code);
 
    procedure Decode_Block
@@ -57,7 +59,9 @@ package body Zlib.BZip2_Decoder is
       Payload   : Byte_Array;
       Max_Block : Positive;
       Block_CRC : out Interfaces.Unsigned_32;
-      Output    : in out Byte_Vectors.Vector;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Remaining : in out Wide;
+      Continue : in out Boolean;
       Status    : out Status_Code)
    is
       TT : Block_Access := new Block_Data (0 .. Max_Block - 1);
@@ -398,67 +402,73 @@ package body Zlib.BZip2_Decoder is
             end;
          end loop;
 
-         --  Walk the block, undoing the initial run-length coding as we go, and
-         --  check the block against its stored CRC.
+         --  Verify the block on the first walk. The second walk emits
+         --  only checked bytes and never stores the full RLE expansion.
          declare
-            Position : Natural :=
-              Natural (Interfaces.Shift_Right (TT (Orig_Ptr), 8));
-            Plain    : Byte_Vectors.Vector;
-            Item     : Byte;
-            Previous : Integer := -1;
-            Run      : Natural := 0;
-            Expect   : Boolean := False;
-         begin
-            for Unused_Index in 1 .. N_Block loop
-               if Position >= N_Block then
-                  Status := Invalid_Block_Type;
-                  return;
-               end if;
-
-               Item := Byte (TT (Position) and 16#FF#);
-               Position := Natural (Interfaces.Shift_Right (TT (Position), 8));
-
-               if Expect then
-                  --  The byte after four equal ones is a repeat count.
-                  for Unused_Repeat in 1 .. Natural (Item) loop
-                     Plain.Append (Byte (Previous));
-                  end loop;
-                  Expect := False;
-                  Run := 0;
-                  Previous := -1;
-               else
-                  if Run > 0 and then Integer (Item) = Previous then
-                     Run := Run + 1;
+            Buffer : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 16_384);
+            CRC : Interfaces.Unsigned_32 := BZip2_CRC.Initial;
+            procedure Walk (Verify : Boolean) is
+               Position : Natural := Natural (Interfaces.Shift_Right (TT (Orig_Ptr), 8));
+               Item, Previous : Byte := 0;
+               Run, Used : Natural := 0;
+               procedure Drain is
+               begin
+                  if Verify then
+                     CRC := BZip2_CRC.Update (CRC, Buffer.Data (1 .. Used));
                   else
-                     Previous := Integer (Item);
-                     Run := 1;
+                     Consumer (Buffer.Data (1 .. Used), Continue);
                   end if;
-
-                  Plain.Append (Item);
-                  Expect := Run = 4;
+                  Remaining := Remaining - Wide (Used);
+                  Used := 0;
+               end Drain;
+            begin
+               for I in 1 .. N_Block loop
+                  if Position >= N_Block then
+                     Status := Invalid_Block_Type;
+                     return;
+                  end if;
+                  Item := Byte (TT (Position) and 255);
+                  Position := Natural (Interfaces.Shift_Right (TT (Position), 8));
+                  declare
+                     Count : constant Natural := (if Run = 4 then Natural (Item) else 1);
+                     Value : constant Byte := (if Run = 4 then Previous else Item);
+                  begin
+                     if Wide (Count) > Remaining - Wide (Used) then
+                        Status := Insufficient_Memory;
+                        return;
+                     end if;
+                     for J in 1 .. Count loop
+                        Used := Used + 1;
+                        Buffer.Data (Used) := Value;
+                        if Used = Buffer.Data'Length then
+                           Drain;
+                           if not Continue then
+                              return;
+                           end if;
+                        end if;
+                     end loop;
+                  end;
+                  Run := (if Run = 4 then 0 elsif Previous = Item then Run + 1 else 1);
+                  Previous := Item;
+               end loop;
+               if Run = 4 then
+                  Status := Unexpected_End_Of_Input;
+               elsif Used > 0 then
+                  Drain;
                end if;
-            end loop;
-
-            if Expect then
-               --  A run of four ended the block with no count byte behind it.
-               Status := Unexpected_End_Of_Input;
+            end Walk;
+            Before : constant Wide := Remaining;
+         begin
+            Walk (True);
+            Remaining := Before;
+            if Status /= Ok then
+               return;
+            elsif BZip2_CRC.Finish (CRC) /= Stored_CRC then
+               Status := Invalid_Checksum;
                return;
             end if;
-
-            declare
-               Decoded : constant Byte_Array := To_Array (Plain);
-            begin
-               if Zlib.BZip2_CRC.Compute (Decoded) /= Stored_CRC then
-                  Status := Invalid_Checksum;
-                  return;
-               end if;
-
-               for Item_Value of Decoded loop
-                  Output.Append (Item_Value);
-               end loop;
-            end;
+            Walk (False);
          end;
-
          Status := Ok;
       end Run;
 
@@ -477,19 +487,21 @@ package body Zlib.BZip2_Decoder is
       when Storage_Error =>
          Free (TT);
          Status := Insufficient_Memory;
+      when Invalid_Read_Count =>
+         Free (TT);
+         raise;
       when others =>
          Free (TT);
          Status := Invalid_Block_Type;
    end Decode_Block;
 
-   function Decode
-     (Payload : Byte_Array;
-      Status  : out Status_Code) return Byte_Array
+   procedure Run_Decoder
+     (R : in out BZip2_Bits.Reader; Payload : Byte_Array; Max_Output_Bytes : Wide;
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code)
    is
-      Empty  : constant Byte_Array (1 .. 0) := [others => 0];
-      Output : Byte_Vectors.Vector;
-      R      : Zlib.BZip2_Bits.Reader;
-
+      Continue : Boolean := True;
+      Remaining : Wide := Max_Output_Bytes;
       High : Interfaces.Unsigned_32;
       Low  : Interfaces.Unsigned_32;
 
@@ -501,35 +513,36 @@ package body Zlib.BZip2_Decoder is
    begin
       Status := Ok;
 
-      if Payload'Length < 4 then
+      Decoded_Size := 0;
+      if R.Source = null and then Payload'Length < 4 then
          Status := Unexpected_End_Of_Input;
-         return Empty;
+         return;
       end if;
 
-      Zlib.BZip2_Bits.Reset (R, Payload'First);
+      Zlib.BZip2_Bits.Reset (R, (if R.Source = null then Payload'First else 1));
 
       --  One iteration per stream; bzip2(1) accepts concatenated streams.
       loop
          High := Zlib.BZip2_Bits.Read_Bits (R, Payload, 24, Status);
          if Status /= Ok then
-            return Empty;
+            return;
          end if;
 
          --  "BZh"
          if High /= 16#42_5A68# then
             Status := Invalid_Header;
-            return Empty;
+            return;
          end if;
 
          Low := Zlib.BZip2_Bits.Read_Bits (R, Payload, 8, Status);
          if Status /= Ok then
-            return Empty;
+            return;
          end if;
 
          --  Level is the ASCII digit '1' .. '9', in units of 100k.
          if Low < Character'Pos ('1') or else Low > Character'Pos ('9') then
             Status := Invalid_Header;
-            return Empty;
+            return;
          end if;
          Level := Natural (Low) - Character'Pos ('0');
          Max_Block := Level * 100_000;
@@ -539,17 +552,21 @@ package body Zlib.BZip2_Decoder is
          loop
             High := Zlib.BZip2_Bits.Read_Bits (R, Payload, 24, Status);
             if Status /= Ok then
-               return Empty;
+               return;
             end if;
             Low := Zlib.BZip2_Bits.Read_Bits (R, Payload, 24, Status);
             if Status /= Ok then
-               return Empty;
+               return;
             end if;
 
             if High = Block_Magic_High and then Low = Block_Magic_Low then
-               Decode_Block (R, Payload, Max_Block, Block_CRC, Output, Status);
+               Decode_Block (R, Payload, Max_Block, Block_CRC, Consumer, Remaining, Continue, Status);
                if Status /= Ok then
-                  return Empty;
+                  return;
+               end if;
+               Decoded_Size := Max_Output_Bytes - Remaining;
+               if not Continue then
+                  return;
                end if;
                Combined := Zlib.BZip2_CRC.Combine (Combined, Block_CRC);
 
@@ -557,27 +574,72 @@ package body Zlib.BZip2_Decoder is
                Stored_Total :=
                  Zlib.BZip2_Bits.Read_Bits (R, Payload, 32, Status);
                if Status /= Ok then
-                  return Empty;
+                  return;
                end if;
                if Stored_Total /= Combined then
                   Status := Invalid_Checksum;
-                  return Empty;
+                  return;
                end if;
                exit;
 
             else
                Status := Invalid_Header;
-               return Empty;
+               return;
             end if;
          end loop;
 
          --  A stream is padded to a byte boundary; another may follow.
          Zlib.BZip2_Bits.Align_To_Byte (R);
-         exit when Zlib.BZip2_Bits.Byte_Position (R) > Payload'Last;
+         exit when not BZip2_Bits.Available (R, Payload);
       end loop;
 
       Status := Ok;
+   exception
+      when Invalid_Read_Count => Status := Input_File_Error;
+   end Run_Decoder;
+
+   procedure Decode_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code) is
+   begin
+      Decode_Wide_Stream (Read, Consumer, Interfaces.Unsigned_64 (Max_Output_Bytes), Decoded_Size, Status);
+   end Decode_Stream;
+
+   procedure Decode_Wide_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code) is
+      R : BZip2_Bits.Reader (Read);
+   begin
+      Run_Decoder (R, [], Max_Output_Bytes, Consumer, Decoded_Size, Status);
+   end Decode_Wide_Stream;
+
+   function Decode
+     (Payload : Byte_Array;
+      Status  : out Status_Code;
+      Max_Output_Bytes : Natural := Natural'Last) return Byte_Array
+   is
+      R : BZip2_Bits.Reader;
+      Output : Byte_Vectors.Vector;
+      Total : Interfaces.Unsigned_64;
+      procedure Append (Bytes : Byte_Array; Continue : in out Boolean) is
+         pragma Unreferenced (Continue);
+      begin
+         for B of Bytes loop
+            Output.Append (B);
+         end loop;
+      end Append;
+   begin
+      Run_Decoder (R, Payload, Wide (Max_Output_Bytes), Append'Access, Total, Status);
+      if Status /= Ok then
+         return [];
+      end if;
       return To_Array (Output);
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+         return [];
    end Decode;
 
 end Zlib.BZip2_Decoder;

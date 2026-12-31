@@ -124,19 +124,6 @@ package Zlib.Seven_Zip_File_Writing is
       Status          : out Status_Code);
    --  Build and write a one-entry LZMA2 7z archive from a path.
 
-   procedure Write_Stored_File_List
-     (Input_Paths     : Text_Array;
-      Output_Path     : String;
-      Entry_Names     : Text_Array;
-      Read_File       : not null access function
-        (Path : String; Status : out Status_Code) return Byte_Array;
-      Write_File      : not null access procedure
-        (Path : String; Data : Byte_Array; Status : out Status_Code);
-      Source_Metadata : not null access function
-        (Path : String) return Seven_Zip_Entry_Metadata;
-      Status          : out Status_Code);
-   --  Build and write a multi-entry stored 7z archive from file-system inputs.
-
    procedure Write_Compressed_File_List
      (Input_Paths     : Text_Array;
       Output_Path     : String;

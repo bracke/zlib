@@ -1,12 +1,10 @@
 with Ada.Containers;
 with Ada.Containers.Vectors;
-with Interfaces;
 
 with Zlib.Heap_Bytes;
 
 package body Zlib.LZ4_Decoder is
    use type Ada.Containers.Count_Type;
-   use type Interfaces.Unsigned_32;
    use type Interfaces.Unsigned_64;
 
    package Byte_Vectors is new Ada.Containers.Vectors
@@ -15,8 +13,6 @@ package body Zlib.LZ4_Decoder is
 
    function To_Array is new Zlib.Heap_Bytes.Vector_To_Array (Byte_Vectors);
 
-   Prime_1 : constant Interfaces.Unsigned_32 := 16#9E37_79B1#;
-   Prime_2 : constant Interfaces.Unsigned_32 := 16#85EB_CA77#;
    Prime_3 : constant Interfaces.Unsigned_32 := 16#C2B2_AE3D#;
    Prime_4 : constant Interfaces.Unsigned_32 := 16#27D4_EB2F#;
    Prime_5 : constant Interfaces.Unsigned_32 := 16#1656_67B1#;
@@ -43,40 +39,34 @@ package body Zlib.LZ4_Decoder is
       return Result;
    end U64_LE;
 
-   function XXH32
-     (Data : Byte_Array;
-      Seed : Interfaces.Unsigned_32 := 0) return Interfaces.Unsigned_32
-   is
-      Pos : Natural := Data'First;
-      Hash : Interfaces.Unsigned_32;
-
-      function Round
-        (Accumulator : Interfaces.Unsigned_32;
-         Value       : Interfaces.Unsigned_32) return Interfaces.Unsigned_32 is
+   procedure Update (State : in out Hash_State; Data : Byte_Array) is
+      function Round (Accumulator, Value : Interfaces.Unsigned_32) return Interfaces.Unsigned_32 is
         (Rotate_Left (Accumulator + Value * Prime_2, 13) * Prime_1);
    begin
-      if Data'Length >= 16 then
-         declare
-            V1 : Interfaces.Unsigned_32 := Seed + Prime_1 + Prime_2;
-            V2 : Interfaces.Unsigned_32 := Seed + Prime_2;
-            V3 : Interfaces.Unsigned_32 := Seed;
-            V4 : Interfaces.Unsigned_32 := Seed - Prime_1;
-         begin
-            while Pos + 15 <= Data'Last loop
-               V1 := Round (V1, U32_LE (Data, Pos));
-               V2 := Round (V2, U32_LE (Data, Pos + 4));
-               V3 := Round (V3, U32_LE (Data, Pos + 8));
-               V4 := Round (V4, U32_LE (Data, Pos + 12));
-               Pos := Pos + 16;
-            end loop;
-            Hash := Rotate_Left (V1, 1) + Rotate_Left (V2, 7)
-              + Rotate_Left (V3, 12) + Rotate_Left (V4, 18);
-         end;
-      else
-         Hash := Seed + Prime_5;
-      end if;
+      State.Total := State.Total + Interfaces.Unsigned_32 (Data'Length);
+      for B of Data loop
+         State.Used := State.Used + 1;
+         State.Tail (State.Used) := B;
+         if State.Used = 16 then
+            State.V1 := Round (State.V1, U32_LE (State.Tail, 1));
+            State.V2 := Round (State.V2, U32_LE (State.Tail, 5));
+            State.V3 := Round (State.V3, U32_LE (State.Tail, 9));
+            State.V4 := Round (State.V4, U32_LE (State.Tail, 13));
+            State.Used := 0;
+            State.Striped := True;
+         end if;
+      end loop;
+   end Update;
 
-      Hash := Hash + Interfaces.Unsigned_32 (Data'Length);
+   function Digest (State : Hash_State) return Interfaces.Unsigned_32 is
+      Data : Byte_Array renames State.Tail (1 .. State.Used);
+      Pos : Natural := 1;
+      Hash : Interfaces.Unsigned_32 :=
+        (if State.Striped then Rotate_Left (State.V1, 1) + Rotate_Left (State.V2, 7)
+           + Rotate_Left (State.V3, 12) + Rotate_Left (State.V4, 18)
+         else State.V3 + Prime_5);
+   begin
+      Hash := Hash + State.Total;
       while Pos + 3 <= Data'Last loop
          Hash := Rotate_Left (Hash + U32_LE (Data, Pos) * Prime_3, 17) * Prime_4;
          Pos := Pos + 4;
@@ -91,19 +81,55 @@ package body Zlib.LZ4_Decoder is
       Hash := Hash xor Interfaces.Shift_Right (Hash, 13);
       Hash := Hash * Prime_3;
       return Hash xor Interfaces.Shift_Right (Hash, 16);
+   end Digest;
+
+   function XXH32
+     (Data : Byte_Array;
+      Seed : Interfaces.Unsigned_32 := 0) return Interfaces.Unsigned_32
+   is
+      State : Hash_State;
+   begin
+      State.V1 := State.V1 + Seed;
+      State.V2 := State.V2 + Seed;
+      State.V3 := Seed;
+      State.V4 := State.V4 + Seed;
+      Update (State, Data);
+      return Digest (State);
    end XXH32;
 
-   function Decode
-     (Input            : Byte_Array;
-      Max_Output_Bytes : Natural;
-      Status           : out Status_Code) return Byte_Array
+   procedure Decode_Wide_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Interfaces.Unsigned_64; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0)
    is
-      Empty  : constant Byte_Array (1 .. 0) := [others => 0];
+      Truncated : exception;
+      State : Hash_State;
+      Header : Byte_Array (1 .. 19);
+      Word : Byte_Array (1 .. 4);
+      Last : Natural := 7;
+      Count : Natural;
+      Continue : Boolean := True;
+      Packed : Heap_Bytes.Holder;
+      procedure Fill (Bytes : out Byte_Array) is
+         Next : Natural := Bytes'First;
+         Got : Natural;
+      begin
+         while Next <= Bytes'Last loop
+            Read (Bytes (Next .. Bytes'Last), Got);
+            Check_Read_Count (Got, Bytes'Last - Next + 1);
+            if Got = 0 then
+               raise Truncated;
+            end if;
+            Next := Next + Got;
+         end loop;
+      end Fill;
+
       Output : Byte_Vectors.Vector;
-      Pos    : Natural := Input'First;
+
       FLG    : Byte;
       BD     : Byte;
-      Descriptor_First : Natural;
+
       Content_Size : Interfaces.Unsigned_64 := 0;
       Has_Content_Size : Boolean := False;
       Has_Block_Checksum : Boolean := False;
@@ -117,7 +143,8 @@ package body Zlib.LZ4_Decoder is
          if Output.Length - Block_Base >= Ada.Containers.Count_Type (Max_Block) then
             Status := Invalid_Block_Type;
             Ok := False;
-         elsif Output.Length >= Ada.Containers.Count_Type (Max_Output_Bytes) then
+         elsif Interfaces.Unsigned_64 (Output.Length - Block_Base) >= Max_Output_Bytes - Decoded_Size
+         then
             Status := Insufficient_Memory;
             Ok := False;
          else
@@ -126,7 +153,7 @@ package body Zlib.LZ4_Decoder is
       end Append;
 
       procedure Decode_Block
-        (First, Last : Natural;
+        (Input : Byte_Array; First, Last : Natural;
          Ok          : in out Boolean)
       is
          P : Natural := First;
@@ -182,9 +209,7 @@ package body Zlib.LZ4_Decoder is
                     Natural (Input (P)) + 256 * Natural (Input (P + 1));
                begin
                   P := P + 2;
-                  if Offset = 0
-                    or else Ada.Containers.Count_Type (Offset) >
-                      Output.Length - (if Independent then Block_Base else 0)
+                  if Offset = 0 or else Ada.Containers.Count_Type (Offset) > Output.Length
                   then
                      Status := Invalid_Distance;
                      Ok := False;
@@ -223,23 +248,17 @@ package body Zlib.LZ4_Decoder is
       end Decode_Block;
    begin
       Status := Invalid_Header;
-      if Input'Length < 7
-        or else Input (Pos) /= 16#04#
-        or else Input (Pos + 1) /= 16#22#
-        or else Input (Pos + 2) /= 16#4D#
-        or else Input (Pos + 3) /= 16#18#
-      then
-         return Empty;
+      Decoded_Size := 0;
+      Fill (Header (1 .. 7));
+      if U32_LE (Header, 1) /= 16#184D_2204# then
+         return;
       end if;
-      Pos := Pos + 4;
-      Descriptor_First := Pos;
-      FLG := Input (Pos);
-      BD := Input (Pos + 1);
-      Pos := Pos + 2;
+      FLG := Header (5);
+      BD := Header (6);
       if FLG / 64 /= 1 or else (FLG and 2#0000_0010#) /= 0
         or else (BD and 2#1000_1111#) /= 0
       then
-         return Empty;
+         return;
       end if;
       Independent := (FLG and 16#20#) /= 0;
       Has_Block_Checksum := (FLG and 2#0001_0000#) /= 0;
@@ -250,118 +269,164 @@ package body Zlib.LZ4_Decoder is
          when 5 => Max_Block := 256 * 1024;
          when 6 => Max_Block := 1024 * 1024;
          when 7 => Max_Block := 4 * 1024 * 1024;
-         when others => return Empty;
+         when others => return;
       end case;
       if Has_Content_Size then
-         if Pos + 7 > Input'Last then
-            Status := Unexpected_End_Of_Input;
-            return Empty;
-         end if;
-         Content_Size := U64_LE (Input, Pos);
-         Pos := Pos + 8;
-         if Content_Size > Interfaces.Unsigned_64 (Max_Output_Bytes) then
+         Fill (Header (8 .. 15));
+         Last := 15;
+         Content_Size := U64_LE (Header, 7);
+         if Content_Size > Max_Output_Bytes then
             Status := Insufficient_Memory;
-            return Empty;
+            return;
          end if;
       end if;
       if (FLG and 1) /= 0 then
-         Status := Unsupported_Preset_Dictionary;
-         return Empty;
-      end if;
-      if Pos > Input'Last
-        or else Input (Pos) /= Byte (Interfaces.Shift_Right
-          (XXH32 (Input (Descriptor_First .. Pos - 1)), 8) and 16#FF#)
-      then
-         Status := Invalid_Checksum;
-         return Empty;
-      end if;
-      Pos := Pos + 1;
-
-      loop
-         if Pos + 3 > Input'Last then
-            Status := Unexpected_End_Of_Input;
-            return Empty;
+         if Preset'Length = 0 then
+            Status := Unsupported_Preset_Dictionary;
+            return;
          end if;
+         Fill (Header (Last + 1 .. Last + 4));
+         if U32_LE (Header, Last) /= Dictionary_ID then
+            Status := Unsupported_Preset_Dictionary;
+            return;
+         end if;
+         Last := Last + 4;
+      elsif Dictionary_ID /= 0 then
+         Status := Unsupported_Preset_Dictionary;
+         return;
+      end if;
+      if Header (Last) /= Byte (Interfaces.Shift_Right (XXH32 (Header (5 .. Last - 1)), 8) and 255) then
+         Status := Invalid_Checksum;
+         return;
+      end if;
+      loop
+         Fill (Word);
          declare
-            Header : constant Interfaces.Unsigned_32 := U32_LE (Input, Pos);
-            Raw_Block : constant Boolean := (Header and 16#8000_0000#) /= 0;
-            Block_Size : constant Natural := Natural (Header and 16#7FFF_FFFF#);
+            Code : constant Interfaces.Unsigned_32 := U32_LE (Word, 1);
+            Size : constant Natural := Natural (Code and 16#7FFF_FFFF#);
+            Valid : Boolean := True;
          begin
-            Pos := Pos + 4;
-            --  An empty raw block still has a block checksum when enabled.
-            exit when Header = 0;
-            Block_Base := Output.Length;
-            if Block_Size > Max_Block then
+            exit when Code = 0;
+            if Size > Max_Block then
                Status := Invalid_Block_Type;
-               return Empty;
-            elsif Block_Size > Input'Last - Pos + 1 then
-               Status := Unexpected_End_Of_Input;
-               return Empty;
+               return;
             end if;
-            declare
-               Block_First : constant Natural := Pos;
-               Block_Last  : constant Natural := Pos + Block_Size - 1;
-               Ok          : Boolean := True;
-            begin
-               if Raw_Block then
-                  for I in Block_First .. Block_Last loop
-                     Append (Input (I), Ok);
-                     exit when not Ok;
-                  end loop;
-               else
-                  Decode_Block (Block_First, Block_Last, Ok);
+            Heap_Bytes.Allocate (Packed, Size);
+            Fill (Packed.Data.all);
+            if Has_Block_Checksum then
+               Fill (Word);
+               if U32_LE (Word, 1) /= XXH32 (Packed.Data.all) then
+                  Status := Invalid_Checksum;
+                  return;
                end if;
-               if not Ok then
-                  return Empty;
-               end if;
-               Pos := Block_Last + 1;
-               if Has_Block_Checksum then
-                  if Pos + 3 > Input'Last then
-                     Status := Unexpected_End_Of_Input;
-                     return Empty;
-                  elsif U32_LE (Input, Pos) /= XXH32 (Input (Block_First .. Block_Last)) then
-                     Status := Invalid_Checksum;
-                     return Empty;
+            end if;
+            if Output.Is_Empty and then Preset'Length > 0 then
+               for I in Preset'Last - Natural'Min (Preset'Length, 65_535) + 1 .. Preset'Last loop
+                  Output.Append (Preset (I));
+               end loop;
+            end if;
+            Block_Base := Output.Length;
+            if (Code and 16#8000_0000#) /= 0 then
+               for B of Packed.Data.all loop
+                  Append (B, Valid);
+                  exit when not Valid;
+               end loop;
+            else
+               Decode_Block (Packed.Data.all, 1, Size, Valid);
+            end if;
+            if not Valid then
+               return;
+            end if;
+            if Output.Length > Block_Base then
+               declare
+                  Image : constant Byte_Array := To_Array (Output);
+                  Plain : Byte_Array renames Image (Image'First + Natural (Block_Base) .. Image'Last);
+               begin
+                  if Has_Content_Checksum then
+                     Update (State, Plain);
                   end if;
-                  Pos := Pos + 4;
+                  if Has_Content_Size and then Interfaces.Unsigned_64 (Plain'Length) > Content_Size - Decoded_Size then
+                     Status := Invalid_Header;
+                     return;
+                  end if;
+                  Consumer (Plain, Continue);
+                  Decoded_Size := Decoded_Size + Interfaces.Unsigned_64 (Plain'Length);
+                  if not Continue then
+                     Status := Ok;
+                     return;
+                  end if;
+               end;
+               if Independent then
+                  Output.Clear;
+               elsif Output.Length > 65_535 then
+                  Output.Delete_First (Output.Length - 65_535);
                end if;
-            end;
+            end if;
          end;
       end loop;
+      if Has_Content_Size and then Decoded_Size /= Content_Size then
+         Status := Invalid_Header;
+         return;
+      end if;
+      if Has_Content_Checksum then
+         Fill (Word);
+         if U32_LE (Word, 1) /= Digest (State) then
+            Status := Invalid_Checksum;
+            return;
+         end if;
+      end if;
+      Read (Word, Count);
+      Check_Read_Count (Count, Word'Length);
+      Status := (if Count = 0 then Ok else Invalid_Header);
+   exception
+      when Invalid_Read_Count => Status := Input_File_Error;
+      when Truncated => Status := Unexpected_End_Of_Input;
+      when Storage_Error => Status := Insufficient_Memory;
+      when Constraint_Error => Status := Invalid_Block_Type;
+   end Decode_Wide_Stream;
 
-      declare
-         Result : constant Byte_Array := To_Array (Output);
+   procedure Decode_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Max_Output_Bytes : Natural; Decoded_Size : out Interfaces.Unsigned_64; Status : out Status_Code;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0) is
+   begin
+      Decode_Wide_Stream
+        (Read, Consumer, Interfaces.Unsigned_64 (Max_Output_Bytes), Decoded_Size, Status, Preset, Dictionary_ID);
+   end Decode_Stream;
+
+   function Decode
+     (Input : Byte_Array; Max_Output_Bytes : Natural; Status : out Status_Code;
+      Preset : Byte_Array := []; Dictionary_ID : Interfaces.Unsigned_32 := 0) return Byte_Array
+   is
+      Offset : Natural := 0;
+      Output : Byte_Vectors.Vector;
+      Total : Interfaces.Unsigned_64;
+      procedure Read (Bytes : out Byte_Array; Count : out Natural) is
       begin
-         if Has_Content_Size
-           and then Interfaces.Unsigned_64 (Result'Length) /= Content_Size
-         then
-            Status := Invalid_Header;
-            return Empty;
+         Count := Natural'Min (Bytes'Length, Input'Length - Offset);
+         if Count > 0 then
+            Bytes (Bytes'First .. Bytes'First + Count - 1) :=
+              Input (Input'First + Offset .. Input'First + Offset + Count - 1);
+            Offset := Offset + Count;
          end if;
-         if Has_Content_Checksum then
-            if Pos + 3 > Input'Last then
-               Status := Unexpected_End_Of_Input;
-               return Empty;
-            elsif U32_LE (Input, Pos) /= XXH32 (Result) then
-               Status := Invalid_Checksum;
-               return Empty;
-            end if;
-            Pos := Pos + 4;
-         end if;
-         if Pos <= Input'Last then
-            Status := Invalid_Header;
-            return Empty;
-         end if;
-         Status := Ok;
-         return Result;
-      end;
+      end Read;
+      procedure Append (Bytes : Byte_Array; Continue : in out Boolean) is
+         pragma Unreferenced (Continue);
+      begin
+         for B of Bytes loop
+            Output.Append (B);
+         end loop;
+      end Append;
+   begin
+      Decode_Stream (Read'Access, Append'Access, Max_Output_Bytes, Total, Status, Preset, Dictionary_ID);
+      if Status /= Ok then
+         return [];
+      end if;
+      return To_Array (Output);
    exception
       when Storage_Error =>
          Status := Insufficient_Memory;
-         return Empty;
-      when others =>
-         Status := Invalid_Block_Type;
-         return Empty;
+         return [];
    end Decode;
-
 end Zlib.LZ4_Decoder;

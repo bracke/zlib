@@ -1,3 +1,4 @@
+with Zlib.ZIP_Legacy;
 with Zlib.PPMd7;
 with Zlib.Seven_Zip_Coders;
 with Zlib.Seven_Zip_Methods; use Zlib.Seven_Zip_Methods;
@@ -27,6 +28,10 @@ package body Zlib.Seven_Zip_Codec_Packing is
       LZMA_Props := Default_LZMA_Props;
 
       case Codec is
+         when Seven_Zip_Codec_Deflate64 =>
+            Status := Ok;
+            return ZIP_Legacy.Pack (Input, 9);
+
          when Seven_Zip_Codec_Deflate =>
             return Deflate (Input, Status);
 
@@ -78,6 +83,10 @@ package body Zlib.Seven_Zip_Codec_Packing is
       LZMA_Props := Default_LZMA_Props;
 
       case Method is
+         when Seven_Zip_Deflate64_Method =>
+            Status := Ok;
+            return ZIP_Legacy.Pack (Input, 9);
+
          when Seven_Zip_Deflate_Method =>
             return Deflate (Input, Status);
 

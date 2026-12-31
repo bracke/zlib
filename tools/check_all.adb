@@ -131,12 +131,15 @@ begin
    Require_Readme_Tool ("zlib_bench_raw.adb");
    Require_Readme_Tool ("zlib_bench_matrix.adb");
    Require_Readme_Tool ("seven_zip_interop_check.adb");
+   Require_Readme_Tool ("codec_interop_check.adb");
    Require_Readme_Tool ("smoke_test.adb");
    Require_Readme_Tool ("check_all.adb");
    Require_Readme_Tool ("zstd_file.adb");
    Require_Readme_Tool ("zlib_bench_zstd.adb");
+   Require_Readme_Tool ("tools/fuzz/fuzz_xz.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_zstd_roundtrip.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_zstd_mutation.adb");
+   Require_Readme_Tool ("tools/soak_zstd.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_inflate.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_streaming_inflate.adb");
    Require_Readme_Tool ("tools/fuzz/fuzz_compress_roundtrip.adb");
@@ -209,10 +212,10 @@ begin
      (Checks, "src/zlib.ads", "procedure ZIP_Files");
    Project_Tools.Release_Checks.Require_Text
      (Checks, "README.md",
-      "native stored, Deflate, BZip2, LZMA, LZMA2, and PPMd `.7z`");
+      "native stored, Deflate, Deflate64, BZip2, LZMA, LZMA2, and PPMd `.7z`");
    Project_Tools.Release_Checks.Require_Text
      (Checks, "docs/CONSTRAINTS.md",
-      "native stored, Deflate, BZip2, LZMA, LZMA2, and PPMd `.7z`");
+      "native stored, Deflate, Deflate64, BZip2, LZMA, LZMA2, and PPMd `.7z`");
    Project_Tools.Release_Checks.Require_Text
      (Checks, "docs/ARCHITECTURE.md",
       "explicit decode context instead of root-global state");
@@ -246,10 +249,10 @@ begin
      (Checks, "docs/API.md", "ZIP_External_Method_Name");
    Project_Tools.Release_Checks.Require_Text
      (Checks, "README.md",
-      "in-process BZip2, ZIP-LZMA, and Zstandard member-payload");
+      "in-process BZip2, ZIP-LZMA, Zstandard and PPMd8 member-payload");
    Project_Tools.Release_Checks.Require_Text
      (Checks, "docs/API.md",
-      "method 14 ZIP-LZMA streams, and method 20/93 Zstandard");
+      "method 14 ZIP-LZMA, method 20/93 Zstandard and method 98 PPMd8");
    Project_Tools.Release_Checks.Require_Text
      (Checks, "tests/src/zlib_zip_external_codec_tests.adb",
       "ZIP Zstd payloads are created in-process");
@@ -672,21 +675,19 @@ begin
        new String'("-P"), new String'("tests.gpr")]);
    Run ("AUnit tests", Root & "/tests", "./bin/tests", []);
    Run ("alr test", Root, Alr, [1 => new String'("test")]);
-   Run
-     ("examples.gpr",
-      Root,
-      Alr,
-      [new String'("exec"), new String'("--"), new String'("gprbuild"),
-       new String'("-P"), new String'("examples/examples.gpr")]);
+   --  Generate the examples crate's configuration on a fresh checkout.
+   Run ("examples.gpr", Root & "/examples", Alr, [1 => new String'("build")]);
    Run
      ("tools.gpr",
       Root & "/tools",
       Alr,
       [new String'("build"), new String'("--"), new String'("-f")]);
    Run ("check_zlib build", Root & "/check_zlib", Alr, [1 => new String'("build")]);
-   Run ("check_zlib", Root & "/check_zlib", "./bin/check_zlib", []);
+   Run ("check_zlib", Root & "/check_zlib", "./bin/check_zlib", [1 => new String'("--contracts-only")]);
    Run ("smoke test", Root, "./tools/bin/smoke_test", []);
+   Run ("codec boundaries", Root, "./tools/bin/codec_interop_check", []);
 
+   Run ("fuzz XZ", Root, "./tools/bin/fuzz_xz", [new String'("64"), new String'("76")]);
    Run ("fuzz Zstandard roundtrip", Root, "./tools/bin/fuzz_zstd_roundtrip",
         [new String'("64"), new String'("74")]);
    Run ("fuzz Zstandard mutation", Root, "./tools/bin/fuzz_zstd_mutation",

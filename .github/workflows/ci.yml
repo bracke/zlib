@@ -6,6 +6,51 @@ on:
   workflow_dispatch:
 
 jobs:
+  linux-resources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: zlib
+      - uses: bracke/project_tools/.github/actions/checkout-ada-siblings@main
+        with:
+          root: zlib
+      - uses: alire-project/setup-alire@v6
+        with:
+          toolchain: gnat_native=15.2.1 gprbuild
+      - name: Check release stack, heap and worker bounds
+        working-directory: zlib
+        run: |
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr
+          ./tools/bin/audit_driver resources
+      - name: Test release package in a fresh consumer
+        working-directory: zlib
+        run: ./tools/bin/release_driver consumer candidate
+      - name: Run stack-checked release tests
+        working-directory: zlib/tests
+        run: alr --non-interactive build --release && ./bin/tests
+
+  compressed-tar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: zlib
+      - uses: bracke/project_tools/.github/actions/checkout-ada-siblings@main
+        with:
+          root: zlib/tar_streams
+      - uses: alire-project/setup-alire@v6
+        with:
+          toolchain: gnat_native=15.2.1 gprbuild
+      - name: Exercise all four compressed TAR adapters
+        working-directory: zlib/tar_streams
+        run: |
+          for dep in tarlib hostkit cryptolib; do test -f "../../$dep/alire.toml"; done
+          alr --non-interactive build
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          ./bin/check_tar_streams "$work/sample.tar."
+
   linux-release-check:
     name: Linux release checklist
     runs-on: ubuntu-latest
@@ -43,7 +88,7 @@ jobs:
       - name: Install workflow dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y zstd perl
+          sudo apt-get install -y zstd
           sudo apt-get install -y libaunit-dev || sudo apt-get install -y libaunit22-dev || sudo apt-get install -y libaunit24-dev
       # config/zlib_config.gpr is Alire-generated and gitignored, so a fresh clone
       # has none. `alr build` generates it; gprbuild on its own does not, and
@@ -65,14 +110,31 @@ jobs:
       - name: Build aggregate release checker
         working-directory: zlib/tools
         run: alr --non-interactive build
+      - name: Check ZIP and 7z file attributes and extraction paths
+        working-directory: zlib
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acl attr zip unzip 7zip xz-utils gzip bzip2 lz4 brotli libarchive-tools zstd
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr archive_attributes.adb
+          ./tools/bin/archive_attributes
+      - name: Compare native codecs and archives with reference tools
+        working-directory: zlib
+        run: |
+          mkdir -p "$RUNNER_TEMP/reference"
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr
+          ./tools/bin/release_driver hwzip "$RUNNER_TEMP/reference"
+          export PATH="$RUNNER_TEMP/reference:$PATH"
+          command -v hwzip
+          ./tools/bin/codec_interop --required
       - name: Check Zstandard compatibility and speed
         working-directory: zlib
         run: |
-          sh tools/check_zstd_interop.sh
-          perl tools/compare_zstd.pl
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr
+          ./tools/bin/zstd_interop
+          ./tools/bin/benchmark_driver zstd
       - name: Exercise Zstandard round trips and malformed frames
         working-directory: zlib
-        run: sh tools/soak_zstd.sh 1000
+        run: ./tools/bin/soak_zstd 1000
       - name: Cache GNATprove proof results
         # check_all runs gnatprove with --memcached-server=file:obj/gnatprove-cache,
         # which keeps every proved result there. The key changes per commit so each
@@ -118,6 +180,18 @@ jobs:
         run: |
           alr --non-interactive build
           ./bin/tests.exe
+
+      - name: Check Windows archive links and junctions
+        working-directory: zlib
+        shell: pwsh
+        run: |
+          Push-Location tools
+          alr --non-interactive build -- codec_interop_check.adb
+          if ($LASTEXITCODE) { throw 'Cannot build archive check' }
+          Pop-Location
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr windows_attributes.adb
+          if ($LASTEXITCODE) { throw 'Cannot build Windows driver' }
+          ./tools/bin/windows_attributes.exe
 
   macos-tests:
     # The POSIX file layer on macOS, Intel and Apple silicon alike; the
@@ -170,10 +244,10 @@ jobs:
         run: |
           set -euo pipefail
           find . -name alire.toml -not -path "*/alire/*" -print0 |
-            xargs -0 grep -l 'gnat_native = "=15.2.1"' |
-            while read -r manifest; do
-              sed -i '' 's/gnat_native = "=15.2.1"/gnat_native = "=15.3.1"/' "$manifest"
-              echo "pinned 15.3.1 in $manifest"
+            while IFS= read -r -d '' manifest; do
+              if grep -q 'gnat_native = "=15.2.1"' "$manifest"; then
+                sed -i '' 's/gnat_native = "=15.2.1"/gnat_native = "=15.3.1"/' "$manifest"
+              fi
             done
           # GCC otherwise links against the Command Line Tools SDK, whose
           # library stubs name architectures (arm64e.x1) the selected Xcode's
@@ -205,6 +279,13 @@ jobs:
           alr --non-interactive build
           ./bin/tests
 
+      - name: Check archive link times, chains and directory replacement
+        working-directory: zlib
+        run: |
+          (cd tools && alr --non-interactive build -- codec_interop_check.adb)
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr archive_attributes.adb
+          ./tools/bin/archive_attributes
+
       - name: Check Zstandard on Apple silicon
         if: matrix.os == 'macos-latest'
         working-directory: zlib
@@ -213,5 +294,6 @@ jobs:
           command -v zstd || brew install zstd
           (cd tools && alr --non-interactive build --profiles='*=release' -- zstd_file.adb)
           file tools/bin/zstd_file | grep 'arm64'
-          sh tools/check_zstd_interop.sh
-          ZSTD_LEVELS=6,10,11,12 ZSTD_CROSS_DECODE=1 perl tools/compare_zstd.pl
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr
+          ./tools/bin/zstd_interop
+          ZSTD_LEVELS=6,10,11,12 ZSTD_CROSS_DECODE=1 ./tools/bin/benchmark_driver zstd

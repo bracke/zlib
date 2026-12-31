@@ -1,3 +1,4 @@
+with Zlib.Heap_Bytes;
 with Zlib.Heap_Objects;
 with Interfaces;
 with Zlib.Bit_Writer;
@@ -70,6 +71,117 @@ package body Zlib.LZMA_Encoder is
    function Bit_Price
      (Prob : Interfaces.Unsigned_32; Bit : Natural) return Natural
      renames Zlib.LZMA_Core.Bit_Price;
+
+   procedure Encode_ZIP
+     (Read : not null access procedure (Data : out Byte_Array; Count : out Natural);
+      Write : not null access procedure (Data : Byte_Array);
+      Include_Header : Boolean := True; Properties : Byte := Zlib.LZMA_Core.Default_Props;
+      End_Marker : Boolean := False)
+   is
+      package Core renames Zlib.LZMA_Core;
+      package RC renames Zlib.LZMA_Range_Encoder;
+      Settings : constant Core.Property_Settings := Core.Decode_Properties (Properties).Settings;
+      Block : constant := 65_536;
+      type Hash_Table is array (0 .. 16_383) of Natural;
+      type Scratch is record
+         Heads : Hash_Table;
+         Literals : Core.Prob_Array (0 .. 2 ** (Settings.LC + Settings.LP) * Core.Literal_Probs - 1);
+         Matches : Core.Prob_Array (0 .. Core.Num_States * Core.Num_Pos_States_Max - 1);
+         Reps : Core.Prob_Array (0 .. Core.Num_States - 1);
+         Slots : Core.Prob_Array (0 .. Core.Num_Len_To_Pos_States * 64 - 1);
+         Special : Core.Prob_Array (0 .. Core.Num_Full_Distances - Core.End_Pos_Model_Index - 1);
+         Align : Core.Prob_Array (0 .. Core.Align_Table_Size - 1);
+         Lengths : Core.Len_Encoder;
+      end record;
+      package Areas is new Heap_Objects (Scratch);
+      Area : Areas.Holder;
+      T : Scratch renames Area.Data.all;
+      Buffer : constant Heap_Bytes.Holder := Heap_Bytes.Create (1, 2 * Block);
+      Data : Byte_Array renames Buffer.Data.all;
+      E : RC.Encoder;
+      N, Count, K, Pos, Candidate, Length, Context : Natural;
+      State, Rep0 : Natural := 0;
+      Prev : Byte := 0;
+      EOF : Boolean := False;
+      function Key (I : Natural) return Natural is
+        ((Natural (Data (I)) * 251 + Natural (Data (I + 1)) * 31 + Natural (Data (I + 2))) mod T.Heads'Length);
+   begin
+      Core.Init_Probs (T.Literals);
+      Core.Init_Probs (T.Matches);
+      Core.Init_Probs (T.Reps);
+      Core.Init_Probs (T.Slots);
+      Core.Init_Probs (T.Special);
+      Core.Init_Probs (T.Align);
+      Core.Init_Len (T.Lengths);
+      if Include_Header then
+         Write ([9, 4, 5, 0, Properties, 0, 0, 1, 0]);
+      end if;
+      T.Heads := [others => 0];
+      while not EOF loop
+         N := Block;
+         while N < Data'Last loop
+            Read (Data (N + 1 .. Data'Last), Count);
+            if Count = 0 then
+               EOF := True;
+               exit;
+            end if;
+            N := N + Count;
+         end loop;
+         Pos := Block + 1;
+         while Pos <= N loop
+            Context := (Pos - 1) mod (2 ** Settings.PB);
+            Length := 0;
+            Candidate := 0;
+            if Pos + 2 <= N then
+               K := Key (Pos);
+               Candidate := T.Heads (K);
+               T.Heads (K) := Pos;
+               if Candidate > 0 and then Pos - Candidate <= Block then
+                  while Length < 273 and then Pos + Length <= N
+                    and then Data (Pos + Length) = Data (Candidate + Length)
+                  loop
+                     Length := Length + 1;
+                  end loop;
+               end if;
+            end if;
+            RC.Encode_Bit (E, T.Matches (State * Core.Num_Pos_States_Max + Context), Boolean'Pos (Length >= 3));
+            if Length >= 3 then
+               Rep0 := Pos - Candidate;
+               RC.Encode_Bit (E, T.Reps (State), 0);
+               RC.Encode_Len (E, T.Lengths, Context, Length - 2);
+               RC.Encode_Distance (E, T.Slots, T.Special, T.Align, Length, Rep0);
+               State := Core.Match_State_After (State);
+               Pos := Pos + Length;
+            else
+               Zlib.LZMA_Literals.Encode
+                 (E, T.Literals, Data, Pos, State, Rep0, Pos - 1, Settings.LC, Settings.LP, Prev);
+               State := Core.Literal_State_After (State);
+               Pos := Pos + 1;
+            end if;
+            Prev := Data (Pos - 1);
+         end loop;
+         Write (Zlib.Bit_Writer.To_Array (E.Writer));
+         Zlib.Bit_Writer.Reset (E.Writer);
+         if not EOF then
+            Data (1 .. Block) := Data (Block + 1 .. Data'Last);
+            for Head of T.Heads loop
+               Head := (if Head > Block then Head - Block else 0);
+            end loop;
+         end if;
+      end loop;
+      if End_Marker then
+         --  Length two with distance code 0xFFFF_FFFF. Encode its 30
+         --  footer bits directly to avoid representing 2**32 as Natural.
+         Context := N mod (2 ** Settings.PB);
+         RC.Encode_Bit (E, T.Matches (State * Core.Num_Pos_States_Max + Context), 1);
+         RC.Encode_Bit (E, T.Reps (State), 0);
+         RC.Encode_Len (E, T.Lengths, Context, 0);
+         RC.Encode_Bit_Tree (E, T.Slots, 0, 6, 63);
+         RC.Encode_Direct_Bits (E, 2 ** 26 - 1, 26);
+         RC.Encode_Reverse_Bit_Tree (E, T.Align, 0, 4, 15);
+      end if;
+      Write (RC.Finish (E));
+   end Encode_ZIP;
 
    function Encode_Bounded
      (Plain          : Byte_Array;

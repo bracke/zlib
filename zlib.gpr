@@ -41,6 +41,11 @@ project Zlib is
    case Zlib_Config.Alire_Host_OS is
       when "linux" =>
          case Zlib_Config.Alire_Host_Arch is
+            when "aarch64" | "arm64" =>
+               case Portable is
+                  when "false" => Vector_Flags := ("-gnateDZSTD_PORTABLE", "-gnateDXZ_ARM", "-gnaty-u");
+                  when "true" => null;
+               end case;
             when "x86_64" =>
                case Portable is
                   when "false" => Vector_Flags := ("-gnateDZSTD_X86", "-gnaty-u");
@@ -61,6 +66,8 @@ project Zlib is
               Zlib_Config.Ada_Compiler_Switches & ("-gnat2022","-gnatyM120","-gnatX", "-gnata");
       end case;
       --  Enable vectorization of the bounded match comparison in every profile.
+      for Switches ("zlib-xz_acceleration.adb") use Compiler'Default_Switches ("Ada") & ("-O3") & Vector_Flags;
+      for Switches ("zlib-lzma_match_finder.adb") use Compiler'Default_Switches ("Ada") & ("-O3");
       for Switches ("zlib-zstd_bits.adb") use Compiler'Default_Switches ("Ada") & ("-O3");
       for Switches ("zlib-zstd_decoder.adb") use Compiler'Default_Switches ("Ada") & ("-O3", "-gnatn") & Vector_Flags;
       for Switches ("zlib-zstd_encoder.adb") use Compiler'Default_Switches ("Ada") & ("-O3", "-gnatn") & Vector_Flags;

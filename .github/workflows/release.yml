@@ -1,0 +1,48 @@
+name: Release source package
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  source-package:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: zlib
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: zlib
+          persist-credentials: false
+      - uses: bracke/project_tools/.github/actions/checkout-ada-siblings@main
+        with:
+          root: zlib
+      - uses: alire-project/setup-alire@v6
+        with:
+          toolchain: gnat_native=15.2.1 gprbuild
+      - name: Build source archive and SHA-256 checksum
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          alr exec -- gprbuild -P tools/drivers/drivers.gpr
+          ./tools/bin/release_driver package
+      - name: Rebuild, compare and test the extracted package and consumer
+        run: ./tools/bin/release_driver verify
+      - name: Record the validated revision and checksum
+        run: |
+          echo "Source commit $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          cat obj/packages/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zlib-source-${{ github.sha }}
+          path: |
+            zlib/obj/packages/zlib-*.tar.gz
+            zlib/obj/packages/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0

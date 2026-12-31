@@ -1,3 +1,4 @@
+with Ada.Finalization;
 with Zlib.Zstd_Output;
 with Zlib.Zstd_Limits;
 with Ada.Unchecked_Deallocation;
@@ -840,8 +841,23 @@ package body Zlib.Zstd_Frames is
    end record;
    package Spans is new Ada.Containers.Vectors (Natural, Span);
    package IO renames Ada.Streams.Stream_IO;
-   type File_Index is new Zstd_Context with record
+   --  Stream_IO handles require an explicit Close, including on exceptions
+   --  and failed index verification. Share ownership rules with one-shot reads.
+   type Input_Owner is new Ada.Finalization.Limited_Controlled with record
       File : IO.File_Type;
+   end record;
+
+   overriding procedure Finalize (Input : in out Input_Owner) is
+   begin
+      if IO.Is_Open (Input.File) then
+         IO.Close (Input.File);
+      end if;
+   exception
+      when IO.Device_Error | IO.Use_Error => null;
+   end Finalize;
+
+   type File_Index is new Zstd_Context with record
+      Input : Input_Owner;
       Entries : Spans.Vector;
       Total : U64 := 0;
       Checked, Ready : Boolean := False;
@@ -1225,10 +1241,10 @@ package body Zlib.Zstd_Frames is
       Dictionary : Byte_Array := [1 .. 0 => 0];
       Options : Zstd_Options := (others => <>)) return Byte_Array
    is
-      File : IO.File_Type;
+      Input : Input_Owner;
    begin
-      Native_Files.Open (File, IO.In_File, Input_Path);
-      return File_Range (File, Offset, Length, Status, Max_Window_Bytes, Dictionary, Options);
+      Native_Files.Open (Input.File, IO.In_File, Input_Path);
+      return File_Range (Input.File, Offset, Length, Status, Max_Window_Bytes, Dictionary, Options);
    exception
       when Storage_Error =>
          Status := Insufficient_Memory;
@@ -1254,8 +1270,8 @@ package body Zlib.Zstd_Frames is
          Map : File_Index renames File_Index (Index.Context.all);
 
       begin
-         Native_Files.Open (Map.File, IO.In_File, Input_Path);
-         if File_Range (Map.File, 0, 0, Status,
+         Native_Files.Open (Map.Input.File, IO.In_File, Input_Path);
+         if File_Range (Map.Input.File, 0, 0, Status,
                         (if Options.Verify_Index then 8 * 1_024 * 1_024 else 1), [], Options, Map'Access)'Length /= 0
          then
             Status := Invalid_Header;
@@ -1290,7 +1306,7 @@ package body Zlib.Zstd_Frames is
       declare
          Map : File_Index renames File_Index (Index.Context.all);
       begin
-         return File_Range (Map.File, Offset, Length, Status, Max_Window_Bytes, Dictionary, Options, Map'Access);
+         return File_Range (Map.Input.File, Offset, Length, Status, Max_Window_Bytes, Dictionary, Options, Map'Access);
       end;
    end Zstd_Read_Indexed;
 end Zlib.Zstd_Frames;

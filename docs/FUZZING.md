@@ -38,7 +38,7 @@ release hardening infrastructure only.
 
 ## Package boundary
 
-The drivers use `Zlib.Fuzzing`, an infrastructure child package. Normal consumer
+The XZ driver uses the public root API. Other drivers use `Zlib.Fuzzing`. Normal consumer
 programs should continue to use only the public root package `Zlib`. The child
 package exists so tools and AUnit smoke tests share the same deterministic
 sequence generator, mutation helpers, target dispatch, result digest, and
@@ -49,6 +49,7 @@ acceptance policy.
 The tool project builds these fuzz drivers:
 
 ```text
+tools/fuzz/fuzz_xz.adb
 tools/fuzz/fuzz_zstd_roundtrip.adb
 tools/fuzz/fuzz_zstd_mutation.adb
 tools/fuzz/fuzz_inflate.adb
@@ -67,7 +68,7 @@ tools/fuzz/fuzz_tiny_buffers.adb
 Build them with:
 
 ```sh
-alr exec -- gprbuild -P tools/tools.gpr
+(cd tools && alr build)
 ```
 
 Each driver accepts optional positional arguments:
@@ -79,6 +80,7 @@ Each driver accepts optional positional arguments:
 Example manual runs:
 
 ```sh
+./tools/bin/fuzz_xz 500 76
 ./tools/bin/fuzz_zstd_roundtrip 500 74
 ./tools/bin/fuzz_zstd_mutation 500 75
 ./tools/bin/fuzz_inflate 500 63
@@ -98,6 +100,7 @@ Example manual runs:
 
 | Driver | Main coverage | Expected deterministic failures allowed |
 | --- | --- | --- |
+| `fuzz_xz` | XZ round trips, parallel ranges, flipped bits and truncations | yes |
 | `fuzz_zstd_roundtrip` | fast levels, magicless frames, checksums, SIMD, seek tables and tiny buffers | no |
 | `fuzz_zstd_mutation` | bounded decoding and range reads of mutated frames | yes |
 | `fuzz_inflate` | arbitrary one-shot zlib/gzip/raw inflate input | yes |
@@ -112,10 +115,11 @@ Example manual runs:
 | `fuzz_lifecycle` | invalid streaming inflate/compress lifecycle sequences | no |
 | `fuzz_tiny_buffers` | one-byte and tiny-buffer streaming decode paths | no |
 
-The summary line includes the target, seed, iteration count, deterministic
+The XZ driver prints the run count and seed. For the shared drivers the summary
+line includes the target, seed, iteration count, deterministic
 success/failure counts, unexpected crash count, digest, last input length, and a
 hex snippet. A nonzero crash count is always a fuzz failure. Deterministic
-non-`Ok` results are allowed only for `fuzz_zstd_mutation`, `fuzz_inflate`,
+non-`Ok` results are allowed only for `fuzz_xz`, `fuzz_zstd_mutation`, `fuzz_inflate`,
 `fuzz_streaming_inflate`, and `fuzz_mutation`. Roundtrip, wrapper, dictionary,
 metadata, flush, lifecycle, level, and tiny-buffer targets fail when any
 deterministic failure is reported.
@@ -163,6 +167,16 @@ zlib installation for normal builds, tests, or release validation. Any future
 system-zlib comparison tool must remain outside the required release path unless
 that dependency decision is explicitly revisited.
 
+### XZ runs
+
+`fuzz_xz` cycles through all nine levels and dictionary logs 12 through 30.
+It varies LC, LP and PB, cycles through all six finder settings,
+exercises custom dictionary sizes and adaptive properties, alternates optional block sizes and
+enables automatic filtering every third trial.
+It compares serial and indexed decoding of two concatenated streams, checks
+an exact range, then repeats the comparison after truncation and mutation.
+On failure, rerun the printed command with the reported iteration and seed.
+
 ### Extended Zstandard runs
 
 `fuzz_zstd_roundtrip` compresses each input twice with opposite `Use_SIMD`
@@ -177,7 +191,7 @@ mutations draw from that corpus or newly generated frames. The corpus lasts
 one run and the seed reproduces the choices. This measures selected decoder
 branches and does not provide whole-program coverage.
 
-`sh tools/soak_zstd.sh` runs each Zstandard target with four fixed seeds
+`./tools/bin/soak_zstd` runs each Zstandard target with four fixed seeds
 and 12,500 iterations per seed for a total of 100,000 cases. An optional
 argument replaces the per-seed count. Linux CI uses 1,000 per seed on
 ordinary changes and runs the full campaign weekly. To replay a failure,

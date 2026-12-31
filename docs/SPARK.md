@@ -23,6 +23,7 @@ The current SPARK-enabled public surface is intentionally narrow and determinist
   streaming inflate/compression failure-state marking.
 - Root-body scalar stream-array no-element marker selection and produced-count calculation shared by streaming and
   one-shot bridge code.
+- The ZIP directory tail check in `Zlib.ZIP_End_Records.Valid_Tail`, including bounds on signature field reads.
 - Root-body scalar validation helper for detecting embedded NUL characters in metadata and archive entry names.
 - Root-body scalar wrapper for native 7z entry-name validation.
 - Root-body scalar wrapper for native 7z byte-availability checks.

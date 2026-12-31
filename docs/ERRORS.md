@@ -1,9 +1,8 @@
 # Errors and status codes
 
-`Zlib` has two public error models:
-
-- one-shot APIs return `Status_Code`;
-- streaming APIs raise `Status_Error` or `Zlib_Error`.
+One-shot APIs and callback codecs such as `XZ_Decompress_Stream` report
+errors through `Status_Code`. Stateful stream filters raise `Status_Error`
+or `Zlib_Error`.
 
 ## One-shot `Status_Code`
 
@@ -24,7 +23,11 @@
 | `Insufficient_Memory` | Not enough memory to hold an intermediate or final result. |
 | `Password_Required` | The archive or member is encrypted and no password was supplied. |
 | `Invalid_Password` | A password was supplied and the encrypted data did not decrypt under it. |
-| `Cancelled` | The caller's cancel callback answered True and the operation stopped before it was complete. |
+| `Cancelled` | A cancellation callback returned True or a codec work budget expired. |
+
+ZIP directory extraction reports `Invalid_Header` for uncounted member records.
+XZ index and checkpoint writers report the same status if their file destination
+refers to the compressed source. Both checks precede publication.
 
 `Status_Image` returns release-contract diagnostic text for each status.
 
@@ -44,6 +47,58 @@ means the AES folder did not decode under the supplied password. A damaged
 archive is indistinguishable from a wrong password and reports the same thing;
 stock 7z hedges the same way.
 
+## XZ decoding and indexed reads
+
+XZ push sessions raise `Status_Error` for lifecycle misuse and `Zlib_Error`
+for malformed data, cancellation or exceeded limits. A failed update, flush or finish
+closes the session and propagates callback exceptions. Earlier verified
+blocks can already have reached the callback. Repeated close is safe.
+The resumable buffer API returns `Step_Error` and a status on data or limit
+failures. Restart the filter after an error. Replacing the arena midstream
+raises `Status_Error`. For diagnostic offsets see [inspection](API.md#inspection-and-recovery).
+Failed file repair and index rebuilding discard staged output. Strict mode
+requires complete recovery. `Reject_Unchecked` returns `Unsupported_Method`
+for unchecked blocks. `XZ_Verify_All` returns the first error after reporting
+each failed block. Remote reads that return zero signal `Input_File_Error`.
+`XZ_Recover` and `XZ_Recover_File` return `Invalid_Header` if no eligible block was recovered
+and `Insufficient_Memory` for a block over budget. Check `Recovered` even
+on failure. `XZ_Code_Into` returns zero written bytes on failure.
+`XZ_Step` can report bytes from earlier verified blocks before a later failure.
+Early_Output also exposes provisional bytes from the failing block. Discard them.
+A damaged checkpoint or v2–v5 sidecar CRC returns `Invalid_Checksum`. Trusted
+loading requires a matching immutable source. A valid CRC cannot establish identity.
+A checkpoint directory or v3–v5 sidecar source fingerprint mismatch returns `Invalid_Checksum` on default loading.
+A version 5 block page can fail on first use after a successful open.
+A shared checkpoint reader returns `Insufficient_Memory` when concurrent
+decoders exhaust the configured budget. `XZ_Recover_Tail` returns provisional
+bytes even on success. `XZ_Recover_Fragments` can deliver unchecked bytes. Inspect reported gaps even
+on success. When automatic Delta repair fails, supply Known_Prefix through the gap. Clearing Continue returns `Cancelled`.
+
+Check `Status` even when the result is empty. Failed indexed reads return
+an empty array, and a zero-length range at the decoded end of file returns
+an empty array with `Ok`. Offsets are zero-based.
+
+| Status | XZ condition |
+| --- | --- |
+| `Invalid_Header` | Malformed metadata, an out-of-bounds range or a read from a closed index. |
+| `Invalid_Checksum` | A stream metadata CRC or a selected block's integrity check failed. |
+| `Unsupported_Method` | The decoder encountered an unsupported filter, check or coding method. |
+| `Unexpected_End_Of_Input` | A callback source ended while the decoder still needed bytes. |
+| `Input_File_Error` | The indexed reader could not open or read the file. |
+| `Insufficient_Memory` | A size limit or the combined workspace budget was exceeded, or allocation failed. |
+| `Cancelled` | The caller returned True from `Cancel` or False from `Progress`. |
+
+`XZ_Open_Index` releases the previous index before opening a file or snapshot. A failed
+open leaves the index closed. Cancelling `XZ_Read_Indexed` leaves the open
+index reusable. A running batch finishes before cancellation returns.
+Range reads verify the stream metadata and decode each overlapping block
+in full. Damage in skipped blocks can go undetected.
+
+For `XZ_Decompress_Stream`, clearing `Continue` stops delivery with `Ok`
+and skips remaining validation. A later error can follow delivered bytes,
+so wait for final success before publishing output. See the
+[XZ API](API.md#xz-encoding-and-indexed-reads) and [memory budgets](CODEC_RESOURCES.md).
+
 ## Memory needed to decode
 
 One-shot decoding needs enough memory for the complete result and codec
@@ -56,14 +111,15 @@ For a fixed output budget use `Inflate_Limited`. For incremental consumption
 use a streaming filter with bounded caller buffers. See the [stack usage
 audit](STACK_USAGE.md) for measurements and platform assumptions.
 
-For ZIP files, `Extract_Archive_File_To_Directory` holds the central directory
-in heap storage and streams unencrypted Stored and Deflate members to files.
-The memory needed for the directory depends on the number of entries and
-their metadata. The streaming buffers are independent of member size.
+For ZIP files, `Extract_Archive_File_To_Directory` scans the central directory
+in a window of at most 196,651 bytes and streams Stored, Shrink, Reduce, Implode, Deflate, Deflate64, BZip2, ZIP-LZMA, XZ,
+Zstandard and PPMd8 members to staged files.
+Listing retains the returned entries and their metadata. The streaming buffers are independent of member size.
 
-Other compression methods and encrypted members can require a single-entry
-archive image and the complete decoded member in memory. Budget for the
-largest such member in addition to the directory and codec workspace.
+Encrypted ZIP members stream through a temporary compressed file. Set
+`Archive_Limits.Max_Temporary_Bytes` to limit intermediate storage.
+An insufficient reservation returns `Insufficient_Memory`. A failure
+creating or writing the temporary file reports `Output_File_Error`.
 
 `Extract_Archive_To_Directory` takes an image the caller already holds in
 memory and is unaffected.
@@ -115,14 +171,14 @@ whole. That holds for extracting one member and for extracting the whole
 archive to a directory, which goes member by member off the catalogue. A compressed header, which `7z a` writes by default, is decoded and then used
 in place, so it costs no more than a plain one.
 
-What remains is the folder, and that is the format's own bound rather than an
-implementation limit: 7z groups files into folders that share one coder chain,
-and any file in a folder requires decoding that whole folder. For a non-solid
-archive a folder is one member, and extracting one 800 KB member from a 9.6 MB
-archive needs about a megabyte. For a solid archive -- also a `7z a` default --
-one folder holds everything, so the cost is the archive's whole decompressed
-content and no amount of streaming can reduce it. Callers who care should write
-archives with `-ms=off`.
+A 7z folder can hold several files sharing one coding stream. Extraction
+spools the current folder beside the destination and checks each member
+before publication. Consecutive members reuse that spool. Reserve disk
+space for a decoded folder and the pending member. Copy, Deflate, BZip2,
+PPMd7, LZMA and LZMA2 single-coder folders use incremental decoders.
+Linear Delta and branch filters keep state across chunks.
+Multi-input coder graphs use disk for intermediate streams. Budget for
+all simultaneously live streams and separately for the pending output file.
 
 ## Output files: written aside, renamed into place
 
@@ -159,9 +215,9 @@ exactly what was there before:
 
 The only thing left behind is a temporary the process could not delete (or
 that a crash interrupted); it carries the `.zlib-partial-` mark so it can be
-recognised and removed. The `*_File_Streaming` helpers and
-`Compress_ZIP_External_File_To_File` write their output file directly, not
-through a temporary.
+recognised and removed. The Deflate, gzip and Inflate file helpers and
+`Compress_ZIP_External_File_To_File` also stage their outputs. Callbacks
+and caller-owned streams can already have received bytes at failure.
 
 ## Streaming exceptions
 
@@ -271,7 +327,7 @@ starts a fresh session. Cleanup code should call
 
 ## Streaming compression flush modes
 
-`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` currently has the same byte-level behavior because the compressor has no cross-block match history; the distinction is preserved in the API and tests. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
+`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` also discards compression history in dictionary sessions. `Sync_Flush` retains it. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
 
 ## Preset dictionary failures
 
@@ -280,3 +336,25 @@ For zlib streams with `FDICT` set, missing caller dictionaries fail with
 not match the stream `DICTID` fail with `Invalid_Checksum`. Streaming APIs use
 `Zlib_Error` for those data failures and `Status_Error` for lifecycle or wrapper
 misuse.
+
+
+### Archive header checks
+
+7z listing and extraction return `Invalid_Checksum` on a start or next
+header CRC mismatch. For encrypted headers, the native writer also records
+the CRC32 of the unpacked header. A mismatch after decryption returns
+`Invalid_Password` because damaged data can look like a wrong password.
+Listing does not read every member to verify its CRC.
+ZIP splitting returns `Unsupported_Method` if a disk cannot hold the full
+end records, including a ZIP64 extension and any comment.
+
+### Encrypted archive data
+
+ZIP and RAR use `Password_Required` for a missing required password.
+A failed verifier reports `Invalid_Password`. If no verifier exists, wrong
+credentials can cause a decoding or checksum error. Encrypted RAR output
+is staged until the available checks succeed. If both CRC and password
+verification are absent, extraction returns `Unsupported_Method` unless
+`Allow_Unverified => True` is set. In that case even `Ok` can accompany
+incorrect data if the password was wrong. A failed ZIP AE-2
+authentication tag returns `Invalid_Checksum`.

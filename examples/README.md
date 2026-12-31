@@ -1,9 +1,24 @@
 # Zlib examples
 
+[`lzma_alone_roundtrip.adb`](lzma_alone_roundtrip.adb) writes both known-size and
+end-marker LZMA streams and checks both bounded decodes. Run `./obj/lzma_alone_roundtrip` after building.
+
+`codec_writers.adb` round-trips LZ4 with a preset dictionary, Brotli, XZ with SHA-256 and a ZIP
+entry compressed with BZip2 and protected by WinZip AES-256. It sets an XZ
+level, dictionary size and binary-tree search. It measures filter choices with `XZ_Optimize`,
+checks the selected settings by round trip and demonstrates push encoding,
+switching from adaptive worker and rate tuning to explicit settings after a flush, sharing one index with sized blocks, ending a padded stream and decoding, then reads across two concatenated XZ streams
+with two workers under a 4 MiB memory limit. It prefetches both blocks into an LRU cache while issuing a shared read with adaptive read-ahead,
+verifies one block and drains a reusable decoder through 13-byte output slices. It also checks input and output limits with
+`Process_Stream`. Its read callback caps each transfer at the requested slice length.
+It checks both accepted input and delivered output. It uses only the public root package. For encrypted ZIP files, the
+seekable reader stages decrypted compressed bytes on disk. Set
+`Archive_Limits.Max_Temporary_Bytes` when extracting to a directory.
+
 Build all examples:
 
 ```sh
-alr exec -- gprbuild -P examples/examples.gpr
+(cd examples && alr build)
 ```
 
 All examples print a short success/status message and set a non-zero process
@@ -90,3 +105,31 @@ Brotli suites cover these paths.
 - `example_raw_support.adb` and `example_raw_support.ads` contain reusable cleanup helpers for raw examples.
   Exception paths close open filters with `Ignore_Error => True`, while top-level examples report `Zlib_Error`
   and `Status_Error` as process failures.
+
+For XZ executable data, including RISC-V, see [branch filter offsets](../docs/API.md#callback-codecs).
+
+## Reading volume sets
+
+Use `Split_ZIP_File (Source, "out.zip", 65_536, Status)` to create ZIP disks.
+The source catalogue can be in any order. For ZIP64 archives, size the
+disks to fit the end records including any extensible data. Keep the default RAR verification
+policy unless the application can independently verify unchecked entries.
+ZIP and 7z file writers and extractors preserve timestamps and ordinary
+Unix permissions where supported. Use a private destination for extraction
+of relative symbolic links. The [Linux backup example](../docs/API.md#trusted-linux-metadata)
+shows the separate trusted restoration step for ownership, ACLs, user xattrs and hard links. For word-oriented data,
+`Seven_Zip_Filtered` accepts `Seven_Zip_Filter_Swap2` and `Seven_Zip_Filter_Swap4`.
+
+Use UTF-8 for 7z member names and passwords. To write Deflate64, pass
+`Seven_Zip_Codec_Deflate64` to `Seven_Zip_Files` or `Seven_Zip_Filtered`.
+Give ZIP and 7z members distinct paths. For example, `sub/item` and
+`sub\item` name the same output. Reserve trailing separators for directories.
+
+Empty ZIP and 7z archives list successfully with zero members. The archive listing and extraction
+helpers can read complete ZIP and 7z files with prepended stubs.
+
+Use `Discover_Archive_Volumes (First_Path, Status)` for numbered ZIP, 7z or RAR
+parts and CAB sets. For 7z, pass the ordered paths to `List_Seven_Zip_Volumes`
+or `Extract_Seven_Zip_Volumes_To_File`. Check for `Ok` before passing the paths to the format-specific
+reader. For CAB, `Extract_CAB (Paths, Name, Consumer'Access, Status)`
+delivers the member in chunks. See [archive APIs](../docs/API.md).

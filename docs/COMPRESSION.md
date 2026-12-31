@@ -5,6 +5,23 @@ gzip output helpers, and a small public selection layer. `Deflate` and `Deflate_
 zlib-wrapped Deflate streams. `GZip` and `GZip_File` write gzip-wrapped Deflate
 streams. The compressor exposes a broad Compression_Level API, but the exact Compression_Mode API remains the precise block-strategy control surface.
 
+## Additional compression formats
+
+For known-size legacy .lzma output, pass the complete input to
+[`LZMA_Alone_Compress`](API.md#standalone-lzma).
+For unknown input sizes, use `LZMA_Alone_Compress_Stream (Read, Write, Status)`.
+Return a zero count at EOF. The encoder emits an end marker. Discard partial output on failure.
+
+See [callback codecs](API.md#callback-codecs) for LZ4, Brotli, XZ and BZip2.
+Use `Process_Stream` to reserve workspace across a batch of workers and
+apply cumulative transfer limits. Brotli exposes window logs 10 through 24.
+Parallel BZip2 emits one ordered stream. `Deflate_Raw_Stream` passes up
+to 32 KiB of history to the next job and inserts sync-flush boundaries.
+ZIP writers also accept BZip2, LZMA, Zstandard and PPMd8 with restart
+restoration. Typed file-list writers stage compressed members on disk. Preset zlib dictionary
+compression uses the last 32 KiB for matching while DICTID covers the entire
+dictionary. The data checksum covers only the input bytes.
+
 ## Explicit modes
 
 ### Stored mode
@@ -114,7 +131,6 @@ most conservative option. `Deflate_Fixed` or `Deflate (Auto)` may be used only
 when the consumer explicitly chooses smaller objects over stored-block
 simplicity.
 
-
 ## Streaming compression
 
 Streaming compression supports zlib-wrapped and gzip-wrapped stored,
@@ -152,7 +168,6 @@ perform optimal parsing.
 payload and a CRC32/ISIZE trailer after the final block. `Header => Raw_Deflate`
 emits only raw Deflate payload bytes for `Mode => Stored`, `Fixed`, `Dynamic`,
 or `Auto`.
-
 
 ## Cross-API equivalence contract
 
@@ -196,7 +211,6 @@ roundtrips. Raw Deflate output is covered separately by the raw compression
 and cross-wrapper conformance suites. Streaming dynamic-Huffman compression uses
 the same default lazy LZ77 policy as one-shot dynamic compression for a single
 buffered block, while still preserving streaming block-local emission.
-
 
 ### Frozen streaming lifecycle
 
@@ -253,18 +267,16 @@ can emit multi-entry archives, directory members and explicit ZIP64 metadata.
 Broader 7z creation and extraction is available only through native in-process
 APIs; unsupported requests fail closed without invoking a local `7z`
 executable. Streaming compression
-supports sync flush and full flush; full flush is currently byte-equivalent to
-sync flush because there is no cross-block match history to reset. Optional gzip
+supports sync flush and full flush; full flush clears the history
+of a dictionary session. Optional gzip
 metadata is available only through explicit metadata overloads and includes
 MTIME, OS, XFL, FEXTRA, FNAME, FCOMMENT, and FHCRC.
-
 
 ## Raw dynamic compression note
 
 `Raw_Deflate` supports `Stored`, `Fixed`, `Dynamic`, and `Auto`. Raw output contains only Deflate
 blocks. `Auto` uses the same block-local policy for all three formats. `Deflate` and
 `Deflate_File` emit zlib streams. `GZip` and `GZip_File` emit gzip streams.
-
 
 ## Raw dynamic compression
 
@@ -291,7 +303,6 @@ Wrong-wrapper inputs fail deterministically: zlib output is accepted only by
 by `Inflate_With_Header (..., GZip)`, and raw output is accepted only by
 `Inflate_With_Header (..., Raw_Deflate)`.
 
-
 ## Raw Deflate compression output
 
 Raw Deflate output is available through `Deflate_Raw`, `Deflate_Raw_File`, and
@@ -302,7 +313,6 @@ data only and intentionally omits all zlib and gzip wrapper bytes.
 Use raw output only for protocols or containers that already provide their own
 framing and integrity checks. Use `Deflate`/`Deflate_File` for zlib streams and
 `GZip`/`GZip_File` for gzip members.
-
 
 ## Raw Deflate release hardening
 
@@ -334,10 +344,9 @@ overloads only when a caller explicitly needs gzip header fields such as name,
 comment, MTIME, OS, or FHCRC. Metadata never changes the Deflate payload policy
 and never changes the trailer CRC32/ISIZE semantics.
 
-
 ## Streaming compression flush modes
 
-`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` currently has the same byte-level behavior because the compressor has no cross-block match history; the distinction is preserved in the API and tests. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
+`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` also discards compression history in dictionary sessions. `Sync_Flush` retains it. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
 
 ## Compression level policy
 
@@ -420,7 +429,10 @@ choose dictionary-backed matches.
 
 ## Streaming file APIs
 
-Bounded-memory file helpers are available for consumers that must process files without buffering the complete input or output in memory:
+File-to-file Deflate, gzip and Inflate helpers stage output beside the
+destination. They replace it only on success. Gzip header metadata and
+multiple gzip members use the same bounded buffers. The following
+helpers also expose explicit streaming modes.
 
 ```ada
 Inflate_File_Streaming

@@ -10,6 +10,27 @@ reuses this storage across blocks. `Compress_Close` releases it, and scope exit
 also releases the storage. The matcher keeps temporary tokens on the heap.
 See [stack usage](STACK_USAGE.md) for release measurements.
 
+For known-size legacy .lzma output, pass the complete input to
+[`LZMA_Alone_Compress`](API.md#standalone-lzma).
+For unknown input sizes, use `LZMA_Alone_Compress_Stream (Read, Write, Status)`.
+Return a zero count at EOF. The encoder emits an end marker. Discard partial output on failure.
+
+For [other callback encoders](API.md#callback-codecs), `Compress_Stream`
+takes explicit `LZ4_Frame`, `Brotli_Stream`, `XZ_Stream` or `BZip2_Stream`.
+For caller-owned XZ scratch, prepare a pool and use `XZ_Parallel_Stream`.
+Reserve space for explicit filters with `Filtered => True` in
+`XZ_Parallel_Size`. Set Blocks_Per_Stream to split the output into
+concatenated streams. For periodic tuning set Target_Rate on `XZ_Start`. For manual tuning use
+[`XZ_Optimize`](API.md#xz-encoding-and-indexed-reads).
+
+The `Compress_Stream` XZ writer keeps one stream open and spools long indexes to temporary
+storage. Use `Workers` for independent blocks. Each XZ worker reuses
+match tables and starts a fresh dictionary per block. Defaults are level 3,
+64 KiB blocks and a 64 KiB dictionary. For larger matches, pass
+`XZ_Settings => (7, 20), XZ_Block_Bytes => 1_048_576` to the stream or file
+encoder. See [XZ settings](API.md#xz-encoding-and-indexed-reads). Pass `Preset` and
+`Dictionary_ID` for LZ4 frames with shared history.
+
 Only the root package is required:
 
 ```ada
@@ -18,6 +39,9 @@ with Zlib;
 ```
 
 Do not depend on internal child packages.
+
+For LZ4, Brotli, XZ and BZip2 use [Compress_Stream](API.md#callback-codecs).
+Dictionary-enabled Deflate retains up to 32 KiB between blocks until full flush.
 
 For Zstandard use `Zstd_Compress_Stream` with callbacks or a `Zstd_Filter`
 in `Zstd_Encode` mode for explicit flush and caller-owned buffers.
@@ -230,9 +254,8 @@ Compression-ratio tuning is bounded by the public level-to-policy mapping and
 expanded high-level match-search effort. Levels 8 and 9 use bounded
 block-local optimal parsing.
 
-Sync flush and full flush are supported for streaming compression. Full flush is
-currently byte-equivalent to sync flush because the compressor has no cross-block
-match history to reset.
+Sync flush and full flush are supported for streaming compression. Full flush
+discards dictionary history. Sync flush retains it.
 
 Streaming compression emits zlib, gzip, and raw Deflate streams. ZIP output
 exists only through the one-shot/file-list `ZIP`, `ZIP_File`, and `ZIP_Files`
@@ -240,7 +263,6 @@ helpers.
 
 Default gzip output remains the deterministic minimal header. Optional metadata
 output is available only through explicit metadata overloads.
-
 
 ## Raw Deflate compression
 
@@ -255,13 +277,11 @@ header, gzip CRC32 trailer, or gzip ISIZE trailer. Raw output has no checksum;
 use it only for containers or protocols that explicitly provide their own
 framing and validation.
 
-
 ## Raw dynamic compression note
 
 `Raw_Deflate` supports `Stored`, `Fixed`, `Dynamic`, and `Auto`. Raw output contains only Deflate
 blocks. `Auto` uses the same block-local policy for all three formats. `Deflate` and
 `Deflate_File` emit zlib streams. `GZip` and `GZip_File` emit gzip streams.
-
 
 ## Raw dynamic compression
 
@@ -291,7 +311,6 @@ Deflate block has been emitted and all pending output has been drained.
 `Stream_End` becomes true only after the raw final block has been decoded and all
 pending inflated output has been drained.
 
-
 ## Streaming raw Deflate compression
 
 `Deflate_Init (Header => Raw_Deflate, Mode => Stored|Fixed|Dynamic|Auto)` opens
@@ -303,7 +322,6 @@ For raw Deflate, `Compress_Stream_End` means the final Deflate block has been
 fully emitted and drained. There is no zlib Adler-32 or gzip CRC32/ISIZE trailer
 to emit. Small output buffers are supported; callers must collect every byte
 reported through `Out_Last` before retrying.
-
 
 ## Raw Deflate release hardening
 
@@ -340,10 +358,9 @@ For `Header => Zlib_Header`, `Header => Default`, and `Header => Raw_Deflate`,
 non-default metadata is rejected with `Status_Error` rather than silently
 ignored.
 
-
 ## Streaming compression flush modes
 
-`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` currently has the same byte-level behavior because the compressor has no cross-block match history; the distinction is preserved in the API and tests. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
+`Sync_Flush` forces currently buffered compression input into the Deflate stream without ending it. It finishes the current block as non-final and emits an empty non-final stored block on a byte boundary. `Full_Flush` also discards compression history in dictionary sessions. `Sync_Flush` retains it. Neither mode emits zlib/gzip trailers, and `Compress_Stream_End` remains `False` until `Finish`. Flush output may require repeated drain calls with small output buffers. `Finish` after a partially drained flush completes the pending flush work and then finalizes the stream. After stream end, `Sync_Flush` and `Full_Flush` are lifecycle misuse and raise `Status_Error`. Streaming inflate treats `Sync_Flush` and `Full_Flush` as `No_Flush`; Deflate flush markers are ordinary stored blocks.
 
 ## Level-based streaming initialization
 
@@ -383,7 +400,10 @@ The API is rejected with `Status_Error` for gzip and raw Deflate wrappers.
 
 ## Streaming file APIs
 
-Bounded-memory file helpers are available for consumers that must process files without buffering the complete input or output in memory:
+File-to-file Deflate, gzip and Inflate helpers stage output beside the
+destination. They replace it only on success. Gzip header metadata and
+multiple gzip members use the same bounded buffers. The following
+helpers also expose explicit streaming modes.
 
 ```ada
 Inflate_File_Streaming

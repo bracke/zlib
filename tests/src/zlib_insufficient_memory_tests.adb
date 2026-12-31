@@ -89,7 +89,7 @@ package body Zlib_Insufficient_Memory_Tests is
       Key : constant Byte_Array := AES.Derive_Key ("test", Empty, 19);
       Status : Status_Code := Ok;
       Image : constant Byte_Array := Container.Encrypted_Header_Archive
-        (Empty, AES.Encrypt_CBC (Key, IV, AES.Pad_To_Block (Packed)), Packed'Length, 1, IV, 16#5D#, Status);
+        (Empty, AES.Encrypt_CBC (Key, IV, AES.Pad_To_Block (Packed)), Packed'Length, [1], IV, 16#5D#, Status);
       Info : Container.Start_Header_Info;
       Passed : Boolean := False;
       Fail : Boolean := False;
@@ -122,7 +122,7 @@ package body Zlib_Insufficient_Memory_Tests is
       declare
          task Runner with Storage_Size => Runner_Stack;
          task body Runner is
-            Offset : Natural;
+            Offset : Interfaces.Unsigned_64;
             function Read return Byte_Array is
               (Zlib.Seven_Zip_Header_Reading.Decode_Encoded_Header
                  (Image, "test", Info, Decode'Access, null, Offset, Status));

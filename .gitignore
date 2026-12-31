@@ -23,3 +23,14 @@
 /debug_bcj2_*
 /dump_7z_*
 tests/zip-entry-count-work/
+
+# Local Alire state and generated crate configurations
+/examples/alire/
+/examples/config/
+/tools/alire/
+/tools/config/
+
+# Local settings and scratch outputs
+/.claude/settings.local.json
+/Multi_Member
+/solid/s.7z

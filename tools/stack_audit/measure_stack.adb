@@ -13,7 +13,8 @@ procedure Measure_Stack is
    package CLI renames Ada.Command_Line;
    package IO renames Ada.Text_IO;
    type Operation is
-     (Idle, Deflate_One, Deflate_Store, Inflate_One, Gzip_One, Gunzip_One, Raw_One, Deflate_Filter, Inflate_Filter,
+     (Idle, Alone_Encode, Alone_Decode,
+      Deflate_One, Deflate_Store, Inflate_One, Gzip_One, Gunzip_One, Raw_One, Deflate_Filter, Inflate_Filter,
       Deflate_Chunked, Inflate_Chunked, Zstd_One, Unzstd_One, Zstd_Callback, Unzstd_Callback,
       Zstd_Resumable, Unzstd_Resumable,
       Zstd_Into, Unzstd_Into, Zstd_Arena, Unzstd_Arena, Unzstd_Arena_Exact);
@@ -123,6 +124,8 @@ procedure Measure_Stack is
    begin
       case Op is
          when Idle => null;
+         when Alone_Encode => Write (LZMA_Alone_Compress (Plain.all, Status));
+         when Alone_Decode => Write (LZMA_Alone (Source.all, Status, Size));
          when Deflate_One => Write (Deflate (Plain.all, Status => Status));
          when Deflate_Store => Write (Deflate_Stored (Plain.all, Status));
          when Gzip_One => Write (GZip (Plain.all, Status => Status));
@@ -159,6 +162,7 @@ begin
    case Op is
       when Inflate_One | Inflate_Filter | Inflate_Chunked =>
          Source := new Byte_Array'(Deflate (Plain.all, Status => Status));
+      when Alone_Decode => Source := new Byte_Array'(LZMA_Alone_Compress (Plain.all, Status));
       when Gunzip_One => Source := new Byte_Array'(GZip (Plain.all, Status => Status));
       when Raw_One => Source := new Byte_Array'(Deflate_Raw (Plain.all, Status => Status));
       when Unzstd_One | Unzstd_Callback | Unzstd_Resumable | Unzstd_Into | Unzstd_Arena_Exact =>
@@ -201,6 +205,7 @@ begin
    end if;
    case Op is
       when Idle => null;
+      when Alone_Encode => pragma Assert (LZMA_Alone (Dest (1 .. Made), Status, Size) = Plain.all);
       when Deflate_One | Deflate_Filter | Deflate_Chunked | Deflate_Store | Gzip_One =>
          pragma Assert (Inflate (Dest (1 .. Made), Status) = Plain.all);
       when Zstd_One | Zstd_Callback | Zstd_Resumable | Zstd_Into | Zstd_Arena =>
