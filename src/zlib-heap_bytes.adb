@@ -16,14 +16,14 @@ package body Zlib.Heap_Bytes is
       Item.Data := new Byte_Array (1 .. Length);
    end Allocate;
 
-   function Create (First, Last : Natural) return Holder is
+   function Create (First : Natural; Last : Integer) return Holder is
    begin
       return Item : Holder do
          Item.Data := new Byte_Array (First .. Last);
       end return;
    end Create;
 
-   function Filled (First, Last : Natural; Value : Byte) return Holder is
+   function Filled (First : Natural; Last : Integer; Value : Byte) return Holder is
    begin
       return Item : Holder := Create (First, Last) do
          Item.Data.all := [others => Value];

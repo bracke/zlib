@@ -32,9 +32,10 @@ package Zlib.Heap_Bytes is
    --  @param Item   the holder
    --  @param Length number of bytes; zero gives an empty array
 
-   function Create (First, Last : Natural) return Holder;
-   function Filled (First, Last : Natural; Value : Byte) return Holder;
+   function Create (First : Natural; Last : Integer) return Holder;
+   function Filled (First : Natural; Last : Integer; Value : Byte) return Holder;
    --  Build in place so the array can be renamed in a declarative part.
+   --  Last below First gives an empty array, as First .. First - 1 does.
 
    type Stream_Access is access Ada.Streams.Stream_Element_Array;
    type Stream_Holder is new Ada.Finalization.Limited_Controlled with record
