@@ -168,6 +168,25 @@ package body Zlib_GZip_Broader_Compat_Tests is
         (GZip_All_Optional, Expected_Hello, "gzip FEXTRA FNAME FCOMMENT FHCRC inflate");
    end Test_Inflate_FExtra_Name_Comment;
 
+   --  A header without FEXTRA, and one whose FEXTRA is empty: Extra gives
+   --  an empty array, not a range check.
+   procedure Test_Empty_Extra (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Plain : constant Zlib.Byte_Array :=
+        [16#1F#, 16#8B#, 16#08#, 16#00#, 16#00#, 16#00#, 16#00#, 16#00#, 16#00#, 16#FF#];
+      Empty : constant Zlib.Byte_Array :=
+        [16#1F#, 16#8B#, 16#08#, 16#04#, 16#00#, 16#00#, 16#00#, 16#00#, 16#00#, 16#FF#, 16#00#, 16#00#];
+      Metadata : Zlib.GZip_Metadata;
+      Status   : Zlib.Status_Code;
+   begin
+      Zlib.Read_GZip_Header (Plain, Metadata, Status);
+      Assert (Status = Zlib.Ok and then not Zlib.Has_Extra (Metadata), "a header without FEXTRA reads");
+      Assert (Zlib.Extra (Metadata)'Length = 0, "and has no extra bytes");
+      Zlib.Read_GZip_Header (Empty, Metadata, Status);
+      Assert (Status = Zlib.Ok and then Zlib.Has_Extra (Metadata), "an empty FEXTRA reads");
+      Assert (Zlib.Extra (Metadata)'Length = 0, "and has no extra bytes either");
+   end Test_Empty_Extra;
+
    procedure Test_Truncated_XLEN_Rejected (T : in out AUnit.Test_Cases.Test_Case'Class) is
       pragma Unreferenced (T);
       Status : Zlib.Status_Code;
@@ -473,6 +492,7 @@ package body Zlib_GZip_Broader_Compat_Tests is
       Register_Routine
         (T, Test_Inflate_FExtra_Name_Comment'Access,
          "inflate gzip with FEXTRA FNAME FCOMMENT FHCRC");
+      Register_Routine (T, Test_Empty_Extra'Access, "empty or absent FEXTRA");
       Register_Routine (T, Test_Truncated_XLEN_Rejected'Access, "truncated XLEN rejected");
       Register_Routine (T, Test_Truncated_FExtra_Rejected'Access, "truncated FEXTRA rejected");
       Register_Routine (T, Test_Output_FExtra_Roundtrip'Access, "gzip output with FEXTRA roundtrips");
