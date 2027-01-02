@@ -89,7 +89,7 @@ package body Zlib.XZ_Acceleration is
             Different : Interfaces.Unsigned_32;
             LF : constant Character := ASCII.LF;
          begin
-            Asm ("ld1 %{v0.16b-v3.16b%}, [%1]" & LF & "ld1 %{v4.16b-v7.16b%}, [%2]" & LF &
+            Asm ("ld1 {v0.16b-v3.16b}, [%1]" & LF & "ld1 {v4.16b-v7.16b}, [%2]" & LF &
                  "eor v0.16b, v0.16b, v4.16b" & LF & "eor v1.16b, v1.16b, v5.16b" & LF &
                  "eor v2.16b, v2.16b, v6.16b" & LF & "eor v3.16b, v3.16b, v7.16b" & LF &
                  "orr v0.16b, v0.16b, v1.16b" & LF & "orr v2.16b, v2.16b, v3.16b" & LF &
