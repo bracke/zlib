@@ -5336,6 +5336,18 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
    --  @return the .7z image with an encrypted header when Status is Ok
 
+   procedure Encrypt_Seven_Zip_File_Header
+     (Archive_Path : String;
+      Password     : String;
+      Status       : out Status_Code);
+   --  Encrypt_Seven_Zip_Header for an archive file of any size, in its place:
+   --  the packed data stays where it is and only the header is read and
+   --  written anew. A failure part way leaves a file that is no archive, so
+   --  call it for one that is not published yet.
+   --  @param Archive_Path a complete .7z file with a plain header
+   --  @param Password the archive password (also used for the data, by convention)
+   --  @param Status set to Ok on success, otherwise a deterministic failure code
+
    function Extract_Seven_Zip_Metadata
      (Archive_Image : Byte_Array;
       Entry_Name    : String;

@@ -4682,6 +4682,57 @@ package body Zlib_Seven_Zip_Tests is
       end;
    end Test_Password_UTF8;
 
+   procedure Test_File_Header_Encryption (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Path     : constant String := Base_Path ("hidden.7z");
+      Output   : constant String := Base_Path ("hidden.out");
+      Input    : constant String := Base_Path ("hidden.txt");
+      Password : constant String := "names too";
+
+      --  Archives whose header is short, and long enough to shrink as it is packed.
+      procedure Check (Count : Positive) is
+         function Name_Of (Index : Positive) return US.Unbounded_String is
+           (US.To_Unbounded_String ("secret folder/a secret name" & Index'Image & ".txt"));
+         Inputs : constant Zlib.Text_Array (1 .. Count) := [others => US.To_Unbounded_String (Input)];
+         Names  : constant Zlib.Text_Array (1 .. Count) := [for I in 1 .. Count => Name_Of (I)];
+         Status : Zlib.Status_Code;
+         Last   : constant String := US.To_String (Names (Count));
+      begin
+         Zlib.Seven_Zip_LZMA2_Encrypted_Files (Inputs, Path, Names, Password, Status);
+         Assert (Status = Zlib.Ok, "encrypted files " & Status'Image);
+         Zlib.Encrypt_Seven_Zip_File_Header (Path, Password, Status);
+         Assert (Status = Zlib.Ok, "header of the file " & Status'Image);
+         declare
+            Unused : constant Zlib.Archive_Entry_Array := Zlib.List_Archive_File_Entries (Path, "", Status);
+         begin
+            Assert (Status /= Zlib.Ok and then Unused'Length = 0, "no name is listed without the password");
+         end;
+         Assert (Zlib.List_Archive_File_Entries (Path, Password, Status)'Length = Count and then Status = Zlib.Ok,
+                 "listed with it " & Status'Image);
+         Zlib.Extract_Archive_File_Entry_To_File (Path, Last, Output, Password, Status);
+         Assert (Status = Zlib.Ok and then Read_File (Output) = Payload, "extracted with it " & Status'Image);
+         --  Names are UTF-16 in a plain header.
+         declare
+            Data  : constant Zlib.Byte_Array := Read_File (Path);
+            Plain : constant Zlib.Byte_Array (1 .. 6) :=
+              [Character'Pos ('s'), 0, Character'Pos ('e'), 0, Character'Pos ('c'), 0];
+         begin
+            Assert ((for all I in Data'First .. Data'Last - 5 => Data (I .. I + 5) /= Plain),
+                    "nothing of the plain header stays in the file");
+         end;
+         Delete_If_Exists (Path);
+         Delete_If_Exists (Output);
+      end Check;
+      Status : Zlib.Status_Code;
+   begin
+      Write_File (Input, Payload);
+      Check (1);
+      Check (200);
+      Zlib.Encrypt_Seven_Zip_File_Header (Input, Password, Status);
+      Assert (Status /= Zlib.Ok and then Read_File (Input) = Payload, "what is no archive stays as it is");
+      Delete_If_Exists (Input);
+   end Test_File_Header_Encryption;
+
    procedure Test_International (T : in out AUnit.Test_Cases.Test_Case'Class) is
       pragma Unreferenced (T);
       function C (N : Natural) return Character is (Character'Val (N));
@@ -12721,6 +12772,7 @@ package body Zlib_Seven_Zip_Tests is
       Register_Routine (T, Test_Empty_Archives'Access, "empty ZIP and 7z images and files");
       Register_Routine (T, Test_Deflate64'Access, "7z Deflate64 and filter chains");
       Register_Routine (T, Test_Password_UTF8'Access, "UTF-8 passwords for 7z headers and data");
+      Register_Routine (T, Test_File_Header_Encryption'Access, "names hidden in an archive file");
       Register_Routine (T, Test_International'Access, "UTF-8, prefixed and multi-folder encoded 7z headers");
       Register_Routine (T, Test_Catalogue_Counts'Access, "reject inconsistent 7z catalogues");
       Register_Routine (T, Test_Header_Integrity'Access, "7z listing and file header CRCs");
