@@ -13697,6 +13697,103 @@ package body Zlib is
           (Archive, Password, Encode_Header'Access, Status);
    end Encrypt_Seven_Zip_Header;
 
+   procedure Encrypt_Seven_Zip_File_Header
+     (Archive_Path : String;
+      Password     : String;
+      Status       : out Status_Code)
+   is
+      package SIO renames Ada.Streams.Stream_IO;
+
+      File : SIO.File_Type;
+
+      --  Length bytes from Index on, 1 the file's first.
+      function Bytes_At (Index : SIO.Positive_Count; Length : Positive) return Byte_Array is
+         Data : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Length));
+         Last : Ada.Streams.Stream_Element_Offset;
+      begin
+         SIO.Read (File, Data, Last, Index);
+         if Last /= Data'Last then
+            raise Ada.IO_Exceptions.End_Error;
+         end if;
+         return Result : Byte_Array (1 .. Length) do
+            for I in Result'Range loop
+               Result (I) := Byte (Data (Ada.Streams.Stream_Element_Offset (I)));
+            end loop;
+         end return;
+      end Bytes_At;
+
+      procedure Put (Data : Byte_Array; Index : SIO.Positive_Count) is
+         Bytes : Ada.Streams.Stream_Element_Array (1 .. Data'Length);
+      begin
+         for I in Bytes'Range loop
+            Bytes (I) := Ada.Streams.Stream_Element (Data (Data'First + Natural (I - 1)));
+         end loop;
+         SIO.Write (File, Bytes, Index);
+      end Put;
+
+      function U64_At (Data : Byte_Array; First : Positive) return Interfaces.Unsigned_64 is
+         Result : Interfaces.Unsigned_64 := 0;
+      begin
+         for I in reverse 0 .. 7 loop
+            Result := Interfaces.Shift_Left (Result, 8) or Interfaces.Unsigned_64 (Data (First + I));
+         end loop;
+         return Result;
+      end U64_At;
+
+      function Encode_Header
+        (Input      : Byte_Array;
+         LZMA_Props : in out Byte) return Byte_Array is (LZMA_Encode_Selected (Input, LZMA_Props));
+   begin
+      Status := Input_File_Error;
+      Native_Files.Open (File, SIO.In_File, Archive_Path);
+      declare
+         Start     : constant Byte_Array := Bytes_At (1, 32);
+         Pack_Size : constant Interfaces.Unsigned_64 := U64_At (Start, 13);
+         Size      : constant Interfaces.Unsigned_64 := U64_At (Start, 21);
+         Whole     : constant Interfaces.Unsigned_64 := Interfaces.Unsigned_64 (SIO.Size (File));
+      begin
+         if not Seven_Zip_Container.Has_Archive_Signature (Start)
+           or else Size = 0 or else Size > Interfaces.Unsigned_64 (Natural'Last)
+           or else Whole < 32 or else Pack_Size > Whole - 32 or else Size > Whole - 32 - Pack_Size
+         then
+            Status := Unsupported_Method;
+            SIO.Close (File);
+            return;
+         end if;
+         declare
+            At_Header : constant SIO.Positive_Count := SIO.Positive_Count (Pack_Size) + 33;
+            --  A new start, and what stands behind the packed data.
+            Tail      : constant Byte_Array :=
+              Zlib.Seven_Zip_Header_Encryption.Encrypted_Tail
+                (Bytes_At (At_Header, Positive (Size)), Pack_Size, Password, Encode_Header'Access, Status);
+         begin
+            SIO.Close (File);
+            if Status /= Ok then
+               return;
+            end if;
+            Status := Output_File_Error;
+            Native_Files.Open (File, SIO.Out_File, Archive_Path);
+            Put (Tail (Tail'First + 32 .. Tail'Last), At_Header);
+            Put (Tail (Tail'First .. Tail'First + 31), 1);
+            SIO.Close (File);
+            Status := Ok;
+         end;
+      end;
+   exception
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+         if SIO.Is_Open (File) then
+            SIO.Close (File);
+         end if;
+      when others =>
+         if Status = Ok then
+            Status := Output_File_Error;
+         end if;
+         if SIO.Is_Open (File) then
+            SIO.Close (File);
+         end if;
+   end Encrypt_Seven_Zip_File_Header;
+
    --  Catalogue every member of a 7z archive through the internal native
    --  listing package. Root-only LZMA encoded-header decoding remains a
    --  callback because it depends on root-body codec entry points.
