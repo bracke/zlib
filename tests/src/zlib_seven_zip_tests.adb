@@ -12598,11 +12598,91 @@ package body Zlib_Seven_Zip_Tests is
          Assert (False, "Extract_Archive_To_Directory raised");
    end Test_Extract_Archive_To_Directory;
 
+   procedure Test_File_List_Checks_Every_Folder_First
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Archive_Path : constant String := "obj/file-list-folders.7z";
+      Output_Dir   : constant String := "obj/file-list-folders-out";
+      Names  : constant Zlib.Text_Array :=
+        [US.To_Unbounded_String ("first.txt"), US.To_Unbounded_String ("second.txt")];
+      Paths  : constant Zlib.Text_Array :=
+        [US.To_Unbounded_String ("obj/file-list-first.bin"),
+         US.To_Unbounded_String ("obj/file-list-second.bin")];
+      First  : Zlib.Byte_Array (1 .. 150_000);
+      Second : Zlib.Byte_Array (1 .. 90_000);
+      Status : Zlib.Status_Code;
+
+      procedure Clean is
+      begin
+         Delete_If_Exists (Archive_Path);
+         Delete_If_Exists (Output_Dir);
+         for Path of Paths loop
+            Delete_If_Exists (US.To_String (Path));
+         end loop;
+      end Clean;
+   begin
+      Clean;
+      for I in First'Range loop
+         First (I) := Zlib.Byte ((I mod 977) * (I mod 89) mod 251);
+      end loop;
+      for I in Second'Range loop
+         Second (I) := Zlib.Byte (I * 13 / 5 mod 241);
+      end loop;
+      Write_File (US.To_String (Paths (1)), First);
+      Write_File (US.To_String (Paths (2)), Second);
+      --  One folder for each file.
+      Zlib.Seven_Zip_Files (Paths, Archive_Path, Names, Zlib.Seven_Zip_Codec_LZMA, Status);
+      Assert (Status = Zlib.Ok, "two-folder archive is created");
+
+      Zlib.Extract_Seven_Zip_Files (Archive_Path, Output_Dir, Names, Status);
+      Assert (Status = Zlib.Ok, "two-folder file list is extracted: " & Status'Image);
+      Assert
+        (Read_File (Output_Dir & "/first.txt") = First
+         and then Read_File (Output_Dir & "/second.txt") = Second,
+         "two-folder file list restores both files");
+      Delete_If_Exists (Output_Dir);
+
+      declare
+         Image : Zlib.Byte_Array := Read_File (Archive_Path);
+         --  The packed data ends where the start header says. The second
+         --  folder is last.
+         Packed : constant Natural :=
+           Natural (Image (Image'First + 12)) + 256 * Natural (Image (Image'First + 13))
+           + 65_536 * Natural (Image (Image'First + 14));
+         Inside_Second : constant Natural := Image'First + 32 + Packed - 200;
+      begin
+         Image (Inside_Second) := Image (Inside_Second) xor 1;
+         Write_File (Archive_Path, Image);
+      end;
+      Zlib.Extract_Seven_Zip_Files (Archive_Path, Output_Dir, Names, Status);
+      Assert (Status /= Zlib.Ok, "damage in the second folder is found: " & Status'Image);
+      Assert
+        (not Ada.Directories.Exists (Output_Dir),
+         "nothing is written when a later folder is damaged");
+      Zlib.Extract_Seven_Zip_File (Archive_Path, Output_Dir & "/one/first.txt", "first.txt", Status);
+      Assert
+        (Status = Zlib.Ok and then Read_File (Output_Dir & "/one/first.txt") = First,
+         "an undamaged member is still extracted: " & Status'Image);
+      Zlib.Extract_Seven_Zip_File (Archive_Path, Output_Dir & "/two/second.txt", "second.txt", Status);
+      Assert
+        (Status /= Zlib.Ok and then not Ada.Directories.Exists (Output_Dir & "/two"),
+         "a damaged member leaves no directory behind");
+      Clean;
+   exception
+      when others =>
+         Clean;
+         raise;
+   end Test_File_List_Checks_Every_Folder_First;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
       use AUnit.Test_Cases.Registration;
    begin
+      Register_Routine
+        (T, Test_File_List_Checks_Every_Folder_First'Access,
+         "7z file lists check every folder before writing");
       Register_Routine
         (T, Test_AES_Encrypt_Decrypt_Roundtrip'Access,
          "native 7z AES-256 encrypt/decrypt round-trip");

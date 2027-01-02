@@ -5419,7 +5419,10 @@ package Zlib is
       Status       : out Status_Code);
    --  Neutral file-list extractor name. It uses Extract_Seven_Zip semantics
    --  for each selected entry; unsupported 7z methods fail closed with a
-   --  non-Ok status.
+   --  non-Ok status. All entries are checked before any is written, so a list
+   --  that spans several folders decodes each of them twice. Memory use does
+   --  not grow with the archive or the files; the current folder is spooled to
+   --  a temporary file.
    --  @param Input_Path source .7z archive
    --  @param Output_Dir destination directory
    --  @param Entry_Names archive entry names to extract

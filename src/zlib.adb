@@ -12074,6 +12074,7 @@ package body Zlib is
       Relative : US.Unbounded_String;
       Folder : Natural := 0;
       Published : Boolean := False;
+      Check_Only : Boolean := False;  --  Decode and verify without writing a target
       Expected : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
       Room : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
       Temporary : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
@@ -13128,7 +13129,7 @@ package body Zlib is
                                  if Cache = null then
                                     Image.Data (Cursor + 1 .. Cursor + B'Length) := B;
                                     Cursor := Cursor + B'Length;
-                                 else
+                                 elsif not Active.Check_Only then
                                     Staged_Output.Write (Output, B);
                                  end if;
                               end Consume;
@@ -13170,7 +13171,7 @@ package body Zlib is
                               CryptoLib.Checksums.CRC32_Reset (CRC);
                               if Cache = null then
                                  Heap_Bytes.Allocate (Image, Natural (Size));
-                              else
+                              elsif not Active.Check_Only then
                                  Staged_Output.Create (Output, US.To_String (Active.Target), True);
                               end if;
                               Staged_Output.Read_Slice (Active.Spool, Offset, Size, Consume'Access);
@@ -13183,6 +13184,10 @@ package body Zlib is
                               if Cache = null then
                                  Status := Ok;
                                  return Image.Data.all;
+                              end if;
+                              if Active.Check_Only then
+                                 Status := Ok;
+                                 return Empty;
                               end if;
                               Archive_Metadata.Publish
                                 (Output, US.To_String (Active.Target), US.To_String (Active.Relative),
@@ -14572,27 +14577,71 @@ package body Zlib is
       return Payload;
    end Extract_Seven_Zip_File_Callback;
 
+   --  Extract_Entry callback of Seven_Zip_File_Extraction. Cache keeps the
+   --  decoded folder between the check and the write, and between members.
+   function Extract_Seven_Zip_Cached
+     (Archive_Path : String;
+      Cache        : not null access Folder_Cache;
+      Entry_Name   : String;
+      Target       : String;
+      Relative     : String;
+      Published    : out Boolean;
+      Status       : out Status_Code;
+      Is_Directory : out Boolean;
+      Metadata     : out Seven_Zip_Entry_Metadata) return Byte_Array
+   is
+      Handled : Boolean;
+      Kind    : Seven_Zip_Entry_Kind;
+   begin
+      Published := False;
+      Is_Directory := False;
+      Metadata := No_Seven_Zip_Entry_Metadata;
+      if not Native_Files.Exists (Archive_Path) then
+         Status := Input_File_Error;
+         return [];
+      end if;
+      Cache.Target := US.To_Unbounded_String (Target);
+      Cache.Relative := US.To_Unbounded_String (Relative);
+      Cache.Published := False;
+      Cache.Check_Only := Target = "";
+      return Result : constant Byte_Array :=
+        Extract_Seven_Zip_File_Entry
+          (Archive_Path, Entry_Name, "", Handled, Status, Kind, Metadata, Cache)
+      do
+         Published := Cache.Published;
+         Is_Directory := Kind = Seven_Zip_Directory_Entry;
+         if not Handled and then Status = Ok then
+            Status := Unsupported_Method;
+         end if;
+      end return;
+   end Extract_Seven_Zip_Cached;
+
+   procedure Extract_Seven_Zip_File
+     (Input_Path  : String;
+      Output_Path : String;
+      Entry_Name  : String;
+      Status      : out Status_Code)
+   is
+      Cache : aliased Folder_Cache (Never_Cancel'Access);
+
+      function Extract_Entry
+        (Name, Target, Relative : String; Published : out Boolean; Status : out Status_Code;
+         Is_Directory : out Boolean; Metadata : out Seven_Zip_Entry_Metadata) return Byte_Array is
+        (Extract_Seven_Zip_Cached
+           (Input_Path, Cache'Access, Name, Target, Relative, Published, Status, Is_Directory, Metadata));
+   begin
+      Zlib.Seven_Zip_File_Extraction.Extract_File
+        (Output_Path, Entry_Name, Write_Extracted'Access, Extract_Entry'Access, Status);
+   end Extract_Seven_Zip_File;
+
    procedure Extract_Seven_Zip_Stored_File
      (Input_Path  : String;
       Output_Path : String;
       Entry_Name  : String;
       Status      : out Status_Code) is
    begin
-      Zlib.Seven_Zip_File_Extraction.Extract_File
-        (Input_Path, Output_Path, Entry_Name, Read_File'Access,
-         Write_Extracted'Access, Extract_Seven_Zip_File_Callback'Access, Status);
+      Extract_Seven_Zip_File (Input_Path, Output_Path, Entry_Name, Status);
    end Extract_Seven_Zip_Stored_File;
-
-   procedure Extract_Seven_Zip_File
-     (Input_Path  : String;
-      Output_Path : String;
-      Entry_Name  : String;
-      Status      : out Status_Code) is
-   begin
-      Zlib.Seven_Zip_File_Extraction.Extract_File
-        (Input_Path, Output_Path, Entry_Name, Read_File'Access,
-         Write_Extracted'Access, Extract_Seven_Zip_File_Callback'Access, Status);
-   end Extract_Seven_Zip_File;
 
    procedure Extract_Seven_Zip_Files_Impl
      (Input_Path   : String;
@@ -14600,10 +14649,16 @@ package body Zlib is
       Entry_Names  : Text_Array;
       Status       : out Status_Code)
    is
+      Cache : aliased Folder_Cache (Never_Cancel'Access);
+
+      function Extract_Entry
+        (Name, Target, Relative : String; Published : out Boolean; Status : out Status_Code;
+         Is_Directory : out Boolean; Metadata : out Seven_Zip_Entry_Metadata) return Byte_Array is
+        (Extract_Seven_Zip_Cached
+           (Input_Path, Cache'Access, Name, Target, Relative, Published, Status, Is_Directory, Metadata));
    begin
       Zlib.Seven_Zip_File_Extraction.Extract_Files
-        (Input_Path, Output_Dir, Entry_Names, Read_File'Access,
-         Write_Extracted'Access, Extract_Seven_Zip_File_Callback'Access, Status);
+        (Output_Dir, Entry_Names, Write_Extracted'Access, Extract_Entry'Access, Status);
    end Extract_Seven_Zip_Files_Impl;
 
    procedure Extract_Seven_Zip_Stored_Files
