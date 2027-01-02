@@ -6603,6 +6603,125 @@ package body Zlib is
          return Empty;
    end Extract_External;
 
+   procedure ZIP_Member_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Method : Interfaces.Unsigned_16;
+      Uncompressed_Size : Interfaces.Unsigned_64;
+      Decoded_Size : out Interfaces.Unsigned_64;
+      Status : out Status_Code;
+      Flags : Interfaces.Unsigned_16 := 0;
+      Max_Window_Bytes : Positive := Positive'Last)
+   is
+      Stop, Too_Long : exception;
+      Header    : Byte_Array (1 .. 13);
+      Sent      : Natural := Header'Last;
+      Delivered : Interfaces.Unsigned_64;
+
+      --  The rebuilt LZMA header, if there is one, and then the content.
+      procedure Supply (Bytes : out Byte_Array; Count : out Natural) is
+      begin
+         if Sent = Header'Last then
+            Read (Bytes, Count);
+         else
+            Count := Natural'Min (Bytes'Length, Header'Last - Sent);
+            Bytes (Bytes'First .. Bytes'First + Count - 1) := Header (Sent + 1 .. Sent + Count);
+            Sent := Sent + Count;
+         end if;
+      end Supply;
+
+      procedure Write (Bytes : Byte_Array) is
+         Continue : Boolean := True;
+      begin
+         if Bytes'Length = 0 then
+            return;
+         elsif Interfaces.Unsigned_64 (Bytes'Length) > Uncompressed_Size - Decoded_Size then
+            raise Too_Long;
+         end if;
+         Decoded_Size := Decoded_Size + Interfaces.Unsigned_64 (Bytes'Length);
+         Consumer (Bytes, Continue);
+         if not Continue then
+            raise Stop;
+         end if;
+      end Write;
+
+      Stopped : Boolean := False;
+
+      procedure Consume (Bytes : Byte_Array; Continue : in out Boolean) is
+      begin
+         Write (Bytes);
+      exception
+         when Stop =>
+            Stopped := True;
+            Continue := False;
+      end Consume;
+
+      --  ZIP keeps the size in the directory. Rebuild the LZMA-alone header.
+      procedure Read_LZMA_Header is
+         Prefix : Byte_Array (1 .. 9);
+         Used   : Natural := 0;
+         Count  : Natural;
+         Size   : Interfaces.Unsigned_64 :=
+           (if (Flags and 2) /= 0 then Interfaces.Unsigned_64'Last else Uncompressed_Size);
+      begin
+         while Used < Prefix'Last loop
+            Read (Prefix (Used + 1 .. Prefix'Last), Count);
+            if Count = 0 then
+               Status := Unexpected_End_Of_Input;
+               return;
+            elsif Count > Prefix'Last - Used then
+               Status := Input_File_Error;
+               return;
+            end if;
+            Used := Used + Count;
+         end loop;
+         if Prefix (3 .. 4) /= [5, 0] then
+            Status := Invalid_Header;
+            return;
+         end if;
+         Header (1 .. 5) := Prefix (5 .. 9);
+         for I in 6 .. 13 loop
+            Header (I) := Byte (Size and 255);
+            Size := Interfaces.Shift_Right (Size, 8);
+         end loop;
+         Sent := 0;
+      end Read_LZMA_Header;
+   begin
+      Decoded_Size := 0;
+      Status := Ok;
+      case Method is
+         when 12 =>
+            BZip2_Decoder.Decode_Wide_Stream (Read, Consume'Access, Uncompressed_Size, Delivered, Status);
+         when 14 =>
+            Read_LZMA_Header;
+            if Status = Ok then
+               LZMA_Decoder.Decode_Wide_Stream
+                 (Supply'Access, Consume'Access, Uncompressed_Size, Delivered, Status, Max_Window_Bytes);
+            end if;
+         when 20 | 93 =>
+            Zstd_Decompress_Stream
+              (Read, Consume'Access, Max_Window_Bytes => Max_Window_Bytes, Max_Output_Bytes => Uncompressed_Size);
+         when 98 =>
+            PPMd8.Stream
+              (Read, Write'Access, False, Uncompressed_Size, Status,
+               Max_Model_Bytes => Natural'Min (Max_Window_Bytes, 256 * 1_048_576));
+         when others =>
+            Status := Unsupported_Method;
+      end case;
+      if Status = Ok and then not Stopped and then Decoded_Size /= Uncompressed_Size then
+         Status := Invalid_Checksum;
+      end if;
+   exception
+      when Stop =>
+         Status := Ok;
+      when Too_Long =>
+         Status := Invalid_Checksum;
+      when Zlib_Error =>
+         Status := Invalid_Block_Type;
+      when Storage_Error =>
+         Status := Insufficient_Memory;
+   end ZIP_Member_Decompress_Stream;
+
    function Extract_ZIP_External_Entry
      (Archive_Image : Byte_Array;
       Entry_Name    : String;

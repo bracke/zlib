@@ -151,6 +151,7 @@ available, and encrypted wrong-password checks.
   `Archive_Limits` bounds ZIP and 7z directory extraction and typed file-list writes.
 - `Seven_Zip_Files` supports parallel independent folders, limits and cancellation.
 - `LZMA_Alone_Decompress_Stream` supports bounded history and output callbacks.
+- `ZIP_Member_Decompress_Stream` decodes one BZip2, LZMA, Zstandard or PPMd8 ZIP member through callbacks.
 - Run `./tools/bin/codec_interop` for optional reference tool checks.
 - tar_streams/ contains optional compressed TAR adapters for Tarlib.
 - `LZ4`: bounded one-shot native LZ4 frame decode;

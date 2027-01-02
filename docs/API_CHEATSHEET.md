@@ -152,6 +152,7 @@ synchronization.
 | linked LZ4 with checksum | `LZ4_Compress (Data, Status, (Linked_Blocks => True, Content_Checksum => True, others => <>))` |
 | write known-size .lzma | `LZMA_Alone_Compress (Input, Status)` |
 | LZMA-alone callbacks | `LZMA_Alone_Decompress_Stream (Read, Consumer, Max_Output_Bytes, Decoded_Size, Status)` |
+| one ZIP member from callbacks | `ZIP_Member_Decompress_Stream (Read, Consumer, Method, Uncompressed_Size, Decoded_Size, Status)` |
 | bounded legacy LZMA-alone stream | `LZMA_Alone (Input, Status, Max_Output_Bytes)` |
 | bounded LZMA-alone file callback | `LZMA_Alone_File_To_Consumer (...)` |
 | zlib stream requiring preset dictionary | `Inflate_With_Dictionary (Input, Dictionary, Status)` |

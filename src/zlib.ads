@@ -4394,6 +4394,36 @@ package Zlib is
    --  @param Status set to Ok on success, otherwise a deterministic failure code
    --  @return extracted bytes when Status is Ok; otherwise an empty array
 
+   procedure ZIP_Member_Decompress_Stream
+     (Read : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+      Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+      Method : Interfaces.Unsigned_16;
+      Uncompressed_Size : Interfaces.Unsigned_64;
+      Decoded_Size : out Interfaces.Unsigned_64;
+      Status : out Status_Code;
+      Flags : Interfaces.Unsigned_16 := 0;
+      Max_Window_Bytes : Positive := Positive'Last);
+   --  Decode the compressed content of one ZIP member with bounded memory, for
+   --  callers that read the ZIP container themselves. Accepts the methods for
+   --  which Is_ZIP_External_Method is True: BZip2, LZMA, Zstandard and PPMd8.
+   --  Decrypt the content first. Check the CRC-32 after success. Output can
+   --  precede a failure. Callback exceptions can propagate or set Status.
+   --  @param Read fills the supplied slice and sets Count
+   --  @param Bytes callback buffer
+   --  @param Count number of bytes read, zero at the end of the member
+   --  @param Consumer receives consecutive nonempty output slices
+   --  @param Continue clear to stop early with Ok, without checking the rest
+   --  @param Method ZIP compression method id
+   --  @param Uncompressed_Size size from the directory. A wrong size fails, except
+   --  that LZMA without an end marker stops at a size that is too small. Only
+   --  the CRC-32 shows that error
+   --  @param Decoded_Size number of bytes delivered
+   --  @param Status Ok on success or the failure code
+   --  @param Flags general purpose flags of the member; bit 1 marks an LZMA
+   --  stream that has an end marker
+   --  @param Max_Window_Bytes maximum LZMA dictionary, Zstandard window or
+   --  PPMd8 model size in bytes
+
    function Compress_ZIP_External_File
      (Input_Path        : String;
       Method_Name       : String;

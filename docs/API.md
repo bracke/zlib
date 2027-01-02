@@ -86,6 +86,13 @@ Linked blocks carry history forward. Enable content checksums to detect a
 wrong dictionary with the same ID. Other codecs reject LZ4 presets.
 `LZ4_Compress` and `Brotli_Compress` take an input array and an output status.
 
+`ZIP_Member_Decompress_Stream` decodes the BZip2, LZMA, Zstandard or PPMd8
+content of one ZIP member with bounded memory. Use it when the caller reads
+the ZIP container itself. Pass the method, flags and uncompressed size from
+the directory, decrypt the content first and check the CRC-32 afterwards.
+An LZMA member without an end marker stops at a declared size that is too
+small, and only the CRC-32 shows that error.
+
 `LZ4_Decompress_Stream`, `Brotli_Decompress_Stream`, `BZip2_Decompress_Stream`,
 `LZMA_Alone_Decompress_Stream` and `XZ_Decompress_Stream` take `Read, Consumer, Max_Output_Bytes, Decoded_Size,
 Status`. Each consumer receives bytes and a Boolean `Continue`. Clearing it
@@ -1104,6 +1111,15 @@ function Extract_ZIP_External_Entry
    Entry_Name    : String;
    Password      : String;
    Status        : out Status_Code) return Byte_Array;
+procedure ZIP_Member_Decompress_Stream
+  (Read     : not null access procedure (Bytes : out Byte_Array; Count : out Natural);
+   Consumer : not null access procedure (Bytes : Byte_Array; Continue : in out Boolean);
+   Method            : Interfaces.Unsigned_16;
+   Uncompressed_Size : Interfaces.Unsigned_64;
+   Decoded_Size      : out Interfaces.Unsigned_64;
+   Status            : out Status_Code;
+   Flags             : Interfaces.Unsigned_16 := 0;
+   Max_Window_Bytes  : Positive := Positive'Last);
 function Extract_Seven_Zip_Stored
   (Archive_Image : Byte_Array;
    Entry_Name    : String;

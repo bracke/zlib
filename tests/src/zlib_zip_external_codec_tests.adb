@@ -1080,12 +1080,99 @@ package body Zlib_ZIP_External_Codec_Tests is
       end;
    end Test_Other_Methods;
 
+   procedure Test_Member_Stream (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      Path  : constant String := "obj/member-stream.bin";
+      Plain : Zlib.Byte_Array (1 .. 200_000);
+
+      procedure Decode
+        (Payload : Zlib.Byte_Array; Method : Interfaces.Unsigned_16;
+         Size : Interfaces.Unsigned_64; Status : out Zlib.Status_Code;
+         Good : out Boolean; Stop_Early : Boolean := False)
+      is
+         Cursor  : Natural := Payload'First;
+         Checked : Natural := 0;
+         Matches : Boolean := True;
+         Decoded : Interfaces.Unsigned_64;
+
+         procedure Read (Bytes : out Zlib.Byte_Array; Count : out Natural) is
+         begin
+            --  Short reads must be accepted everywhere, also in headers.
+            Count := Natural'Min (Natural'Min (Bytes'Length, 7), Payload'Last - Cursor + 1);
+            Bytes (Bytes'First .. Bytes'First + Count - 1) := Payload (Cursor .. Cursor + Count - 1);
+            Cursor := Cursor + Count;
+         end Read;
+
+         procedure Consume (Bytes : Zlib.Byte_Array; Continue : in out Boolean) is
+         begin
+            Matches := Matches and then Bytes = Plain (Checked + 1 .. Checked + Bytes'Length);
+            Checked := Checked + Bytes'Length;
+            Continue := not Stop_Early;
+         end Consume;
+      begin
+         Zlib.ZIP_Member_Decompress_Stream
+           (Read'Access, Consume'Access, Method, Size, Decoded, Status);
+         Good := Matches and then Decoded = Interfaces.Unsigned_64 (Checked)
+           and then (if Stop_Early then Checked in 1 .. Plain'Last - 1 else Checked = Plain'Last);
+      end Decode;
+
+      procedure Check (Name : String) is
+         Method  : Interfaces.Unsigned_16;
+         CRC     : Interfaces.Unsigned_32;
+         Size    : Interfaces.Unsigned_64;
+         Status  : Zlib.Status_Code;
+         Good    : Boolean;
+         Payload : constant Zlib.Byte_Array :=
+           Zlib.Compress_ZIP_External_File (Path, Name, Method, CRC, Size, Status);
+      begin
+         Assert (Status = Zlib.Ok, Name & " member is created");
+         Decode (Payload, Method, Size, Status, Good);
+         Assert (Status = Zlib.Ok and then Good, Name & " member is streamed: " & Status'Image);
+         Decode (Payload, Method, Size, Status, Good, Stop_Early => True);
+         Assert (Status = Zlib.Ok and then Good, Name & " member stops early: " & Status'Image);
+         Decode (Payload, Method, Size - 1, Status, Good);
+         --  LZMA without an end marker ends where the caller says. The CRC-32
+         --  of the delivered prefix then shows the error.
+         Assert ((if Name = "LZMA" then not Good else Status /= Zlib.Ok),
+                 Name & " member longer than declared is not taken as complete");
+         Decode (Payload, Method, Size + 1, Status, Good);
+         Assert (Status /= Zlib.Ok, Name & " member shorter than declared is rejected");
+         Decode (Payload (Payload'First .. Payload'Last - 20), Method, Size, Status, Good);
+         Assert (Status /= Zlib.Ok, Name & " truncated member is rejected");
+         Decode (Payload (Payload'First .. Payload'First + 3), Method, Size, Status, Good);
+         Assert (Status /= Zlib.Ok, Name & " member without a header is rejected");
+      end Check;
+
+      Value  : Interfaces.Unsigned_32 := 1;
+      File   : Ada.Streams.Stream_IO.File_Type;
+      Status : Zlib.Status_Code;
+      Good   : Boolean;
+   begin
+      for I in Plain'Range loop
+         Value := Value * 1_664_525 + 1_013_904_223;
+         Plain (I) := Zlib.Byte (Interfaces.Shift_Right (Value, (if I mod 3 = 0 then 24 else 29)));
+      end loop;
+      Ada.Streams.Stream_IO.Create (File, Ada.Streams.Stream_IO.Out_File, Path);
+      for B of Plain loop
+         Ada.Streams.Stream_IO.Write (File, [1 => Ada.Streams.Stream_Element (B)]);
+      end loop;
+      Ada.Streams.Stream_IO.Close (File);
+      Check ("BZip2");
+      Check ("LZMA");
+      Check ("ZSTD");
+      Check ("PPMd");
+      Decode (Plain, 8, 1, Status, Good);
+      Assert (Status = Zlib.Unsupported_Method, "Deflate has its own streaming interface");
+      Ada.Directories.Delete_File (Path);
+   end Test_Member_Stream;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
       use AUnit.Test_Cases;
    begin
       Registration.Register_Routine (T, Test_Other_Methods'Access, "Reduce factors 1 through 4 and XZ");
+      Registration.Register_Routine (T, Test_Member_Stream'Access, "ZIP member content is decoded as a stream");
       Registration.Register_Routine
         (T, Test_ZIP_BZip2_Created'Access,
          "ZIP BZip2 payloads are created in-process");
