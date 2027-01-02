@@ -122,7 +122,7 @@ package body Zlib.Sliding_Window is
 
    function Total_Output
      (W : Window)
-      return Natural
+      return Long_Long_Integer
      with SPARK_Mode => On
    is
    begin

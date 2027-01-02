@@ -100,9 +100,10 @@ private
       Last   : Natural := 0;
       Bit    : Natural range 0 .. 7 := 0;
 
-      Absolute_Consumed : Natural := 0;
-      Absolute_Appended : Natural := 0;
-      Last_Append_First : Natural := 0;
-      Last_Append_Last  : Natural := 0;
+      --  Wider than Natural: a stream may be longer than 2 GiB.
+      Absolute_Consumed : Long_Long_Integer := 0;
+      Absolute_Appended : Long_Long_Integer := 0;
+      Last_Append_First : Long_Long_Integer := 0;
+      Last_Append_Last  : Long_Long_Integer := 0;
    end record;
 end Zlib.Stream_Bits;

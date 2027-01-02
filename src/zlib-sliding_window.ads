@@ -30,7 +30,7 @@ package Zlib.Sliding_Window is
    --  @param Data Data argument supplied to Seed
    function Total_Output
      (W : Window)
-      return Natural
+      return Long_Long_Integer
      with SPARK_Mode => On;
    --  Return total decoded bytes accepted into the window.
    --  @param W W argument supplied to Total_Output
@@ -126,7 +126,8 @@ private
       Pending_First : Pending_Index := 0;
       Pending_Count : Natural range 0 .. Pending_Capacity := 0;
 
-      Total         : Natural := 0;
+      --  Wider than Natural: a stream may be longer than 2 GiB.
+      Total         : Long_Long_Integer := 0;
 
       Copy_Remaining : Natural range 0 .. 258 := 0;
       Copy_Distance  : Natural range 0 .. Window_Size := 0;

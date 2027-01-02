@@ -346,6 +346,24 @@ package body Zlib_Sliding_Window_Tests is
       Assert (Buffer (1) = Expected, "distance 32768 must read the oldest byte still in the ring");
    end Test_Distance_Can_Refer_To_Wrapped_History;
 
+   procedure Test_Output_Past_2_GiB
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      W       : Zlib.Sliding_Window.Window;
+      Status  : Zlib.Sliding_Window.Write_Status;
+      Copies  : constant Long_Long_Integer := 2**31 / 258 + 1;
+   begin
+      Put_And_Drain (W, 16#5A#);
+      for I in 1 .. Copies loop
+         Zlib.Sliding_Window.Start_Copy (W, 258, 1, Status);
+         Finish_Copy_With_Drain (W, Status);
+         exit when Status /= Zlib.Sliding_Window.Ok;
+      end loop;
+      Assert (Status = Zlib.Sliding_Window.Ok, "copies must continue past 2 GiB of output");
+      Assert (Zlib.Sliding_Window.Total_Output (W) = 1 + 258 * Copies, "total output must count past 2 GiB");
+   end Test_Output_Past_2_GiB;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
@@ -392,6 +410,7 @@ package body Zlib_Sliding_Window_Tests is
         (T,
          Test_Distance_Can_Refer_To_Wrapped_History'Access,
          "Distance can refer to wrapped history");
+      Registration.Register_Routine (T, Test_Output_Past_2_GiB'Access, "Output may exceed 2 GiB");
    end Register_Tests;
 
 end Zlib_Sliding_Window_Tests;

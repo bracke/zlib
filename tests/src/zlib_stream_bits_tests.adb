@@ -245,6 +245,32 @@ package body Zlib_Stream_Bits_Tests is
               "appended byte must appear after preserved original suffix");
    end Test_Buffer_Reuses_Capacity_After_Consumption;
 
+   procedure Test_Input_Past_2_GiB
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Source : Zlib.Stream_Bits.Bit_Source;
+      Status : Zlib.Stream_Bits.Read_Status := Zlib.Stream_Bits.Ok;
+      Chunk  : constant Ada.Streams.Stream_Element_Array (1 .. 16_384) := [others => 16#A5#];
+      Wrong  : Natural := 0;
+   begin
+      for I in 1 .. 2**31 / Chunk'Length + 1 loop
+         Zlib.Stream_Bits.Append (Source, Chunk);
+         for J in Chunk'Range loop
+            if Zlib.Stream_Bits.Read_Byte_Aligned (Source, Status) /= 16#A5#
+              or else Status /= Zlib.Stream_Bits.Ok
+            then
+               Wrong := Wrong + 1;
+            end if;
+         end loop;
+         exit when Wrong > 0;
+      end loop;
+      Assert (Wrong = 0, "input must be readable past 2 GiB");
+      Assert
+        (Zlib.Stream_Bits.Input_Consumed (Source) = Chunk'Length,
+         "consumed input must still be counted past 2 GiB");
+   end Test_Input_Past_2_GiB;
+
    overriding procedure Register_Tests
      (T : in out Test_Case)
    is
@@ -286,6 +312,7 @@ package body Zlib_Stream_Bits_Tests is
         (T,
          Test_Buffer_Reuses_Capacity_After_Consumption'Access,
          "Consumed prefix reuses bounded input storage");
+      Registration.Register_Routine (T, Test_Input_Past_2_GiB'Access, "Input may exceed 2 GiB");
    end Register_Tests;
 
 end Zlib_Stream_Bits_Tests;

@@ -303,10 +303,10 @@ package body Zlib.Stream_Bits is
       end if;
 
       if Source.Absolute_Consumed >= Source.Last_Append_Last then
-         return Source.Last_Append_Last - Source.Last_Append_First + 1;
+         return Natural (Source.Last_Append_Last - Source.Last_Append_First + 1);
       end if;
 
-      return Source.Absolute_Consumed - Source.Last_Append_First + 1;
+      return Natural (Source.Absolute_Consumed - Source.Last_Append_First + 1);
    end Input_Consumed;
 
 end Zlib.Stream_Bits;
